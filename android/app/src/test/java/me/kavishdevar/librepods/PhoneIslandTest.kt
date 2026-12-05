@@ -143,6 +143,68 @@ class PhoneIslandTest {
         assertEquals("Headphones", AppTab.Headphones.label(ChosenDevice(DeviceKind.HEADPHONES, "x", "Car audio")))
         assertEquals("Phone", AppTab.Phone.label(ChosenDevice(DeviceKind.AIRPODS, "", "")))
     }
+
+    @Test fun phoneStatusParsesPowerSourceAndClampsTemperature() {
+        val ac = PhoneStatus.parse(82, 100, android.os.BatteryManager.BATTERY_STATUS_CHARGING, android.os.BatteryManager.BATTERY_PLUGGED_AC, 324)
+        assertEquals(82, ac.level)
+        assertTrue(ac.charging)
+        assertEquals(PhoneStatus.PowerSource.Ac, ac.source)
+        assertEquals(32, ac.temperatureC)
+
+        val wireless = PhoneStatus.parse(65, 100, android.os.BatteryManager.BATTERY_STATUS_CHARGING, android.os.BatteryManager.BATTERY_PLUGGED_WIRELESS, 386)
+        assertEquals(PhoneStatus.PowerSource.Wireless, wireless.source)
+        assertEquals(39, wireless.temperatureC)
+
+        val usb = PhoneStatus.parse(50, 100, android.os.BatteryManager.BATTERY_STATUS_CHARGING, android.os.BatteryManager.BATTERY_PLUGGED_USB, 20)
+        assertEquals(PhoneStatus.PowerSource.Usb, usb.source)
+        assertNull("Bogus sub-5C sensor readings are ignored", usb.temperatureC)
+
+        val unplugged = PhoneStatus.parse(40, 100, android.os.BatteryManager.BATTERY_STATUS_DISCHARGING, 0, 810)
+        assertFalse(unplugged.charging)
+        assertEquals(PhoneStatus.PowerSource.None, unplugged.source)
+        assertNull("Bogus >75C sensor readings are ignored", unplugged.temperatureC)
+    }
+
+    @Test fun alarmWordsAndPlusMinutes() {
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val base = 1_700_000_000_000L // 22:13 UTC
+        assertEquals("22:58 · in 45 min", PhoneRules.alarmWords(base + 45 * 60_000L, base, fmt))
+
+        val now = 10_000L
+        val running = IslandTimer.State(total = 60_000L, endsAt = now + 20_000L)
+        val plusFive = TimerRules.plusMinutes(running, now, 5)
+        assertEquals(360_000L, plusFive.total)
+        assertEquals(now + 320_000L, plusFive.endsAt)
+    }
+
+    @Test fun liveTimerNotificationPostsCountdownAndHandlesActions() {
+        val nm = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.NotificationManager::class.java))
+        IslandTimer.start(context, 120_000L)
+        val live = nm.getNotification(IslandTimer.NOTE_LIVE_ID)
+        org.junit.Assert.assertNotNull("Running timer posts an ongoing countdown notification", live)
+        assertTrue(live.extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER))
+        assertTrue((live.flags and android.app.Notification.FLAG_ONGOING_EVENT) != 0)
+        assertTrue(androidx.core.app.NotificationCompat.hasPromotableCharacteristics(live) || live.extras.getBoolean("android.requestPromotedOngoing", true))
+
+        me.kavishdevar.librepods.services.TimerReceiver().onReceive(context, android.content.Intent(IslandTimer.ACTION_PAUSE_RESUME))
+        assertTrue(IslandTimer.state.value!!.paused)
+        val pausedNote = nm.getNotification(IslandTimer.NOTE_LIVE_ID)
+        org.junit.Assert.assertNotNull(pausedNote)
+        assertFalse(pausedNote.extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER))
+
+        val pausedBefore = IslandTimer.state.value!!.pausedLeft
+        me.kavishdevar.librepods.services.TimerReceiver().onReceive(context, android.content.Intent(IslandTimer.ACTION_PLUS_ONE))
+        assertEquals(pausedBefore + 60_000L, IslandTimer.state.value!!.pausedLeft)
+
+        me.kavishdevar.librepods.services.TimerReceiver().onReceive(context, android.content.Intent(IslandTimer.ACTION_PAUSE_RESUME))
+        assertTrue(IslandTimer.state.value!!.running)
+
+        me.kavishdevar.librepods.services.TimerReceiver().onReceive(context, android.content.Intent(IslandTimer.ACTION_CANCEL))
+        assertNull(IslandTimer.state.value)
+        assertNull(nm.getNotification(IslandTimer.NOTE_LIVE_ID))
+    }
 }
 
 /** Puts the sound listener's test hooks back. */

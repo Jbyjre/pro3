@@ -69,12 +69,15 @@ class BreathAppGate {
     }
 
     /** True while the cooldown from the most recent pause is still running. */
-    fun inCooldown(wallNow: Long, graceMs: Long): Boolean {
-        if (graceMs <= 0L) return false
-        val last = lastPauseAt ?: return false
+    fun inCooldown(wallNow: Long, graceMs: Long): Boolean = cooldownRemainingMs(wallNow, graceMs) > 0L
+
+    /** Remaining cooldown in milliseconds, or 0 when ready now. */
+    fun cooldownRemainingMs(wallNow: Long, graceMs: Long): Long {
+        if (graceMs <= 0L) return 0L
+        val last = lastPauseAt ?: return 0L
         val since = wallNow - last
         // A clock set backwards (since < 0) counts as long ago, never locking out pauses forever.
-        return since in 0 until graceMs
+        return if (since in 0 until graceMs) graceMs - since else 0L
     }
 
     /** A pause drawn by a pinned shortcut counts as this app's pause, and hands over without a second layer. */

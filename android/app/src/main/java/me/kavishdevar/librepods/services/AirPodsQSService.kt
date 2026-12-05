@@ -148,7 +148,12 @@ class AirPodsQSService : TileService() {
         super.onClick()
         Log.d("AirPodsQSService", "onClick - Current state: $isAirPodsConnected, Current mode: $currentAncMode")
         if (!isAirPodsConnected) {
-            Log.d("AirPodsQSService", "Tile clicked but AirPods not connected.")
+            val hp = HeadphoneLink.state.value
+            if (!DeviceChoice.chosen.value.isAirPods && hp.connected) {
+                launchMainActivity()
+            } else {
+                Log.d("AirPodsQSService", "Tile clicked but AirPods not connected.")
+            }
             return
         }
 
@@ -158,6 +163,30 @@ class AirPodsQSService : TileService() {
             launchDialogActivity()
         } else {
             cycleAncMode()
+        }
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    private fun launchMainActivity() {
+        try {
+            val intent = Intent(this, me.kavishdevar.librepods.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    1,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                startActivityAndCollapse(pi)
+            } else {
+                @Suppress("DEPRECATION")
+                @SuppressLint("StartActivityAndCollapseDeprecated")
+                startActivityAndCollapse(intent)
+            }
+        } catch (e: Exception) {
+            Log.e("AirPodsQSService", "Error launching MainActivity: $e")
         }
     }
 
@@ -206,15 +235,22 @@ class AirPodsQSService : TileService() {
         Log.d("AirPodsQSService", "updateTile - Connected: $isAirPodsConnected, Mode: $currentAncMode")
 
         val deviceName = sharedPreferences.getString("name", "AirPods") ?: "AirPods"
+        val hp = HeadphoneLink.state.value
 
         if (isAirPodsConnected) {
+            val buds = me.kavishdevar.librepods.presentation.overlays.GlintOverlays.snapshot.value.budsLevel
             tile.state = Tile.STATE_ACTIVE
             tile.label = getModeLabel(currentAncMode)
-            tile.subtitle = deviceName
+            tile.subtitle = if (buds != null) "$deviceName · $buds%" else deviceName
             tile.icon = Icon.createWithResource(this, getModeIcon(currentAncMode))
+        } else if (!DeviceChoice.chosen.value.isAirPods && hp.connected) {
+            tile.state = Tile.STATE_ACTIVE
+            tile.label = hp.device?.name ?: "Headphones"
+            tile.subtitle = hp.battery?.let { "Connected · $it%" } ?: "Connected"
+            tile.icon = Icon.createWithResource(this, R.drawable.airpods)
         } else {
             tile.state = Tile.STATE_UNAVAILABLE
-            tile.label = "AirPods"
+            tile.label = if (!DeviceChoice.chosen.value.isAirPods) (DeviceChoice.chosen.value.name.ifBlank { "Headphones" }) else "AirPods"
             tile.subtitle = "Disconnected"
             tile.icon = Icon.createWithResource(this, R.drawable.airpods)
         }
@@ -232,11 +268,13 @@ class AirPodsQSService : TileService() {
     }
 
     private fun getAvailableModes(): List<Int> {
-        val modes = mutableListOf(
-            NoiseControlMode.TRANSPARENCY.ordinal + 1,
-            NoiseControlMode.ADAPTIVE.ordinal + 1,
-            NoiseControlMode.NOISE_CANCELLATION.ordinal + 1
-        )
+        val hasAdaptive = ServiceManager.getService()?.airpodsInstance?.model?.capabilities
+            ?.contains(me.kavishdevar.librepods.data.Capability.ADAPTIVE_AUDIO) ?: true
+        val modes = mutableListOf(NoiseControlMode.TRANSPARENCY.ordinal + 1)
+        if (hasAdaptive) {
+            modes.add(NoiseControlMode.ADAPTIVE.ordinal + 1)
+        }
+        modes.add(NoiseControlMode.NOISE_CANCELLATION.ordinal + 1)
         if (isOffModeEnabled()) {
             modes.add(0, NoiseControlMode.OFF.ordinal + 1)
         }

@@ -3,6 +3,7 @@ package me.kavishdevar.librepods
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.kavishdevar.librepods.updates.*
 import org.junit.*
@@ -188,5 +189,24 @@ class UpdateFlowTest {
         opened.clear(); Updater.prefs(c).edit().remove("checked").putBoolean("download", true).commit()
         assertTrue(Updater.checkOnOpen(c, unmetered = { true }))
         assertEquals("unmetered and on: the update file is fetched too", listOf(metadata, release(bytes).url), opened)
+    }
+
+    @Test fun downloadReportsDeterminateProgressAndClearsItWhenDone() = runBlocking {
+        val payload = ByteArray(200_000) { (it % 251).toByte() }
+        val r = release(payload)
+        publish(r); replies[r.url] = 200 to payload
+        Updater.check(c)
+        val seen = mutableListOf<Float>()
+        val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            Updater.state.collect { st -> st.progress?.let(seen::add) }
+        }
+        try {
+            Updater.download(c)
+        } finally {
+            job.cancel()
+        }
+        assertTrue("Expected intermediate progress updates during multi-chunk download, got $seen", seen.any { it in 0.1f..0.99f })
+        assertTrue("Expected 100% progress before validation, got $seen", 1f in seen)
+        assertNull(Updater.state.value.progress)
     }
 }

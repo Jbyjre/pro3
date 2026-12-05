@@ -29,6 +29,8 @@ object AppLinks {
     const val HEART = "heart"
     /** The Island tab (from the opened Dynamic Island's customize button). */
     const val ISLAND_TAB = "island_tab"
+    /** The Phone tab (from an active timer notification). */
+    const val PHONE_TAB = "phone_tab"
     /** Troubleshooting (freeze and crash reports). */
     const val TROUBLESHOOTING = "troubleshooting"
 

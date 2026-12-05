@@ -18,7 +18,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-data class UpdateState(val message: String = "Check for a new build", val busy: Boolean = false, val ready: Boolean = false, val available: Boolean = false)
+data class UpdateState(
+    val message: String = "Check for a new build",
+    val busy: Boolean = false,
+    val ready: Boolean = false,
+    val available: Boolean = false,
+    val progress: Float? = null,
+)
 
 object Updater {
     val state = MutableStateFlow(UpdateState())
@@ -37,7 +43,7 @@ object Updater {
             ready = r != null && apk(c).exists(), available = r != null)
     }
     suspend fun check(c: Context, open: (String) -> HttpURLConnection = connectionFactory) = withContext(Dispatchers.IO) { mutex.withLock {
-        state.value = state.value.copy(message = "Checking…", busy = true)
+        state.value = state.value.copy(message = "Checking…", busy = true, progress = null)
         runCatching {
             val channel = channel(c)
             val tag = if (channel == "stable") "glint-latest" else "glint-preview"
@@ -53,7 +59,7 @@ object Updater {
         }.onFailure {
             restore(c)
             if (it is kotlinx.coroutines.CancellationException) throw it
-            state.value = state.value.copy(message = friendly(it))
+            state.value = state.value.copy(message = friendly(it), progress = null)
         }
     } }
     /** True when the phone is on Wi-Fi or another connection that is not billed by the megabyte. */
@@ -83,7 +89,7 @@ object Updater {
     }
     const val CHECK_ON_OPEN_MS = 6L * 60 * 60 * 1000
     suspend fun download(c: Context, open: (String) -> HttpURLConnection = connectionFactory) = withContext(Dispatchers.IO) { mutex.withLock {
-        state.value = state.value.copy(message = "Downloading…", busy = true)
+        state.value = state.value.copy(message = "Downloading…", busy = true, progress = 0f)
         val part = File(dir(c), "update.apk.part")
         runCatching {
             val r = release(c) ?: error("Check for an update first")
@@ -92,6 +98,7 @@ object Updater {
             try {
                 require(connection.responseCode == 200) { "Download unavailable (${connection.responseCode}). Check again and retry." }
                 var total = 0L
+                var lastStep = 0
                 connection.inputStream.use { input -> part.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -101,10 +108,18 @@ object Updater {
                         total += n
                         require(total <= r.size) { "Download size changed. Check again." }
                         output.write(buffer, 0, n)
+                        if (r.size > 0L) {
+                            val pct = ((total * 100L) / r.size).toInt().coerceIn(0, 100)
+                            if (pct - lastStep >= 2 || total == r.size) {
+                                lastStep = pct
+                                state.value = state.value.copy(message = "Downloading · $pct%", busy = true, progress = pct / 100f)
+                            }
+                        }
                     }
                 } }
                 require(total == r.size) { "Download interrupted. Retry." }
             } finally { connection.disconnect() }
+            state.value = state.value.copy(message = "Verifying signature…", busy = true, progress = 1f)
             validate(c, part, r)
             check(part.renameTo(apk(c))) { "Couldn't save the download" }
             state.value = UpdateState("Ready · build ${r.version}", ready = true, available = true)
@@ -112,7 +127,7 @@ object Updater {
             part.delete()
             restore(c)
             if (it is kotlinx.coroutines.CancellationException) throw it
-            state.value = state.value.copy(message = friendly(it))
+            state.value = state.value.copy(message = friendly(it), progress = null)
         }
     } }
     fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

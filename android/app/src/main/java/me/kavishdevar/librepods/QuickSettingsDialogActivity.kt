@@ -393,9 +393,14 @@ fun NewControlCenterDialogContent(
             }
         }
         val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
-        context.registerReceiver(volumeReceiver, filter)
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
+            volumeReceiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+        )
         onDispose {
-            context.unregisterReceiver(volumeReceiver)
+            runCatching { context.unregisterReceiver(volumeReceiver) }
         }
     }
 

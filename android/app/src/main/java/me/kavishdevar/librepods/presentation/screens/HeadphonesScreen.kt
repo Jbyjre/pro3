@@ -434,12 +434,24 @@ private fun HeadphonesHero(state: HeadphoneState, onRefresh: () -> Unit, onOpenB
 
 /** What's playing, with back, play/pause and next (media keys, so any music app follows). */
 @Composable
-private fun NowPlayingCard(track: NowPlaying.Track) {
+internal fun NowPlayingCard(track: NowPlaying.Track) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val reduceMotion = remember { GlintComfort.reduceMotion(context) }
     val ink = if (dark) Color.White else Color.Black
     val (title, subtitle) = remember(track) { NowPlaying.words(track) }
+    val pkg = track.pkg?.takeIf { it.isNotBlank() }
+    var nowElapsed by remember(track.positionAtMs, track.playing) {
+        androidx.compose.runtime.mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
+    }
+    if (track.playing && track.durationMs > 0L && track.positionAtMs > 0L) {
+        me.kavishdevar.librepods.presentation.glint.WhileShown(track.positionAtMs) {
+            while (true) {
+                nowElapsed = android.os.SystemClock.elapsedRealtime()
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -447,8 +459,27 @@ private fun NowPlayingCard(track: NowPlaying.Track) {
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(28.dp))
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val art = track.art
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .then(
+                    if (pkg != null) {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = "Open ${track.app ?: "music app"}",
+                        ) {
+                            runCatching {
+                                context.packageManager.getLaunchIntentForPackage(pkg)
+                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    ?.let(context::startActivity)
+                            }
+                        }
+                    } else Modifier
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val art = track.art ?: track.icon
             Box(
                 Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.07f)),
                 contentAlignment = Alignment.Center
@@ -468,7 +499,40 @@ private fun NowPlayingCard(track: NowPlaying.Track) {
                 Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = glintFontFamily, fontSize = 13.sp, color = ink.copy(alpha = 0.6f)))
             }
         }
-        Spacer(Modifier.height(12.dp))
+        val positionMs = track.positionAt(nowElapsed)
+        val progress = track.progress(nowElapsed)
+        if (progress != null && positionMs != null && track.durationMs > 0L) {
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CapsuleShape)
+                    .background(ink.copy(alpha = if (dark) 0.14f else 0.09f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(progress)
+                        .height(3.dp)
+                        .clip(CapsuleShape)
+                        .background(ink.copy(alpha = 0.72f))
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    NowPlaying.clock(positionMs),
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, color = ink.copy(alpha = 0.55f), fontFeatureSettings = "tnum"),
+                )
+                Text(
+                    NowPlaying.clock(track.durationMs),
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, color = ink.copy(alpha = 0.55f), fontFeatureSettings = "tnum"),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Spacer(Modifier.height(12.dp))
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             SkipButton(next = false, color = ink, dark = dark, enabled = true, onClick = { NowPlaying.skip(context, next = false) })
             Spacer(Modifier.width(22.dp))

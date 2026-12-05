@@ -17,28 +17,32 @@
 */
 package me.kavishdevar.librepods.services
 
-import android.accessibilityservice.AccessibilityService
 import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
-import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.DateFormat
+import java.util.Date
 
 /**
- * The phone controls on the opened Dynamic Island: the torch, sound or vibrate, a screenshot and
- * locking the screen, plus two things worth a glance (the next alarm, and how long until the
- * battery is full). Each says honestly when it can't work:
+ * The phone controls on the Phone tab: the torch, sound or vibrate, and the next alarm.
+ * Each says honestly when it can't work:
  * - the torch needs no permission (Android lets any app switch it), but not while the camera is in use;
  * - sound/vibrate switches only between those two (silencing the phone fully is Do Not Disturb,
- *   which needs a separate permission, so it's left to Android);
- * - the screenshot and the lock need the "pro Dynamic Island" accessibility switch.
+ *   which needs a separate permission, so it's left to Android).
  */
 object PhoneControls {
     private const val TAG = "PhoneControls"
@@ -50,6 +54,11 @@ object PhoneControls {
     private var torchId: String? = null
     private var torchWatching = false
     private var torchCallback: CameraManager.TorchCallback? = null
+
+    private val _ringer = MutableStateFlow(Ring.Sound)
+    /** Live ringer state while the Phone tab is visible. */
+    val ringer: StateFlow<Ring> = _ringer.asStateFlow()
+    private var ringerReceiver: BroadcastReceiver? = null
 
     /** The back camera's flash, if the phone has one. */
     private fun torchCamera(c: Context): String? {
@@ -86,6 +95,7 @@ object PhoneControls {
         torchCallback = null
         torchWatching = false
     }
+
     /** Switches the torch; false when it can't (no flash, or the camera is busy). */
     fun toggleTorch(c: Context): Boolean {
         val cm = c.getSystemService(CameraManager::class.java) ?: return false
@@ -104,21 +114,59 @@ object PhoneControls {
         else -> Ring.Sound
     }
 
+    /** Follows hardware volume/mute changes while the Phone tab is open. */
+    fun watchRinger(c: Context) {
+        val app = c.applicationContext
+        _ringer.value = ring(app)
+        if (ringerReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) { _ringer.value = ring(ctx) }
+        }
+        ringerReceiver = receiver
+        runCatching {
+            ContextCompat.registerReceiver(
+                app, receiver, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    fun stopWatchingRinger(c: Context) {
+        ringerReceiver?.let { runCatching { c.applicationContext.unregisterReceiver(it) } }
+        ringerReceiver = null
+    }
+
     /** Sound to vibrate and back (silent goes back to sound). Returns the new mode, or null when refused. */
     fun toggleRing(c: Context): Ring? {
         val am = c.getSystemService(AudioManager::class.java) ?: return null
         val to = PhoneRules.nextRing(ring(c))
         return runCatching {
             am.ringerMode = if (to == Ring.Vibrate) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
-            ring(c)
+            ring(c).also { _ringer.value = it }
         }.onFailure { Log.w(TAG, "Ringer change refused", it) }.getOrNull()
     }
 
-    /** Screenshots and locking work only through the accessibility switch. */
+    data class NextAlarm(val triggerAtMs: Long, val showIntent: PendingIntent?)
 
+    /** Next scheduled user alarm clock (no permission required), if it lies ahead. */
+    fun nextAlarm(c: Context, nowMs: Long = System.currentTimeMillis()): NextAlarm? {
+        val info = runCatching { c.getSystemService(AlarmManager::class.java)?.nextAlarmClock }.getOrNull() ?: return null
+        return if (info.triggerTime > nowMs) NextAlarm(info.triggerTime, info.showIntent) else null
+    }
+
+    fun openAlarm(c: Context, alarm: NextAlarm?) {
+        val opened = runCatching {
+            alarm?.showIntent?.send()
+            alarm?.showIntent != null
+        }.getOrDefault(false)
+        if (!opened) {
+            runCatching {
+                c.startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
 }
 
-/** Pure helpers for [PhoneControls] and the opened island, unit-tested. */
+/** Pure helpers for [PhoneControls] and the Phone page, unit-tested. */
 object PhoneRules {
     fun nextRing(now: PhoneControls.Ring): PhoneControls.Ring =
         if (now == PhoneControls.Ring.Sound) PhoneControls.Ring.Vibrate else PhoneControls.Ring.Sound
@@ -134,4 +182,10 @@ object PhoneRules {
 
     /** "45 min", "1 h 05 min": a length without "in". */
     fun length(ms: Long): String = inWords(ms).removePrefix("in ")
+
+    /** Formats a scheduled alarm as "7:00 AM · in 6 h 20 min". */
+    fun alarmWords(triggerAtMs: Long, nowMs: Long, formatter: DateFormat = DateFormat.getTimeInstance(DateFormat.SHORT)): String {
+        val at = formatter.format(Date(triggerAtMs))
+        return "$at · ${inWords((triggerAtMs - nowMs).coerceAtLeast(0L))}"
+    }
 }

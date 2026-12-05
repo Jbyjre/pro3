@@ -64,6 +64,11 @@ fun NavigationRoot(
                 tab = AppTab.Breathe
                 return@collect
             }
+            if (target == AppLinks.PHONE_TAB) {
+                while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                tab = AppTab.Phone
+                return@collect
+            }
             val page = when (target) {
                 AppLinks.HEART -> listOf(Screen.HeartRate)
                 AppLinks.TROUBLESHOOTING -> listOf(Screen.AppSettings, Screen.Troubleshooting)

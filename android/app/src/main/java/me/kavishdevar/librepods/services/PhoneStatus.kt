@@ -35,10 +35,24 @@ import kotlinx.coroutines.flow.asStateFlow
  * any app.
  */
 object PhoneStatus {
+    enum class PowerSource(val label: String) {
+        None("Unplugged"),
+        Usb("USB"),
+        Ac("Wall"),
+        Wireless("Wireless"),
+    }
+
     /** [level] is 0..100, or -1 before the first reading. */
     @Immutable
-    data class Info(val level: Int = -1, val charging: Boolean = false) {
+    data class Info(
+        val level: Int = -1,
+        val charging: Boolean = false,
+        val temperatureTenthsC: Int? = null,
+        val source: PowerSource = PowerSource.None,
+    ) {
         val known: Boolean get() = level in 0..100
+        /** Rounded whole °C when within realistic handset bounds (5 °C to 75 °C). */
+        val temperatureC: Int? get() = temperatureTenthsC?.takeIf { it in 50..750 }?.let { (it + 5) / 10 }
     }
 
     private val _state = MutableStateFlow(Info())
@@ -72,10 +86,11 @@ object PhoneStatus {
         scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100),
         status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1),
         plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+        temperatureTenthsC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1),
     )
 
-    /** Android's battery numbers as a percentage and a charging flag (pure, for tests). */
-    fun parse(level: Int, scale: Int, status: Int, plugged: Int): Info {
+    /** Android's battery numbers as a percentage, charging flag, source and temperature (pure, for tests). */
+    fun parse(level: Int, scale: Int, status: Int, plugged: Int, temperatureTenthsC: Int = -1): Info {
         if (level < 0 || scale <= 0) return Info()
         val pct = (level * 100f / scale).toInt().coerceIn(0, 100)
         // Plugged in counts as charging even while the phone holds off to protect the battery
@@ -83,7 +98,14 @@ object PhoneStatus {
         // flip back would look like being plugged in again and pop another "Charging" moment.
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             (plugged != 0 && (status == BatteryManager.BATTERY_STATUS_FULL || status == BatteryManager.BATTERY_STATUS_NOT_CHARGING))
-        return Info(pct, charging)
+        val source = when {
+            (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> PowerSource.Wireless
+            (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> PowerSource.Ac
+            (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0 -> PowerSource.Usb
+            plugged != 0 -> PowerSource.Ac
+            else -> PowerSource.None
+        }
+        return Info(pct, charging, temperatureTenthsC.takeIf { it in 50..750 }, source)
     }
 
     /** Things worth a moment on the island. */

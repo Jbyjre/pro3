@@ -126,7 +126,8 @@ class BreathAccessService : AccessibilityService() {
         if (layer != null) { refresh(); return }
         windowManager = getSystemService(WindowManager::class.java)
         BreathAccess.gate.onPause = { pkg, at ->
-            scope.launch(Dispatchers.IO) { BreathHistory.record(applicationContext, pkg, at) }
+            val dur = session.durationMs
+            scope.launch(Dispatchers.IO) { BreathHistory.record(applicationContext, pkg, at, dur) }
         }
         layer = BreathView(this).apply {
             onFirstFrame = {
@@ -443,8 +444,9 @@ class BreathAccessService : AccessibilityService() {
         // A grayscale phone gets the light-and-dark look; otherwise one of the chosen colours is picked.
         val palette = if (gray) BreathPalette.Mono
             else BreathPalette.pick(options.chosenPalettes, options.paletteOrder, lastPalette)
+        val appWords = appRules[pkg]?.normalizedWords
         view.options = options.copy(durationMs = duration, palettes = setOf(palette))
-        view.saying = options.saying
+        view.saying = if (appWords != null) BreathWords.sayingFor(BreathWords.Custom, appWords) else options.saying
         session = BreathSession(duration)
         shownPackage = pkg
         view.destination = labels[pkg].orEmpty()
