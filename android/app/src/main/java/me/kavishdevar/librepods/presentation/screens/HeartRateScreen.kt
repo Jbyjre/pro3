@@ -265,7 +265,16 @@ fun HeartRateScreen(navigateToShare: () -> Unit = {}, navigateToHistory: () -> U
 
         // Share live.
         val shareStatus by HeartLink.status.collectAsState()
-        val sharing = listOf(PREF_LINK_BLE, PREF_LINK_WEBHOOK, PREF_LINK_BROADCAST).count { prefs.getBoolean(it, false) }
+        val localStatus by me.kavishdevar.librepods.services.HeartLocal.status.collectAsState()
+        val localOn = prefs.getBoolean(me.kavishdevar.librepods.services.PREF_LINK_LOCAL, false)
+        val sharing = listOf(
+            PREF_LINK_BLE,
+            PREF_LINK_WEBHOOK,
+            PREF_LINK_BROADCAST,
+            me.kavishdevar.librepods.services.PREF_LINK_LOCAL,
+        ).count { prefs.getBoolean(it, false) }
+        val jwrActive = localOn && localStatus.running && localStatus.lastAskMs > 0L &&
+            (now - localStatus.lastAskMs) in 0 until me.kavishdevar.librepods.services.HeartLocal.LIVE_MS
         Row(
             Modifier.riseIn(index++).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(card).pressable(navigateToShare).padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -275,7 +284,10 @@ fun HeartRateScreen(navigateToShare: () -> Unit = {}, navigateToHistory: () -> U
                 Text(
                     when {
                         sharing == 0 -> "Watches, fitness apps, automations"
+                        jwrActive -> "JWR workout app connected"
                         shareStatus.beacon is HeartLink.Beacon.Advertising && measuring -> "Live as a Bluetooth sensor"
+                        sharing == 1 && localOn && localStatus.error != null -> "JWR workout app · ${localStatus.error}"
+                        sharing == 1 && localOn -> "JWR workout app ready"
                         else -> "$sharing on · while measuring"
                     },
                     style = heartText(13, muted)

@@ -327,6 +327,7 @@ fun AirPodsSettingsScreen(
 
     if (state.isLocallyConnected) {
         val capabilities = state.capabilities
+        val track by me.kavishdevar.librepods.services.NowPlaying.state.collectAsState()
 
         LazyColumn(
             modifier = Modifier
@@ -426,6 +427,11 @@ fun AirPodsSettingsScreen(
                         onCheckedChange = setOffListeningMode
                     )
                 }
+            }
+
+            if (track.playing || !track.title.isNullOrBlank()) {
+                item(key = "spacer_now_playing") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "now_playing") { NowPlayingCard(track) }
             }
 
             item(key = "upgrade_button") {

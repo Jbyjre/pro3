@@ -45,6 +45,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.breathing.*
 import me.kavishdevar.librepods.presentation.navigation.LocalTabBarSpace
 
@@ -62,12 +65,35 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
     val needsAttention by BreathAccess.needsAttention.collectAsState()
     val lastTiming by BreathAccess.lastTiming.collectAsState()
     val decisions by BreathLog.entries.collectAsState()
+    val historyVersion by BreathHistory.version.collectAsState()
+    val scope = rememberCoroutineScope()
+    val nowWall by me.kavishdevar.librepods.presentation.glint.rememberNow(15_000L)
+    var resumeTick by remember { mutableIntStateOf(0) }
+    var lastPauseAt by remember { mutableStateOf<Long?>(null) }
+    var rhythm by remember { mutableStateOf(BreathHistory.Stats()) }
+    var topAppNames by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    LaunchedEffect(historyVersion, resumeTick) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val wall = BreathAccess.wallClock()
+            val s = BreathHistory.stats(context, wall)
+            val pm = context.packageManager
+            val named = s.topApps.map { (pkg, count) ->
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                label to count
+            }
+            Triple(BreathHistory.lastPause(context, wall), s, named)
+        }
+        lastPauseAt = loaded.first ?: BreathAccess.gate.lastPauseTime()
+        rhythm = loaded.second
+        topAppNames = loaded.third
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(prefs, owner) {
         fun refresh() {
             appearance = BreathPrefs.options(context)
             selected = BreathPrefs.selected(context).size
             allowed = BreathAccess.enabled(context)
+            resumeTick++
         }
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refresh() }
         val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
@@ -103,6 +129,9 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
             if (!ready) Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.ink, modifier = Modifier.size(18.dp))
         }
         BreathPreviewCard(appearance, reduced, colors)
+        if (rhythm.weekPauses > 0) {
+            BreathRhythmCard(rhythm, topAppNames, colors)
+        }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Your everyday pause", color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Surface(modifier = Modifier.animateContentSize(tween(if (reduced) 0 else 180)), color = colors.surface, shape = RoundedCornerShape(22.dp)) {
@@ -229,6 +258,39 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                 BreatheChoices(BreathOptions.GRACE_CHOICES, appearance.graceMinutes, colors, reduced, { BreathOptions(graceMinutes = it).graceLabel() }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                     appearance = appearance.copy(graceMinutes = it); BreathPrefs.setOptions(context, appearance)
+                }
+                val activeLast = lastPauseAt ?: BreathAccess.gate.lastPauseTime()
+                val remainingMs = if (activeLast != null && appearance.graceMs > 0L && appearance.mode != PauseMode.EveryTime) {
+                    val since = nowWall - activeLast
+                    if (since in 0 until appearance.graceMs) appearance.graceMs - since else 0L
+                } else 0L
+                if (remainingMs > 0L) {
+                    val minsLeft = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.ink.copy(alpha = 0.06f))
+                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "Cooling down · $minsLeft min left",
+                            color = colors.ink,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                lastPauseAt = null
+                                scope.launch(Dispatchers.IO) { BreathHistory.clearCooldown(context) }
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.ink),
+                        ) { Text("Ready now", fontWeight = FontWeight.SemiBold) }
+                    }
                 }
                 Text(when {
                     appearance.mode == PauseMode.EveryTime -> "Every time ignores the cooldown and pauses whenever a chosen app comes forward."
@@ -408,3 +470,66 @@ private fun BreatheSwitchRow(title: String, detail: String, checked: Boolean, co
         Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = colors.ink, checkedThumbColor = colors.surface))
     }
 }
+
+/** Calm 7-day summary of moments of space taken — informational only, with no streaks or guilt. */
+@Composable
+private fun BreathRhythmCard(rhythm: BreathHistory.Stats, topApps: List<Pair<String, Int>>, colors: BreatheColors) {
+    val peak = rhythm.dailyCounts.maxOrNull()?.coerceAtLeast(1) ?: 1
+    val todayLine = if (rhythm.todayPauses > 0) {
+        val word = if (rhythm.todayPauses == 1) "pause" else "pauses"
+        "${rhythm.todayPauses} $word today · ${rhythm.todaySeconds}s of space"
+    } else {
+        "Quiet so far today"
+    }
+    Surface(color = colors.surface, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Your rhythm", color = colors.ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${rhythm.weekPauses} this week", color = colors.secondary, style = MaterialTheme.typography.labelLarge)
+            }
+            Text(todayLine, color = colors.ink, style = MaterialTheme.typography.bodyMedium)
+            Column(
+                Modifier.fillMaxWidth().clearAndSetSemantics {
+                    contentDescription = "Last 7 days: ${rhythm.weekPauses} pauses"
+                },
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(38.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    rhythm.dailyCounts.forEachIndexed { index, count ->
+                        val isToday = index == rhythm.dailyCounts.lastIndex
+                        val fraction = if (count <= 0) 0f else (count.toFloat() / peak.toFloat()).coerceIn(0.18f, 1f)
+                        val barHeight = if (count <= 0) 5.dp else (36f * fraction).dp.coerceAtLeast(8.dp)
+                        val barColor = when {
+                            count <= 0 -> colors.line
+                            isToday -> colors.ink
+                            else -> colors.ink.copy(alpha = 0.42f)
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(barHeight)
+                                .clip(RoundedCornerShape(50))
+                                .background(barColor)
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("6d ago", color = colors.secondary, style = MaterialTheme.typography.labelSmall)
+                    Text("Today", color = colors.secondary, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (topApps.isNotEmpty()) {
+                Text(
+                    "Most often: " + topApps.joinToString(" · ") { (name, count) -> "$name ($count)" },
+                    color = colors.secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+

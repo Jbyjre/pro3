@@ -14,14 +14,55 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import me.kavishdevar.librepods.services.IslandTimer
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import me.kavishdevar.librepods.presentation.glint.GlintColors
+import me.kavishdevar.librepods.presentation.theme.glintFontFamily
+
 @Composable
 internal fun TimerPanel(content: Color, secondary: Color, dark: Boolean, active: Boolean, reduceMotion: Boolean, onTouch: () -> Unit, onClose: () -> Unit) {
     val c = LocalContext.current
-    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-        Text("Time is up", color = content, style = MaterialTheme.typography.headlineSmall)
-        Row {
-            TextButton(onClick = { onTouch(); IslandTimer.cancel(c); onClose() }) { Text("Stop", color = content) }
-            TextButton(onClick = { onTouch(); IslandTimer.addMinute(c); onClose() }) { Text("One more minute", color = content) }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(
+                Modifier.size(44.dp).background(GlintColors.Amber.copy(alpha = 0.18f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(22.dp)) { drawStopwatch(center, size.minDimension, GlintColors.Amber) }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Time is up",
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = content),
+                )
+                Text(
+                    "Timer finished",
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 13.sp, color = secondary),
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassPillButton(
+                text = "Stop",
+                textColor = content,
+                modifier = Modifier.weight(1f),
+                dark = dark,
+                onClick = { onTouch(); IslandTimer.cancel(c); onClose() },
+            )
+            GlassPillButton(
+                text = "One more minute",
+                textColor = GlintColors.Amber,
+                modifier = Modifier.weight(1.25f),
+                dark = dark,
+                onClick = { onTouch(); IslandTimer.addMinute(c); onClose() },
+            )
         }
     }
 }

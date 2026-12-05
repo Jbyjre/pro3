@@ -190,4 +190,39 @@ class PhoneTabsUiTest {
         assertTrue(IslandTimer.state.value!!.running)
     }
 
+    @Test fun phoneTabRestoredPopupPreferencesAndCustomTimerControlsWork() {
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { me.kavishdevar.librepods.presentation.screens.PhoneScreen() } }
+        rule.onNode(hasText("10 min")).performClick()
+        assertEquals(600_000L, IslandTimer.state.value!!.total)
+        rule.onNode(hasText("+5 min")).performClick()
+        assertEquals(900_000L, IslandTimer.state.value!!.total)
+        rule.onNode(hasText("Cancel timer")).performClick()
+        assertNull(IslandTimer.state.value)
+
+        val prefs = me.kavishdevar.librepods.services.IslandPrefs.prefs(context)
+        val scroll = androidx.compose.ui.test.hasScrollAction()
+        rule.onNode(scroll).performScrollToNode(hasText("Pop-up options"))
+        rule.onNode(hasText("Pop-up options")).performClick()
+        rule.waitForIdle()
+        rule.onNode(scroll).performScrollToNode(hasText("Glass"))
+        rule.onNode(hasText("Glass")).performClick()
+        assertEquals(false, prefs.getBoolean(me.kavishdevar.librepods.services.IslandPrefs.PREF_IPHONE_LOOK, true))
+
+        rule.onNode(scroll).performScrollToNode(hasText("Snappy"))
+        rule.onNode(hasText("Snappy")).performClick()
+        assertEquals(
+            me.kavishdevar.librepods.services.IslandMotion.Feel.Snappy.ordinal,
+            prefs.getInt(me.kavishdevar.librepods.services.IslandPrefs.PREF_MOTION, -1),
+        )
+    }
+
+    @Test fun deepLinkToPhoneTabOpensPhonePageDirectly() {
+        me.kavishdevar.librepods.presentation.navigation.AppLinks.pending.value =
+            me.kavishdevar.librepods.presentation.navigation.AppLinks.PHONE_TAB
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { NavigationRoot(airPodsViewModel = AirPodsViewModel()) } }
+        rule.waitForIdle()
+        tab("Phone").assertIsSelected()
+        rule.onNode(hasText("Headphone pop-ups")).assertExists()
+    }
+
 }

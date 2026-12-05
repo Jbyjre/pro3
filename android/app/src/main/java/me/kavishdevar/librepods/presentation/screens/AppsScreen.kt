@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,10 +64,30 @@ import me.kavishdevar.librepods.breathing.BreathPrefs
 import me.kavishdevar.librepods.breathing.PauseMode
 import me.kavishdevar.librepods.breathing.BreathWebApps
 import kotlin.math.roundToInt
+import android.content.pm.ApplicationInfo
 import me.kavishdevar.librepods.services.SoundSource
 
+/** Broad Play/Android category so distracting groups (Social, Video, Games) are one tap to filter. */
+enum class AppCategory(val label: String) {
+    Social("Social"),
+    Video("Video"),
+    Games("Games"),
+    Other("Other"),
+}
+
+internal fun appCategoryOf(androidCategory: Int): AppCategory = when (androidCategory) {
+    ApplicationInfo.CATEGORY_SOCIAL -> AppCategory.Social
+    ApplicationInfo.CATEGORY_VIDEO -> AppCategory.Video
+    ApplicationInfo.CATEGORY_GAME -> AppCategory.Games
+    else -> AppCategory.Other
+}
+
 /** An app you can open, as listed on the Apps page. */
-data class AppEntry(val pkg: String, val label: String)
+data class AppEntry(
+    val pkg: String,
+    val label: String,
+    val category: AppCategory = AppCategory.Other,
+)
 
 /**
  * Every app on the phone that has an icon on the home screen, by name (not pro itself). Asks
@@ -77,11 +99,15 @@ internal fun launchableApps(context: Context): List<AppEntry> {
         pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
     }.getOrDefault(emptyList())
     return found.asSequence()
-        .map { it.activityInfo.packageName to runCatching { it.loadLabel(pm).toString() }.getOrDefault(it.activityInfo.packageName) }
+        .map { info ->
+            val pkg = info.activityInfo.packageName
+            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val cat = appCategoryOf(info.activityInfo.applicationInfo?.category ?: ApplicationInfo.CATEGORY_UNDEFINED)
+            AppEntry(pkg, label, cat)
+        }
         // Websites installed from Chrome are never paused, so they are not offered at all.
-        .filter { (pkg, _) -> pkg != context.packageName && !BreathWebApps.isWebAppPackage(pkg) }
-        .distinctBy { it.first }
-        .map { (pkg, label) -> AppEntry(pkg, label) }
+        .filter { it.pkg != context.packageName && !BreathWebApps.isWebAppPackage(it.pkg) }
+        .distinctBy { it.pkg }
         .sortedBy { it.label.lowercase() }
         .toList()
 }
@@ -105,10 +131,22 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
     var editing by remember { mutableStateOf<AppEntry?>(null) }
     val query = rememberTextFieldState()
     val text = query.text.toString().trim()
-    var onlyChosen by rememberSaveable { mutableStateOf(false) }
+    var filterKey by rememberSaveable { mutableStateOf("all") }
     val chosenCount = if (loadedApps == null) selected.size else apps.count { it.pkg in selected }
-    val shown = remember(apps, text, selected, onlyChosen) {
-        apps.filter { (!onlyChosen || it.pkg in selected) && (text.isEmpty() || it.label.contains(text, ignoreCase = true)) }
+    val presentCategories = remember(apps) {
+        listOf(AppCategory.Social, AppCategory.Video, AppCategory.Games).filter { cat -> apps.any { it.category == cat } }
+    }
+    val shown = remember(apps, text, selected, filterKey) {
+        apps.filter { app ->
+            val matchesFilter = when (filterKey) {
+                "chosen" -> app.pkg in selected
+                AppCategory.Social.name -> app.category == AppCategory.Social
+                AppCategory.Video.name -> app.category == AppCategory.Video
+                AppCategory.Games.name -> app.category == AppCategory.Games
+                else -> true
+            }
+            matchesFilter && (text.isEmpty() || app.label.contains(text, ignoreCase = true))
+        }
     }
 
     Column(Modifier.fillMaxSize().background(colors.background).imePadding()) {
@@ -145,10 +183,20 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
             }
             item(key = "filters") {
                 FlowRow(Modifier.padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((chosenOnly, label) in listOf(false to "All apps", true to "Chosen ($chosenCount)")) {
+                    for ((key, label) in listOf("all" to "All apps", "chosen" to "Chosen ($chosenCount)")) {
                         FilterChip(
-                            selected = onlyChosen == chosenOnly, onClick = { onlyChosen = chosenOnly },
+                            selected = filterKey == key, onClick = { filterKey = key },
                             shape = RoundedCornerShape(50), label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp),
+                            colors = FilterChipDefaults.filterChipColors(containerColor = colors.surface, labelColor = colors.ink,
+                                selectedContainerColor = colors.ink, selectedLabelColor = colors.surface),
+                        )
+                    }
+                    for (cat in presentCategories) {
+                        val active = filterKey == cat.name
+                        FilterChip(
+                            selected = active,
+                            onClick = { filterKey = if (active) "all" else cat.name },
+                            shape = RoundedCornerShape(50), label = { Text(cat.label) }, modifier = Modifier.heightIn(min = 48.dp),
                             colors = FilterChipDefaults.filterChipColors(containerColor = colors.surface, labelColor = colors.ink,
                                 selectedContainerColor = colors.ink, selectedLabelColor = colors.surface),
                         )
@@ -162,8 +210,9 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                             when {
                                 loadedApps == null -> "Looking at your apps…"
                                 apps.isEmpty() -> "No launchable apps were found."
-                                onlyChosen && chosenCount == 0 -> "Choose apps from All apps to see them here."
-                                else -> "No matches for \"$text\"."
+                                filterKey == "chosen" && chosenCount == 0 -> "Choose apps from All apps to see them here."
+                                text.isNotEmpty() -> "No matches for \"$text\"."
+                                else -> "No apps in this group."
                             }, color = colors.secondary, style = MaterialTheme.typography.bodyMedium,
                         )
                         if (text.isNotEmpty()) TextButton(onClick = { query.clearText() }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Reset search") }
@@ -199,12 +248,16 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                             Column(Modifier.weight(1f)) {
                                 Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.ink)
-                                rules[app.pkg]?.takeIf { on }?.let { Text(ruleSummary(it), color = colors.secondary, style = MaterialTheme.typography.bodySmall) }
+                                rules[app.pkg]?.takeIf { on }?.let { rule ->
+                                    ruleSummary(rule).takeIf { it.isNotEmpty() }?.let { summary ->
+                                        Text(summary, color = colors.secondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                             Checkbox(checked = on, onCheckedChange = null,
                                 colors = CheckboxDefaults.colors(checkedColor = colors.ink, checkmarkColor = colors.surface, uncheckedColor = colors.secondary))
                         }
-                        // A chosen app can have its own rule: how strict, and how long.
+                        // A chosen app can have its own rule: how strict, how long, and optional words.
                         if (on) IconButton(onClick = { editing = app }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Settings, "Rules for ${app.label}", tint = colors.secondary)
                         }
@@ -238,30 +291,94 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
     }
 }
 
-private fun ruleSummary(rule: AppRule): String = listOfNotNull(rule.mode?.label, rule.durationMs?.let { "${it / 1000} s" }).joinToString(" · ")
+internal fun ruleSummary(rule: AppRule): String = listOfNotNull(
+    rule.mode?.label,
+    rule.durationMs?.let { "${it / 1000} s" },
+    rule.normalizedWords?.let { "“$it”" },
+).joinToString(" · ")
 
 /** One app's own rule. Anything left on "Default" follows the general Breathe settings. */
 @Composable
 private fun AppRuleDialog(label: String, rule: AppRule, general: BreathOptions, colors: BreatheColors, reduced: Boolean,
                           onChange: (AppRule) -> Unit, onDismiss: () -> Unit) {
     var current by remember { mutableStateOf(rule) }
+    var useCustomWords by rememberSaveable(label) { mutableStateOf(rule.normalizedWords != null) }
+    val wordsState = rememberTextFieldState(initialText = rule.customWords.orEmpty())
     fun update(next: AppRule) { current = next; onChange(next) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface, titleContentColor = colors.ink, textContentColor = colors.ink,
-        title = { Text(label) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("When to pause", style = MaterialTheme.typography.labelLarge, color = colors.secondary)
-                BreatheChoices(listOf<PauseMode?>(null) + PauseMode.entries, current.mode, colors, reduced,
-                    { it?.label ?: "Default (${general.mode.label})" }) { update(current.copy(mode = it)) }
-                Text(current.mode?.note ?: general.mode.note, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
-                Text("Length", style = MaterialTheme.typography.labelLarge, color = colors.secondary)
-                BreatheChoices(listOf<Long?>(null, 5_000L, 8_000L, 10_000L, 15_000L, 20_000L, 30_000L), current.durationMs, colors, reduced,
-                    { if (it == null) "Default (${general.seconds.roundToInt()} s)" else "${it / 1000} s" }) { update(current.copy(durationMs = it)) }
-                Text("A longer pause and \"Every time\" make one app much harder to open than the rest.", style = MaterialTheme.typography.bodySmall, color = colors.secondary)
+    LaunchedEffect(useCustomWords, wordsState.text) {
+        if (!useCustomWords) return@LaunchedEffect
+        val raw = wordsState.text.toString()
+        if (raw.length > BreathOptions.CUSTOM_TEXT_MAX) {
+            wordsState.edit { replace(BreathOptions.CUSTOM_TEXT_MAX, length, "") }
+        }
+        val cleaned = raw.take(BreathOptions.CUSTOM_TEXT_MAX).let(BreathOptions::cleanCustom).ifEmpty { null }
+        if (cleaned != current.customWords) {
+            update(current.copy(customWords = cleaned))
+        }
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = colors.surface,
+            modifier = Modifier.fillMaxWidth().semantics { dialog() },
+        ) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, color = colors.ink)
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text("When to pause", style = MaterialTheme.typography.labelLarge, color = colors.secondary)
+                    BreatheChoices(listOf<PauseMode?>(null) + PauseMode.entries, current.mode, colors, reduced,
+                        { it?.label ?: "Default (${general.mode.label})" }) { update(current.copy(mode = it)) }
+                    Text(current.mode?.note ?: general.mode.note, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
+
+                    Text("Length", style = MaterialTheme.typography.labelLarge, color = colors.secondary)
+                    BreatheChoices(listOf<Long?>(null, 5_000L, 8_000L, 10_000L, 15_000L, 20_000L, 30_000L), current.durationMs, colors, reduced,
+                        { if (it == null) "Default (${general.seconds.roundToInt()} s)" else "${it / 1000} s" }) { update(current.copy(durationMs = it)) }
+                    Text("A longer pause and \"Every time\" make one app much harder to open than the rest.", style = MaterialTheme.typography.bodySmall, color = colors.secondary)
+
+                    Text("Words for this app", style = MaterialTheme.typography.labelLarge, color = colors.secondary)
+                    BreatheChoices(
+                        items = listOf(false, true),
+                        chosen = useCustomWords,
+                        colors = colors,
+                        reduced = reduced,
+                        label = { if (it) "Custom" else "Default (${general.words.label})" },
+                    ) { custom ->
+                        useCustomWords = custom
+                        if (!custom) {
+                            wordsState.clearText()
+                            update(current.copy(customWords = null))
+                        }
+                    }
+                    if (useCustomWords) {
+                        TextField(
+                            state = wordsState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            placeholder = { Text("Custom reminder") },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = colors.background, unfocusedContainerColor = colors.background,
+                                focusedTextColor = colors.ink, unfocusedTextColor = colors.ink,
+                                focusedPlaceholderColor = colors.secondary, unfocusedPlaceholderColor = colors.secondary,
+                                cursorColor = colors.ink, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        "Choose Custom to show a short line (up to ${BreathOptions.CUSTOM_TEXT_MAX} characters) for this app only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondary,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Done") }
+                }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Done") } },
-    )
+        }
+    }
 }
+
+

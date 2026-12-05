@@ -578,4 +578,42 @@ class BreathAccessServiceTest {
         event(chess)
         assertEquals("launched from Samsung Finder counts as opening from Home", 1, layers().size)
     }
+
+    @Test fun perAppCustomWordsOverrideGeneralWordsForThatAppOnly() {
+        BreathPrefs.setAppRule(context, chess, AppRule(customWords = "Stop and think"))
+        resolve()
+        event(chess); draw()
+        assertEquals("Stop and think", layers().single().saying.inHead)
+        assertEquals("Stop and think", layers().single().saying.outHead)
+        pauseEnds(); event(home); resolve()
+
+        event(chat); draw()
+        assertEquals("Psalm 51:10", layers().single().saying.inHead)
+    }
+
+    @Test fun breathHistorySummarizesSevenDayRhythmAndClearCooldownResetsCooldownOnly() {
+        withMode(PauseMode.NewOpens)
+        val zone = java.time.ZoneId.of("UTC")
+        val twoDaysAgo = clock - 2L * 24 * 60 * 60 * 1000
+        BreathHistory.record(context, chat, twoDaysAgo, 4_000L)
+
+        event(chess); draw(); pauseEnds()
+        val stats = BreathHistory.stats(context, clock, zone)
+        assertEquals(1, stats.todayPauses)
+        assertEquals(3, stats.todaySeconds)
+        assertEquals(2, stats.weekPauses)
+        assertEquals(1, stats.dailyCounts.last())
+        assertEquals(1, stats.dailyCounts[4])
+
+        // Cooldown is active right after the pause: reopening from Home stays quiet.
+        homeScreen(); ShadowLooper.idleMainLooper(2_500, MILLISECONDS)
+        event(chess)
+        assertTrue(layers().isEmpty())
+
+        // Ready now clears the cooldown without erasing the 7-day rhythm summary.
+        BreathHistory.clearCooldown(context)
+        assertEquals(2, BreathHistory.stats(context, clock, zone).weekPauses)
+        event(chess)
+        assertEquals("pause opens immediately after clearing cooldown", 1, layers().size)
+    }
 }

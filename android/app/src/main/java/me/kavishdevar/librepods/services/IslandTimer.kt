@@ -62,9 +62,14 @@ object IslandTimer {
     private const val PREF_TOTAL = "glint_timer_total"
     private const val PREF_LEFT = "glint_timer_paused_left"
     private const val CHANNEL = "pro_timer"
+    private const val LIVE_CHANNEL = "pro_timer_live"
     internal const val NOTE_ID = 7_301
+    internal const val NOTE_LIVE_ID = 7_304
     internal const val ACTION_FIRE = "me.kavishdevar.librepods.TIMER_FIRE"
     internal const val ACTION_STOP = "me.kavishdevar.librepods.TIMER_STOP"
+    internal const val ACTION_PAUSE_RESUME = "me.kavishdevar.librepods.TIMER_PAUSE_RESUME"
+    internal const val ACTION_PLUS_ONE = "me.kavishdevar.librepods.TIMER_PLUS_ONE"
+    internal const val ACTION_CANCEL = "me.kavishdevar.librepods.TIMER_CANCEL"
     /** The longest it rings before stopping by itself. */
     const val RING_MAX_MS = 60_000L
 
@@ -114,11 +119,16 @@ object IslandTimer {
         } else {
             TimerRules.restore(total, wallEnd, left, System.currentTimeMillis(), elapsedNow)
         }
-        if (restored == null) { clearSaved(app); return }
+        if (restored == null) {
+            clearSaved(app)
+            app.getSystemService(NotificationManager::class.java)?.cancel(NOTE_LIVE_ID)
+            return
+        }
         if (restored.running && boot >= 0 && (boot != p.getInt(PREF_BOOT, -1) || elapsedEnd <= 0L)) {
             set(app, restored)
         } else {
             _state.value = restored
+            notifyLive(app, restored)
         }
         if (restored.running) schedule(app, restored.endsAt)
     }
@@ -130,7 +140,8 @@ object IslandTimer {
         appContext = appContext ?: app
         stopSound()
         app.getSystemService(NotificationManager::class.java)?.cancel(NOTE_ID)
-        val s = State(total = ms, endsAt = SystemClock.elapsedRealtime() + ms)
+        val clamped = ms.coerceAtLeast(1L)
+        val s = State(total = clamped, endsAt = SystemClock.elapsedRealtime() + clamped)
         set(app, s)
         schedule(app, s.endsAt)
     }
@@ -156,11 +167,16 @@ object IslandTimer {
 
     /** One more minute: on a running or paused timer, or on one that's ringing (snooze-style). */
     @Synchronized
-    fun addMinute(context: Context) {
+    fun addMinute(context: Context) = addMinutes(context, 1)
+
+    /** Adds [minutes] to a running, paused, or ringing timer. */
+    @Synchronized
+    fun addMinutes(context: Context, minutes: Int) {
         val s = _state.value ?: return
+        if (minutes <= 0) return
         val app = context.applicationContext
         val now = SystemClock.elapsedRealtime()
-        val next = TimerRules.plusMinute(s, now)
+        val next = TimerRules.plusMinutes(s, now, minutes)
         if (s.ringing) {
             // Snoozed: quiet again, and the "Timer done" notification goes with it.
             stopSound()
@@ -178,19 +194,24 @@ object IslandTimer {
         stopSound()
         _state.value = null
         clearSaved(app)
-        app.getSystemService(NotificationManager::class.java)?.cancel(NOTE_ID)
+        app.getSystemService(NotificationManager::class.java)?.apply {
+            cancel(NOTE_ID)
+            cancel(NOTE_LIVE_ID)
+        }
     }
 
     private fun set(c: Context, s: State) {
         _state.value = s
+        val wallEnd = if (s.running) System.currentTimeMillis() + (s.endsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L) else 0L
         prefs(c).edit {
             putLong(PREF_TOTAL, s.total)
             putLong(PREF_LEFT, if (s.paused) s.pausedLeft else -1L)
             putLong(PREF_ELAPSED_END, if (s.running) s.endsAt else 0L)
             putInt(PREF_BOOT, bootCount(c))
             // Reboot and legacy records use the wall clock because elapsed time resets on boot.
-            putLong(PREF_END, if (s.running) System.currentTimeMillis() + (s.endsAt - SystemClock.elapsedRealtime()) else 0L)
+            putLong(PREF_END, wallEnd)
         }
+        notifyLive(c, s, wallEnd)
     }
 
     private fun clearSaved(c: Context) = prefs(c).edit { remove(PREF_TOTAL); remove(PREF_LEFT); remove(PREF_END); remove(PREF_ELAPSED_END); remove(PREF_BOOT) }
@@ -249,6 +270,7 @@ object IslandTimer {
         cancelAlarm(app)
         _state.value = s.copy(ringing = true)
         clearSaved(app)
+        app.getSystemService(NotificationManager::class.java)?.cancel(NOTE_LIVE_ID)
         ring(app)
         notifyDone(app)
         GlintOverlays.showIsland(app, IslandEvent.TimerDone, expand = true)
@@ -283,14 +305,80 @@ object IslandTimer {
         appContext?.let { c -> runCatching { c.getSystemService(VibratorManager::class.java)?.defaultVibrator?.cancel() } }
     }
 
+    /**
+     * Silent ongoing countdown notification while a timer runs or sits paused. Android ticks the
+     * chronometer itself with zero wakeups inside pro, and promotes it to a status-bar chip and
+     * One UI's Now Bar on Android 16+.
+     */
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    private fun notifyLive(c: Context, s: State, wallEndOverride: Long = 0L) {
+        val nm = c.getSystemService(NotificationManager::class.java) ?: return
+        if (s.ringing) { nm.cancel(NOTE_LIVE_ID); return }
+        nm.createNotificationChannel(NotificationChannel(LIVE_CHANNEL, "Active timer", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Live countdown while a pro timer is running"
+            setSound(null, null)
+            enableVibration(false)
+        })
+        fun actionIntent(req: Int, action: String) = PendingIntent.getBroadcast(
+            c, req, Intent(c, TimerReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val openPhone = PendingIntent.getActivity(
+            c, 7_308,
+            Intent(c, me.kavishdevar.librepods.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                .putExtra(me.kavishdevar.librepods.presentation.navigation.AppLinks.EXTRA, me.kavishdevar.librepods.presentation.navigation.AppLinks.PHONE_TAB),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val totalLabel = TimerRules.format(s.total)
+        val wallEnd = if (wallEndOverride > 0L) wallEndOverride
+            else System.currentTimeMillis() + (s.endsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        val builder = NotificationCompat.Builder(c, LIVE_CHANNEL)
+            .setSmallIcon(R.drawable.airpods)
+            .setContentIntent(openPhone)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setRequestPromotedOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        if (s.running) {
+            builder
+                .setContentTitle("Timer · $totalLabel")
+                .setContentText("Counting down")
+                .setWhen(wallEnd)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .addAction(0, "Pause", actionIntent(7_305, ACTION_PAUSE_RESUME))
+        } else {
+            val leftLabel = TimerRules.format(s.pausedLeft)
+            builder
+                .setContentTitle("Timer paused")
+                .setContentText("$leftLabel left of $totalLabel")
+                .setShortCriticalText("Paused")
+                .setShowWhen(false)
+                .setUsesChronometer(false)
+                .addAction(0, "Resume", actionIntent(7_305, ACTION_PAUSE_RESUME))
+        }
+        builder
+            .addAction(0, "+1 min", actionIntent(7_306, ACTION_PLUS_ONE))
+            .addAction(0, "Cancel", actionIntent(7_307, ACTION_CANCEL))
+        runCatching { nm.notify(NOTE_LIVE_ID, builder.build()) }.onFailure { Log.w(TAG, "Couldn't post live timer notification", it) }
+    }
+
     private fun notifyDone(c: Context) {
         val nm = c.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Timer", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "When a timer started from the Dynamic Island ends"
+            description = "When a timer started from pro ends"
             setSound(null, null)
         })
         val stop = PendingIntent.getBroadcast(
             c, 7_303, Intent(c, TimerReceiver::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val plusOne = PendingIntent.getBroadcast(
+            c, 7_309, Intent(c, TimerReceiver::class.java).setAction(ACTION_PLUS_ONE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val note = NotificationCompat.Builder(c, CHANNEL)
@@ -302,6 +390,7 @@ object IslandTimer {
             .setOngoing(true)
             .setDeleteIntent(stop)
             .addAction(0, "Stop", stop)
+            .addAction(0, "+1 min", plusOne)
             .build()
         runCatching { nm.notify(NOTE_ID, note) }.onFailure { Log.w(TAG, "Couldn't post the timer notification", it) }
     }
@@ -319,7 +408,7 @@ object IslandTimer {
     }
 }
 
-/** Gets the timer's alarm (and the notification's Stop button), even when pro isn't running. */
+/** Gets the timer's alarm and notification buttons, even when pro isn't running. */
 class TimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -328,13 +417,26 @@ class TimerReceiver : BroadcastReceiver() {
                 if (IslandTimer.state.value?.ringing == true) IslandTimer.cancel(context)
                 else context.getSystemService(NotificationManager::class.java)?.cancel(IslandTimer.NOTE_ID)
             }
+            IslandTimer.ACTION_PAUSE_RESUME -> {
+                IslandTimer.attach(context)
+                val s = IslandTimer.state.value ?: return
+                if (s.running) IslandTimer.pause(context) else if (s.paused) IslandTimer.resume(context)
+            }
+            IslandTimer.ACTION_PLUS_ONE -> {
+                IslandTimer.attach(context)
+                IslandTimer.addMinute(context)
+            }
+            IslandTimer.ACTION_CANCEL -> {
+                IslandTimer.attach(context)
+                IslandTimer.cancel(context)
+            }
         }
     }
 }
 
 /** The pure arithmetic of [IslandTimer], unit-tested without a phone. */
 object TimerRules {
-    /** Lengths offered on the opened island, in minutes. */
+    /** Lengths offered on the Phone tab, in minutes. */
     val PRESETS = listOf(1, 3, 5, 10, 15, 30)
 
     /** What's left at [now] (elapsedRealtime), never below zero. */
@@ -344,7 +446,7 @@ object TimerRules {
         else -> (s.endsAt - now).coerceAtLeast(0L)
     }
 
-    /** How far through it is, 0 at the start to 1 at the end (the ring beside the camera). */
+    /** How far through it is, 0 at the start to 1 at the end (the countdown ring). */
     fun progress(s: IslandTimer.State, now: Long): Float =
         if (s.total <= 0L) 1f else (1f - left(s, now).toFloat() / s.total).coerceIn(0f, 1f)
 
@@ -362,10 +464,16 @@ object TimerRules {
     }
 
     /** One more minute. A ringing timer starts again with one minute to go. */
-    fun plusMinute(s: IslandTimer.State, now: Long): IslandTimer.State = when {
-        s.ringing -> IslandTimer.State(total = 60_000L, endsAt = now + 60_000L)
-        s.paused -> s.copy(pausedLeft = s.pausedLeft + 60_000L, total = s.total + 60_000L)
-        else -> s.copy(endsAt = maxOf(s.endsAt, now) + 60_000L, total = s.total + 60_000L)
+    fun plusMinute(s: IslandTimer.State, now: Long): IslandTimer.State = plusMinutes(s, now, 1)
+
+    /** Adds [minutes] to a running, paused, or ringing timer. */
+    fun plusMinutes(s: IslandTimer.State, now: Long, minutes: Int): IslandTimer.State {
+        val add = minutes.coerceAtLeast(1) * 60_000L
+        return when {
+            s.ringing -> IslandTimer.State(total = add, endsAt = now + add)
+            s.paused -> s.copy(pausedLeft = s.pausedLeft + add, total = s.total + add)
+            else -> s.copy(endsAt = maxOf(s.endsAt, now) + add, total = s.total + add)
+        }
     }
 
     /** A timer that ended this recently while pro wasn't running still rings (the alarm woke pro for it). */

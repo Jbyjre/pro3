@@ -129,4 +129,44 @@ class BreathingUiTest {
         } finally { org.robolectric.RuntimeEnvironment.setFontScale(1f) }
     }
 
+    @Test fun categoryFiltersAndPerAppWordsWorkInAppsPicker() {
+        val c = org.robolectric.RuntimeEnvironment.getApplication()
+        BreathPrefs.prefs(c).edit().clear().commit()
+        c.getSharedPreferences("breath_seen", 0).edit().clear().commit()
+        val apps = listOf(
+            AppEntry("fixture.insta", "Instagram", me.kavishdevar.librepods.presentation.screens.AppCategory.Social),
+            AppEntry("fixture.yt", "YouTube", me.kavishdevar.librepods.presentation.screens.AppCategory.Video),
+            AppEntry("fixture.chess", "Chess", me.kavishdevar.librepods.presentation.screens.AppCategory.Games),
+        )
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { AppsScreen(preset = apps) } }
+        rule.onNodeWithText("Social").performClick().assertIsSelected()
+        rule.onNodeWithText("Instagram").assertExists()
+        rule.onNodeWithText("Chess").assertDoesNotExist()
+        rule.onNodeWithText("Instagram").performClick().assertIsOn()
+        rule.onNodeWithContentDescription("Rules for Instagram").performClick()
+        rule.onNodeWithText("Custom").performScrollTo().performClick()
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performScrollTo().performTextInput("Two minutes max")
+        rule.runOnIdle {
+            org.junit.Assert.assertEquals("Two minutes max", BreathPrefs.appRules(c)["fixture.insta"]?.normalizedWords)
+        }
+        rule.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+        rule.onNodeWithText("“Two minutes max”").assertExists()
+    }
+
+    @Test fun rhythmCardAndReadyNowCooldownResetWorkOnBreathePage() {
+        val c = org.robolectric.RuntimeEnvironment.getApplication()
+        BreathPrefs.prefs(c).edit().clear().commit()
+        c.getSharedPreferences("breath_seen", 0).edit().clear().commit()
+        BreathAccess.gate.reset(); BreathAccess.gate.forgetPauses()
+        val now = System.currentTimeMillis()
+        BreathHistory.record(c, "fixture.chess", now, 5_000L)
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { BreatheScreen() } }
+        rule.waitUntil(3_000) { rule.onAllNodesWithText("Your rhythm").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Your rhythm").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("1 pause today · 5s of space").assertIsDisplayed()
+        rule.onNodeWithText("Ready now").performScrollTo().performClick()
+        rule.waitUntil(3_000) { BreathHistory.lastPause(c) == null }
+        rule.onNodeWithText("Ready now").assertDoesNotExist()
+    }
+
 }

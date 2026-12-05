@@ -4,10 +4,15 @@ import org.json.JSONObject
 
 /**
  * A rule for one app, laid over the general settings. Anything left empty follows the general setting.
- * This is how a few apps are made harder to open than the rest.
+ * This is how a few apps are made harder to open than the rest, or given their own reminder line.
  */
-data class AppRule(val mode: PauseMode? = null, val durationMs: Long? = null) {
-    val isDefault: Boolean get() = mode == null && durationMs == null
+data class AppRule(
+    val mode: PauseMode? = null,
+    val durationMs: Long? = null,
+    val customWords: String? = null,
+) {
+    val normalizedWords: String? get() = customWords?.let(BreathOptions::cleanCustom)?.takeIf { it.isNotEmpty() }
+    val isDefault: Boolean get() = mode == null && durationMs == null && normalizedWords == null
 }
 
 object BreathRules {
@@ -18,6 +23,7 @@ object BreathRules {
             out.put(pkg, JSONObject().apply {
                 rule.mode?.let { put("mode", it.key) }
                 rule.durationMs?.let { put("ms", BreathOptions.clampAppDuration(it)) }
+                rule.normalizedWords?.let { put("words", it) }
             })
         }
         return out.toString()
@@ -31,7 +37,12 @@ object BreathRules {
             buildMap {
                 for (pkg in root.keys()) {
                     val o = root.optJSONObject(pkg) ?: continue
-                    val rule = AppRule(PauseMode.from(o.optString("mode", "")), if (o.has("ms")) BreathOptions.clampAppDuration(o.optLong("ms")) else null)
+                    val words = o.optString("words", "").let(BreathOptions::cleanCustom).takeIf { it.isNotEmpty() }
+                    val rule = AppRule(
+                        mode = PauseMode.from(o.optString("mode", "")),
+                        durationMs = if (o.has("ms")) BreathOptions.clampAppDuration(o.optLong("ms")) else null,
+                        customWords = words,
+                    )
                     if (!rule.isDefault) put(pkg, rule)
                 }
             }
