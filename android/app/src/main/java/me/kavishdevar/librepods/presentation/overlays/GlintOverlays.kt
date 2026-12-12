@@ -104,7 +104,7 @@ sealed interface IslandEvent {
     data class MovedToDevice(val deviceName: String, val canTakeBack: Boolean) : IslandEvent
     data object TakingOver : IslandEvent
     data object Charging : IslandEvent
-    data class Problem(val title: String, val message: String) : IslandEvent
+    data class Problem(val title: String, val message: String, val reconnect: Boolean = false) : IslandEvent
     /** Heart rate: [alert] for a reading above the limit (the only time heart pops the island). */
     data class Heart(val alert: Boolean) : IslandEvent
     /**
@@ -165,8 +165,16 @@ object GlintOverlays {
 
     fun showCard(context: Context) = main.post {
         if (me.kavishdevar.librepods.breathing.BreathInteraction.active) return@post
+        if (!android.provider.Settings.canDrawOverlays(context) ||
+            context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !context.getSystemService(android.os.PowerManager::class.java).isInteractive) return@post
         val c = card ?: CardController(context.applicationContext).also { card = it }
         c.show()
+    }
+
+    fun dismissCard(animated: Boolean = true) {
+        val remove = Runnable { card?.dismiss(animated = animated) }
+        if (Looper.myLooper() == Looper.getMainLooper()) remove.run() else main.post(remove)
     }
 
     fun dismissAll() {
@@ -218,9 +226,10 @@ object GlintOverlays {
         if (!me.kavishdevar.librepods.services.DeviceChoice.followsAirPods(context)) return
         val service = me.kavishdevar.librepods.services.ServiceManager.getService() ?: return
         val offAllowed = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("off_listening_mode", true)
+        val adaptiveAllowed = service.supportsAdaptiveAudio()
         // From the mode on its way, if a switch is pending: two quick taps go two steps, not one.
         val now = me.kavishdevar.librepods.services.CommandFeedback.pending ?: service.getANC()
-        val next = me.kavishdevar.librepods.services.ListeningModes.next(now, offAllowed)
+        val next = me.kavishdevar.librepods.services.ListeningModes.next(now, offAllowed, adaptiveAllowed)
         runCatching {
             service.aacpManager.sendControlCommand(
                 me.kavishdevar.librepods.bluetooth.AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value, next

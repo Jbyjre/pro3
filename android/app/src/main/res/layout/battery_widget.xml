@@ -82,6 +82,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/left_battery_widget_container"
             android:layout_width="0dp"
             android:layout_weight="1"
             android:layout_height="match_parent"
@@ -144,6 +145,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/right_battery_widget_container"
             android:layout_width="0dp"
             android:layout_weight="1"
             android:layout_height="match_parent"
@@ -205,6 +207,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/case_battery_widget_container"
             android:layout_width="0dp"
             android:layout_weight="1"
             android:layout_height="match_parent"
@@ -262,6 +265,69 @@
                 android:fontFamily="sans-serif-medium"
                 android:textFontWeight="300"
                 android:text="Case"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/headphones_battery_widget_container"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:visibility="gone">
+            <FrameLayout
+                android:layout_width="90dp"
+                android:layout_height="90dp"
+                android:layout_margin="0dp"
+                android:padding="6dp"
+                android:layout_gravity="center">
+                <ProgressBar
+                    android:id="@+id/headphones_battery_progress_background"
+                    style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:indeterminate="false"
+                    android:max="100"
+                    android:progress="100"
+                    android:progressDrawable="@drawable/progress_bar_background" />
+                <ProgressBar
+                    android:id="@+id/headphones_battery_progress"
+                    style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:indeterminate="false"
+                    android:max="100"
+                    android:progressDrawable="@drawable/circular_progress_bar" />
+                <ImageView
+                    android:id="@+id/headphones_charging_icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:layout_gravity="top|center_horizontal"
+                    android:src="@drawable/ic_power"
+                    android:visibility="gone"
+                    android:tint="@color/white"
+                    tools:ignore="HardcodedText" />
+                <ImageView
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_headphones"
+                    android:tint="@color/white"
+                    android:layout_gravity="center"
+                    tools:ignore="HardcodedText" />
+            </FrameLayout>
+            <TextView
+                android:id="@+id/headphones_battery_widget"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textSize="24sp"
+                android:textColor="@color/white"
+                android:gravity="center"
+                android:fontFamily="sans-serif-medium"
+                android:textFontWeight="300"
+                android:text="--"
                 tools:ignore="HardcodedText" />
         </LinearLayout>
     </LinearLayout>

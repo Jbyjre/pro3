@@ -37,7 +37,14 @@ import kotlin.math.sin
  */
 class BreathView(context: Context) : View(context) {
     var destination = ""
-        set(value) { field = value; invalidate() }
+        set(value) {
+            if (field != value) {
+                field = value
+                name = ""
+                nameWidth = -1f
+                invalidate()
+            }
+        }
     /** What this pause says. The verse reference and your own words are one steady phrase. */
     var saying: Saying = BreathWords.sayingFor(BreathWords.Verse, "")
         set(value) { if (value != field) { field = value; words = null; describe(); invalidate() } }
@@ -51,7 +58,7 @@ class BreathView(context: Context) : View(context) {
             val waiting = awaitingAppearance
             field = value
             awaitingAppearance = false
-            if (changed) { rebuildTimeline(); gradient = null; words = null; describe() }
+            if (changed) { rebuildTimeline(); describe() }
             if (changed || waiting) invalidate()
         }
     var systemReduced = false
@@ -72,7 +79,7 @@ class BreathView(context: Context) : View(context) {
     private var start: Long? = null
     private var lastT = 0f
     private var lastBarAppearance = -1
-    private var gradient: Gradient? = null
+    private val gradientCache = HashMap<BreathPalette, Gradient>()
     private var words: Words? = null
     private var nameWidth = -1f
     private var name = ""
@@ -89,10 +96,11 @@ class BreathView(context: Context) : View(context) {
 
     init {
         setOnApplyWindowInsetsListener { _, insets ->
-            val system = insets.getInsets(WindowInsets.Type.systemBars())
+            val system = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             if (system.left != paddingLeft || system.top != paddingTop || system.right != paddingRight || system.bottom != paddingBottom) {
                 setPadding(system.left, system.top, system.right, system.bottom)
                 words = null
+                nameWidth = -1f
             }
             insets
         }
@@ -123,9 +131,12 @@ class BreathView(context: Context) : View(context) {
     /** Pre-build shaders and word layout before an app opens so the first frame does zero setup work. */
     fun prewarm(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        val palette = options.palette
-        if (gradient?.width != w || gradient?.height != h || gradient?.palette != palette) {
-            gradient = buildGradient(palette, w, h)
+        val palettes = (options.chosenPalettes + BreathPalette.Mono).distinct()
+        for (palette in palettes) {
+            val cached = gradientCache[palette]
+            if (cached == null || cached.width != w || cached.height != h) {
+                gradientCache[palette] = buildGradient(palette, w, h)
+            }
         }
         if (words == null) {
             words = layoutWords(w.toFloat(), h.toFloat())
@@ -138,8 +149,8 @@ class BreathView(context: Context) : View(context) {
         touchLevel = 0f
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); gradient = null; words = null }
-    override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); words = null }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); gradientCache.clear(); words = null; nameWidth = -1f }
+    override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); words = null; nameWidth = -1f }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -168,8 +179,8 @@ class BreathView(context: Context) : View(context) {
         val d = resources.displayMetrics.density
         val palette = options.palette
         val reduce = motionReduced
-        val g = gradient?.takeIf { it.width == width && it.height == height && it.palette == palette }
-            ?: buildGradient(palette, width, height).also { gradient = it }
+        val g = gradientCache[palette]?.takeIf { it.width == width && it.height == height }
+            ?: buildGradient(palette, width, height).also { gradientCache[palette] = it }
         val sheetP = tl.sheet(t)
         val alpha = tl.layerAlpha(t)
         val lift = tl.lift(t)
@@ -404,19 +415,29 @@ class BreathView(context: Context) : View(context) {
         val steadyWords = saying.inHead == saying.outHead && saying.inNote == saying.outNote
         val exitStartMs = if (timeline.effective == BreathTransition.Instant) options.durationMs
             else (options.durationMs * BreathTimeline.EXIT_FROM).toLong()
+        val finishCueMs = (options.durationMs * BreathTimeline.FINISH_CUE_AT).toLong()
         if (!touching && touchLevel == 0f && elapsed > settledInAt) {
             if (reduce) {
-                val targetMs = when {
-                    t < BreathTimeline.EXHALE_AT && (!steadyWords || options.haptics) -> timeline.switchMs()
-                    steadyWords && elapsed < exitStartMs -> exitStartMs
-                    else -> null
+                val milestones = buildList {
+                    if (t < BreathTimeline.EXHALE_AT && (!steadyWords || options.haptics)) add(timeline.switchMs())
+                    if (options.haptics && t < BreathTimeline.FINISH_CUE_AT && finishCueMs > elapsed) add(finishCueMs)
+                    if (elapsed < exitStartMs) add(exitStartMs)
+                    // Keep the bottom progress bar quietly moving instead of appearing frozen for 10+ s.
+                    add((elapsed + STILL_PROGRESS_STEP_MS).coerceAtMost(options.durationMs))
                 }
-                if (targetMs != null && targetMs > elapsed) {
-                    postInvalidateDelayed((targetMs - elapsed).coerceAtLeast(1L))
+                val nextMs = milestones.filter { it > elapsed }.minOrNull()
+                if (nextMs != null) {
+                    postInvalidateDelayed((nextMs - elapsed).coerceAtLeast(1L))
                     return
                 }
             } else if (steadyWords && t >= BreathTimeline.EXHALE_AT && elapsed < exitStartMs) {
-                postInvalidateDelayed((exitStartMs - elapsed).coerceAtLeast(1L))
+                val nextMs = if (options.haptics && t < BreathTimeline.FINISH_CUE_AT && finishCueMs > elapsed) {
+                    minOf(finishCueMs, exitStartMs)
+                } else {
+                    exitStartMs
+                }
+                val stepMs = minOf(nextMs, elapsed + STILL_PROGRESS_STEP_MS)
+                postInvalidateDelayed((stepMs - elapsed).coerceAtLeast(1L))
                 return
             }
         }
@@ -426,5 +447,6 @@ class BreathView(context: Context) : View(context) {
     private companion object {
         const val LINE_STAGGER_MS = 70L
         const val NOTE_ALPHA = 0.78f
+        const val STILL_PROGRESS_STEP_MS = 160L
     }
 }

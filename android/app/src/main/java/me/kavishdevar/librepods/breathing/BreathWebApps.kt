@@ -14,14 +14,28 @@ package me.kavishdevar.librepods.breathing
  * A plain "Add to Home screen" shortcut opens an ordinary Chrome tab and cannot be told apart.
  */
 object BreathWebApps {
-    private val packagePrefixes = listOf("org.chromium.webapk.", "com.android.webapp.")
-    private const val WEB_APP_WINDOWS = "org.chromium.chrome.browser.webapps."
+    private val packagePrefixes = listOf(
+        "org.chromium.webapk.",
+        "com.android.webapp.",
+        "com.sec.android.app.sbrowser.webapk.",
+    )
+    private val webAppWindowPrefixes = listOf(
+        "org.chromium.chrome.browser.webapps.",
+        "com.sec.android.app.sbrowser.webapp.",
+    )
+    private val trampolineWindows = setOf(
+        "org.chromium.chrome.browser.document.ChromeLauncherActivity",
+        "com.google.android.apps.chrome.IntentDispatcher",
+    )
 
     fun isWebAppPackage(pkg: String): Boolean = packagePrefixes.any { pkg.startsWith(it) }
 
     /** True when this window is an installed web app, whichever package Android reports it under. */
     fun isWebAppWindow(pkg: String, className: String): Boolean =
-        isWebAppPackage(pkg) || className.startsWith(WEB_APP_WINDOWS)
+        isWebAppPackage(pkg) || webAppWindowPrefixes.any { className.startsWith(it) }
+
+    /** True for browser launcher trampolines that immediately route to either a tab or a WebAPK. */
+    fun isTrampolineWindow(className: String): Boolean = className in trampolineWindows
 
     /** A stand-in "foreground" name, so coming back to the browser itself counts as a fresh entry. */
     fun marker(pkg: String): String = "$pkg#webapp"

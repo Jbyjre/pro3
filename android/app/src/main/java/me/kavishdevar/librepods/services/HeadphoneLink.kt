@@ -242,8 +242,9 @@ object HeadphoneLink {
 
     private fun publish(chosen: ChosenDevice, connected: Boolean) {
         // Android's number wins (it comes from the headphones over the audio link); the beacon
-        // fills in when Android has none, and only while it's fresh.
-        val beacon = beaconLevel?.takeIf { System.currentTimeMillis() - beaconAt < 120_000L }
+        // fills in when Android has none and stays remembered while the audio link remains up
+        // (cleared immediately when the headphones disconnect or change).
+        val beacon = if (connected) beaconLevel else null
         val (battery, source) = when {
             !connected -> null to HeadphoneState.BatterySource.None
             systemLevel != null -> systemLevel to HeadphoneState.BatterySource.Android
@@ -255,6 +256,9 @@ object HeadphoneLink {
         if (now == before) return
         _state.update { now }
         GlintOverlaysBridge.publish(now)
+        if (connected && !before.connected) {
+            VolumeGuard.check()
+        }
         val service = ServiceManager.getService() ?: return
         val t = android.os.SystemClock.elapsedRealtime()
         if (connected && !before.connected && before.device?.address.equals(chosen.address, ignoreCase = true) &&
@@ -267,7 +271,10 @@ object HeadphoneLink {
         lowBattery.check(battery, charging = false)?.let { level ->
             main.post { service.showIslandEvent(IslandEvent.LowBattery(level), IslandPrefs.Trigger.LowBattery) }
         }
-        main.post { GlintOverlaysBridge.refreshMini(service) }
+        main.post {
+            GlintOverlaysBridge.refreshMini(service)
+            service.updateBatteryWidget()
+        }
     }
 
     @SuppressLint("MissingPermission")

@@ -230,18 +230,21 @@ internal fun HeartScale(bpm: Int, usual: Int, age: Int, dark: Boolean, ink: Colo
     val pos by animateFloatAsState(target, if (reduce) tween(0) else spring(0.62f, 160f), label = "scale")
     val measurer = rememberTextMeasurer()
     val label = heartText(11, ink.copy(alpha = 0.55f))
-    // Where effort colour starts: moderate effort for your age, kept above the raised band.
-    val exercise = if (age > 0) (HeartInsights.maxHeartRate(age) * 0.5f).coerceIn(112f, 160f) else 120f
+    // Align effort and peak colour stops with AHA age zones while keeping stops strictly ordered.
+    val exercise = if (age > 0) (HeartInsights.maxHeartRate(age) * 0.50f).coerceIn(95f, 150f) else 120f
+    val high = if (age > 0) (HeartInsights.maxHeartRate(age) * 0.85f).coerceIn(exercise + 18f, 195f) else 170f
+    val restingEnd = 96f.coerceAtMost(exercise - 6f).coerceAtLeast(70f)
+    val raisedAt = 106f.coerceAtMost(exercise - 2f).coerceAtLeast(restingEnd + 2f)
     val stops = listOf(
         40f to HeartColors.band(HeartInsights.Band.Low, dark),
         58f to HeartColors.band(HeartInsights.Band.Low, dark),
         66f to HeartColors.band(HeartInsights.Band.Resting, dark),
-        96f to HeartColors.band(HeartInsights.Band.Resting, dark),
-        106f to HeartColors.band(HeartInsights.Band.Raised, dark),
+        restingEnd to HeartColors.band(HeartInsights.Band.Resting, dark),
+        raisedAt to HeartColors.band(HeartInsights.Band.Raised, dark),
         exercise to HeartColors.band(HeartInsights.Band.Exercise, dark),
-        170f to HeartColors.band(HeartInsights.Band.High, dark),
+        high to HeartColors.band(HeartInsights.Band.High, dark),
         200f to HeartColors.band(HeartInsights.Band.High, dark),
-    ).sortedBy { it.first }
+    )
     Canvas(
         Modifier.fillMaxWidth().height(52.dp)
             .semantics { contentDescription = "Scale from 40 to 200 beats per minute; your reading is at $bpm" }
@@ -322,14 +325,14 @@ internal fun HeartChart(
                 contentDescription = "Heart rate from ${points.minOf { it.low }} to ${points.maxOf { it.high }} beats per minute" +
                     if (spots > 0) ", $spots spot checks" else ""
             }
-            .pointerInput(points.size) {
+            .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { probe = it.x },
                     onDragEnd = { probe = null },
                     onDragCancel = { probe = null },
                 ) { change, _ -> probe = change.position.x }
             }
-            .pointerInput(points.size) { detectTapGestures(onPress = { probe = it.x; tryAwaitRelease(); probe = null }) }
+            .pointerInput(Unit) { detectTapGestures(onPress = { probe = it.x; tryAwaitRelease(); probe = null }) }
     ) {
         val left = 34.dp.toPx()
         val top = 22.dp.toPx()
@@ -431,7 +434,8 @@ internal fun HeartChart(
             drawCircle(line, 4.dp.toPx(), lastP)
         }
         probe?.let { tx ->
-            val target = t0 + ((tx.coerceIn(left, right) - left) / (right - left) * (t1 - t0)).roundToInt()
+            val frac = ((tx.coerceIn(left, right) - left) / (right - left)).toDouble()
+            val target = t0 + kotlin.math.round(frac * (t1 - t0)).toLong()
             val p = points.minBy { kotlin.math.abs(it.timeMs - target) }
             val sx = x(p.timeMs)
             drawLine(ink.copy(alpha = 0.35f), Offset(sx, top), Offset(sx, bottom), strokeWidth = 1.dp.toPx())

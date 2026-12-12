@@ -148,13 +148,49 @@ object HeartInsights {
         }
     }
 
-    /** Seconds spent in each zone (each reading counts until the next one, at most 5 s). */
+    /**
+     * Breaks [samples] into weighted (bpm, seconds) spans. Continuous stretches count each reading
+     * until the next (capped at 5 s so dropouts don't inflate time); battery-saving spot checks
+     * count for the rest interval they represent (up to 6 min when joined to the next reading).
+     */
+    private fun weightedSpans(samples: List<HeartRate.Sample>): List<Pair<Int, Long>> {
+        if (samples.isEmpty()) return emptyList()
+        val parts = clusters(samples)
+        if (parts.size == 1) {
+            return samples.indices.map { i ->
+                val s = samples[i]
+                val next = samples.getOrNull(i + 1)?.timeMs ?: (s.timeMs + 1000L)
+                s.bpm to ((next - s.timeMs) / 1000L).coerceIn(0L, 5L)
+            }
+        }
+        val out = ArrayList<Pair<Int, Long>>(samples.size)
+        parts.forEachIndexed { ci, c ->
+            val span = c.last().timeMs - c.first().timeMs
+            val isSpot = span <= SPOT_MAX_MS && c.size <= 14
+            if (isSpot) {
+                val bpm = HeartPacing.spotValue(c.map { it.bpm }) ?: c.first().bpm
+                val nextC = parts.getOrNull(ci + 1)
+                val secs = if (nextC != null && nextC.first().timeMs - c.last().timeMs <= SPOT_JOIN_MS) {
+                    ((nextC.first().timeMs - c.first().timeMs) / 1000L).coerceIn(1L, 360L)
+                } else {
+                    (span / 1000L).coerceIn(10L, 60L)
+                }
+                out += bpm to secs
+            } else {
+                c.forEachIndexed { i, s ->
+                    val next = c.getOrNull(i + 1)?.timeMs ?: (s.timeMs + 1000L)
+                    out += s.bpm to ((next - s.timeMs) / 1000L).coerceIn(0L, 5L)
+                }
+            }
+        }
+        return out
+    }
+
+    /** Seconds spent in each zone (time-weighted for both continuous and spot-check sessions). */
     fun timeInZones(samples: List<HeartRate.Sample>, age: Int): Map<Zone, Long> {
         val out = Zone.entries.associateWith { 0L }.toMutableMap()
-        samples.forEachIndexed { i, s ->
-            val next = samples.getOrNull(i + 1)?.timeMs ?: (s.timeMs + 1000)
-            val secs = ((next - s.timeMs) / 1000).coerceIn(0, 5)
-            val z = zone(s.bpm, age)
+        weightedSpans(samples).forEach { (bpm, secs) ->
+            val z = zone(bpm, age)
             out[z] = out.getValue(z) + secs
         }
         return out
@@ -197,41 +233,57 @@ object HeartInsights {
     }
 
     /**
-     * A resting estimate: the lowest average over any 3-minute stretch of the session (needs at
-     * least 3 minutes of readings). Most accurate when you've been sitting still for a while.
-     * With a battery-saving pace (short bursts a few minutes apart) it's the lowest average of
-     * any one burst with at least 10 readings over 45 seconds or more.
+     * A resting estimate: the lowest average over any 3-minute continuous stretch of the session,
+     * or (for spot-check / Smart sessions) the calmest 3 joined spot checks in a row, or the
+     * calmest minute-long legacy burst. All applicable candidates are checked and the lowest wins,
+     * so an active continuous segment during a Smart session never overrides calm spot checks.
      */
     fun restingEstimate(samples: List<HeartRate.Sample>): Int? {
         if (samples.size < 9) return null
         val span = samples.last().timeMs - samples.first().timeMs
         val sparse = span > 0 && samples.size * 60_000.0 / span < 6.0 // under 6 readings a minute
-        if (sparse) {
-            val bursts = clusters(samples)
-            // Old minute-long bursts: the calmest burst.
-            bursts.filter { it.size >= 10 && it.last().timeMs - it.first().timeMs >= 45_000 }
-                .minOfOrNull { b -> b.map { it.bpm }.average() }?.let { return kotlin.math.round(it).toInt() }
-            // Spot checks (a few readings each): the calmest three spots in a row, about 6 to 12
-            // minutes, which is as long as the 3-minute rule's window or longer.
-            val spots = bursts.filter { it.size >= 3 }.map { b -> HeartPacing.spotValue(b.map { it.bpm })!! }
-            if (spots.size < 3) return null
-            return spots.windowed(3).minOf { it.average() }.let { kotlin.math.round(it).toInt() }
-        }
+        val candidates = mutableListOf<Double>()
+
+        // 1. Continuous 3-minute sliding window (needs at least 30 readings over ~3 min).
         val window = 180_000L
-        var best: Double? = null
+        var denseBest: Double? = null
         var start = 0
         var sum = 0L
         samples.forEachIndexed { end, s ->
             sum += s.bpm
             while (s.timeMs - samples[start].timeMs > window) { sum -= samples[start].bpm; start++ }
             val count = end - start + 1
-            // A full window with enough readings in it (some may be missing while a bud moves).
             if (s.timeMs - samples[start].timeMs >= window - 10_000 && count >= 30) {
                 val avg = sum.toDouble() / count
-                if (best == null || avg < best!!) best = avg
+                if (denseBest == null || avg < denseBest) denseBest = avg
             }
         }
-        return best?.let { kotlin.math.round(it).toInt() }
+        denseBest?.let { candidates += it }
+
+        val bursts = clusters(samples)
+        // 2. Legacy minute-long battery-saving bursts (sparse sessions only).
+        if (sparse) {
+            bursts.filter { b ->
+                val bSpan = b.last().timeMs - b.first().timeMs
+                b.size >= 10 && bSpan in 45_000L..90_000L
+            }.minOfOrNull { b -> b.map { it.bpm }.average() }?.let { candidates += it }
+        }
+
+        // 3. Spot checks (Smart or Saver, including mixed Smart sessions with a walk/workout):
+        //    the calmest three joined spots in a row.
+        val spotClusters = bursts.filter { b ->
+            b.size >= 3 && b.last().timeMs - b.first().timeMs <= SPOT_MAX_MS
+        }.map { b ->
+            val midTime = (b.first().timeMs + b.last().timeMs) / 2L
+            midTime to HeartPacing.spotValue(b.map { it.bpm })!!
+        }
+        if (spotClusters.size >= 3) {
+            spotClusters.windowed(3).filter { w ->
+                w[1].first - w[0].first <= SPOT_JOIN_MS && w[2].first - w[1].first <= SPOT_JOIN_MS
+            }.minOfOrNull { w -> (w[0].second + w[1].second + w[2].second) / 3.0 }?.let { candidates += it }
+        }
+
+        return candidates.minOrNull()?.let { kotlin.math.round(it).toInt() }
     }
 
     /** Readings split wherever they're more than [gapMs] apart (a rest between spot checks, or buds out). */
@@ -305,12 +357,19 @@ object HeartInsights {
         samples.forEach { append(java.time.Instant.ofEpochMilli(it.timeMs)).append(',').append(it.timeMs).append(',').append(it.bpm).append('\n') }
     }
 
-    /** A summary of [samples] if they cover at least a minute. */
+    /** A summary of [samples] if they cover at least a minute (time-weighted for spot-check sessions). */
     fun summarize(samples: List<HeartRate.Sample>): Session? {
         if (samples.size < 2 || samples.last().timeMs - samples.first().timeMs < 60_000) return null
         val bpms = samples.map { it.bpm }
+        val spans = weightedSpans(samples)
+        val totalSecs = spans.sumOf { it.second }
+        val avg = if (totalSecs > 0L) {
+            (spans.sumOf { (bpm, secs) -> bpm.toDouble() * secs } / totalSecs).roundToInt()
+        } else {
+            bpms.average().roundToInt()
+        }
         return Session(
-            samples.first().timeMs, samples.last().timeMs, bpms.average().roundToInt(), bpms.min(), bpms.max(),
+            samples.first().timeMs, samples.last().timeMs, avg, bpms.min(), bpms.max(),
             readings = samples.size, resting = restingEstimate(samples) ?: 0,
         )
     }
@@ -407,30 +466,30 @@ object HeartInsights {
 
     /**
      * Highest average over any [windowMs] stretch (default 5 minutes): your hardest sustained
-     * effort in the session, less jumpy than the single highest reading. Null if too short.
+     * effort in the session, less jumpy than the single highest reading. Null if too short or
+     * too sparse to represent a sustained window.
      */
     fun peakAverage(samples: List<HeartRate.Sample>, windowMs: Long = 300_000L): Int? {
         if (samples.size < 2 || samples.last().timeMs - samples.first().timeMs < windowMs) return null
+        val minCount = (windowMs / 15_000L).toInt().coerceAtLeast(3)
         var best: Double? = null
         var start = 0
         var sum = 0L
         samples.forEachIndexed { end, s ->
             sum += s.bpm
             while (s.timeMs - samples[start].timeMs > windowMs) { sum -= samples[start].bpm; start++ }
-            if (s.timeMs - samples[start].timeMs >= windowMs - 15_000) {
-                val avg = sum.toDouble() / (end - start + 1)
+            val count = end - start + 1
+            if (s.timeMs - samples[start].timeMs >= windowMs - 15_000 && count >= minCount) {
+                val avg = sum.toDouble() / count
                 if (best == null || avg > best!!) best = avg
             }
         }
         return best?.let { kotlin.math.round(it).toInt() }
     }
 
-    /** Seconds spent at or above [bpm] (each reading counts until the next, at most 5 s). */
+    /** Seconds spent at or above [bpm] (time-weighted for both continuous and spot-check sessions). */
     fun secondsAbove(samples: List<HeartRate.Sample>, bpm: Int): Long =
-        samples.indices.sumOf { i ->
-            val s = samples[i]
-            if (s.bpm < bpm) 0L else (((samples.getOrNull(i + 1)?.timeMs ?: (s.timeMs + 1000)) - s.timeMs) / 1000).coerceIn(0, 5)
-        }
+        weightedSpans(samples).sumOf { (v, secs) -> if (v >= bpm) secs else 0L }
 
     /** Personal bests across your history (null parts when there isn't one yet). */
     data class Records(val lowestResting: Session?, val highestPeak: Session?, val longest: Session?)

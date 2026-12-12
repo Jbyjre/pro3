@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -45,6 +46,7 @@ object BreathHistory {
 
     private fun prefs(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    @Synchronized
     fun load(c: Context, wallNow: Long = System.currentTimeMillis()): Map<String, Long> {
         val saved = HashMap<String, Long>()
         for ((key, value) in prefs(c).all) {
@@ -54,11 +56,13 @@ object BreathHistory {
     }
 
     /** When any pause most recently happened, so the cooldown survives a service restart. */
+    @Synchronized
     fun lastPause(c: Context, wallNow: Long = System.currentTimeMillis()): Long? {
         val at = (prefs(c).all[LAST_PAUSE] as? Long)?.takeIf { wallNow - it in 0..KEEP_MS }
         return at ?: load(c, wallNow).values.maxOrNull()
     }
 
+    @Synchronized
     fun record(c: Context, pkg: String, wallNow: Long, durationMs: Long = BreathOptions.DEFAULT_MS) {
         val p = prefs(c)
         val kept = parseEvents(p.getString(EVENTS, null), wallNow)
@@ -69,13 +73,14 @@ object BreathHistory {
             .putLong(LAST_PAUSE, wallNow)
             .putString(EVENTS, encodeEvents(kept))
             .apply()
-        _version.value++
+        _version.update { it + 1 }
     }
 
     /**
      * Clears the active cooldown and per-app pause memory (without touching `breathing` settings or
      * erasing the 7-day rhythm summary), so the very next open of a chosen app can pause right away.
      */
+    @Synchronized
     fun clearCooldown(c: Context) {
         val p = prefs(c)
         val edit = p.edit().remove(LAST_PAUSE)
@@ -85,7 +90,7 @@ object BreathHistory {
         edit.apply()
         BreathAccess.gate.forgetPauses()
         BreathAccess.gate.reset()
-        _version.value++
+        _version.update { it + 1 }
     }
 
     fun events(c: Context, wallNow: Long = System.currentTimeMillis()): List<Event> =

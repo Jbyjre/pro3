@@ -118,7 +118,20 @@ fun HeartShareScreen() {
     val local by HeartLocal.status.collectAsState()
     var jwr by remember { mutableStateOf(prefs.getBoolean(PREF_LINK_LOCAL, false)) }
     var code by remember { mutableStateOf(if (prefs.getBoolean(PREF_LINK_LOCAL, false)) HeartLocal.token(context) else "") }
+    var copiedCode by remember { mutableStateOf(false) }
+    var confirmNewCode by remember { mutableStateOf(false) }
+    val now by me.kavishdevar.librepods.presentation.glint.rememberNow(5_000)
     val clipboard = LocalClipboardManager.current
+
+    androidx.compose.runtime.LaunchedEffect(jwr) {
+        if (jwr) HeartLocal.ensureRunning(context)
+    }
+    androidx.compose.runtime.LaunchedEffect(copiedCode) {
+        if (copiedCode) { kotlinx.coroutines.delay(2_500L); copiedCode = false }
+    }
+    androidx.compose.runtime.LaunchedEffect(confirmNewCode) {
+        if (confirmNewCode) { kotlinx.coroutines.delay(4_000L); confirmNewCode = false }
+    }
 
     fun setBle(on: Boolean) {
         ble = on
@@ -171,15 +184,16 @@ fun HeartShareScreen() {
                     !jwr -> "Live heart rate in your JWR workouts, only on this phone"
                     local.error != null -> local.error
                     !local.running -> "Starting…"
-                    local.lastAskMs > 0 && System.currentTimeMillis() - local.lastAskMs < 15_000 -> "JWR is connected"
+                    local.lastAskMs > 0 && (now - local.lastAskMs) in 0 until HeartLocal.LIVE_MS -> "JWR is connected"
                     else -> "Ready: JWR asks while a workout runs"
                 },
                 checked = jwr,
                 onCheckedChange = { on ->
                     jwr = on
+                    confirmNewCode = false
                     prefs.edit { putBoolean(PREF_LINK_LOCAL, on) }
                     if (on) code = HeartLocal.token(context)
-                    HeartLocal.refresh()
+                    HeartLocal.ensureRunning(context)
                 }
             )
             if (jwr) {
@@ -205,8 +219,22 @@ fun HeartShareScreen() {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HeartLocal.pairingUrl(context))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             }
                         }.padding(vertical = 6.dp))
-                        Text("Copy code", style = action, modifier = Modifier.clickable { clipboard.setText(AnnotatedString(code)) }.padding(vertical = 6.dp))
-                        Text("New code", style = action, modifier = Modifier.clickable { code = HeartLocal.newToken(context) }.padding(vertical = 6.dp))
+                        Text(if (copiedCode) "Copied" else "Copy code", style = action, modifier = Modifier.clickable {
+                            clipboard.setText(AnnotatedString(code))
+                            copiedCode = true
+                        }.padding(vertical = 6.dp))
+                        Text(
+                            if (confirmNewCode) "Tap again to replace" else "New code",
+                            style = action,
+                            modifier = Modifier.clickable {
+                                if (confirmNewCode) {
+                                    confirmNewCode = false
+                                    code = HeartLocal.newToken(context)
+                                } else {
+                                    confirmNewCode = true
+                                }
+                            }.padding(vertical = 6.dp)
+                        )
                     }
                 }
             }

@@ -90,4 +90,26 @@ class NowPlayingTest {
         assertEquals("Next song", NowPlaying.state.value.title)
         assertTrue(NowPlaying.state.value.playing)
     }
+
+    @Test fun tallPortraitArtworkScalesSafelyInsideSquareBound() {
+        val tall = Bitmap.createBitmap(10, 4000, Bitmap.Config.ARGB_8888)
+        val controller = controller("com.example.portrait", PlaybackState.STATE_PLAYING)
+        shadowOf(controller).setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Tall Cover")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, tall)
+                .build()
+        )
+        manager.addController(controller)
+        attach()
+        val art = NowPlaying.state.value.art
+        assertTrue("portrait art should scale cleanly", art != null && art.width <= 192 && art.height <= 192)
+    }
+
+    @Test fun wordsUseDeviceNameForBeatsInsteadOfHardcodedAirPods() {
+        assertEquals(
+            "Now playing" to "On Beats Solo 4",
+            NowPlaying.words(NowPlaying.Track(playing = true), deviceName = "Beats Solo 4"),
+        )
+    }
 }

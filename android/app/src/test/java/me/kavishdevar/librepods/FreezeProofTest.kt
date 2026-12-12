@@ -77,6 +77,7 @@ class FreezeProofTest {
         assertEquals("Crashed (native code)", FreezeReport.labelFor(ApplicationExitInfo.REASON_CRASH_NATIVE))
         assertEquals("Failed to start", FreezeReport.labelFor(ApplicationExitInfo.REASON_INITIALIZATION_FAILURE))
         assertEquals("Used too much of the phone", FreezeReport.labelFor(ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE))
+        assertEquals("Frozen by Android", FreezeReport.labelFor(14))
         // You swiping pro away, the phone restarting, an update, the system tidying up: not news.
         for (r in intArrayOf(
             ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED, ApplicationExitInfo.REASON_PACKAGE_UPDATED,

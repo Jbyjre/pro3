@@ -133,6 +133,34 @@ class BatteryEstimatorTest {
         for (l in 89 downTo 80) { t += 3 * MIN; est.update(reading(t, l)) }
         assertEquals(Confidence.RATED, est.update(reading(t + MIN, 85))!!.confidence)
     }
+
+    @Test fun singleRightBudWornWhileLeftChargesEstimatesListeningTimeNotCharging() {
+        // AACP ear status puts the single worn bud in slot 0 (leftInEar=true, rightInEar=false)
+        // even when it is actually the right bud while the left bud sits in the charging case.
+        val e = BatteryEstimator().update(
+            Reading(
+                timeMs = 0L,
+                left = 95, right = 80, case = 70,
+                leftCharging = true, rightCharging = false,
+                leftInEar = true, rightInEar = false,
+                mode = ANC,
+            )
+        )!!
+        assertFalse("must not report Charging while listening with the right bud", e.charging)
+        assertTrue(e.worn)
+        assertEquals(384, e.minutesLeft) // 80% of 8 h on the right bud
+    }
+
+    @Test fun suddenBurstDropsAreClampedToRealisticMaxDrainRate() {
+        val est = BatteryEstimator()
+        est.update(reading(0, 90))
+        est.update(reading(5_000L, 89))
+        est.update(reading(10_000L, 88))
+        val e = est.update(reading(15_000L, 87))!!
+        // Without clamping, 3% in 15s (720%/h) would collapse to a few minutes; clamped at 60%/h
+        // and blended with rated 12.5%/h, listening time stays sensible.
+        assertTrue("expected sensible listening time, got ${e.minutesLeft}", (e.minutesLeft ?: 0) >= 87)
+    }
 }
 
 class BatteryWordsTest {

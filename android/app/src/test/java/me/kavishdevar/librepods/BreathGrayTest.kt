@@ -35,7 +35,17 @@ class BreathGrayTest {
         filter(1, 0)
         assertTrue(BreathGray.active(c, GrayMode.Auto)); assertFalse(BreathGray.active(c, GrayMode.Off))
     }
-    @Test fun itWatchesBothSettingsSoTheLayerReactsWhenGrayscaleIsSwitched() {
-        assertEquals(2, BreathGray.watched.size)
+    @Test fun samsungSleepModeGrayscaleIsDetected() {
+        filter(0, -1)
+        Settings.System.putInt(c.contentResolver, "greyscale_mode", 0)
+        Settings.Secure.putInt(c.contentResolver, "greyscale_mode", 0)
+        assertFalse(BreathGray.detected(c))
+        Settings.System.putInt(c.contentResolver, "greyscale_mode", 1)
+        assertTrue(BreathGray.detected(c))
+        assertTrue(BreathGray.active(c, GrayMode.Auto))
+        assertFalse(BreathGray.active(c, GrayMode.Off))
+    }
+    @Test fun itWatchesAllGrayscaleSettingsSoTheLayerReactsWhenSwitched() {
+        assertEquals(4, BreathGray.watched.size)
     }
 }

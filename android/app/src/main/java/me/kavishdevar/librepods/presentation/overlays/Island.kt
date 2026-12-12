@@ -555,7 +555,7 @@ private fun IslandHostContent(
     val age = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).getInt(me.kavishdevar.librepods.services.PREF_HR_AGE, 0) }
     val (title, subtitle) = when (event) {
         is IslandEvent.Heart -> heartIslandText(event, heartNow.bpm, age)
-        IslandEvent.Music -> NowPlaying.words(playingNow)
+        IslandEvent.Music -> NowPlaying.words(playingNow, snapshot.name.takeIf { snapshot.headphones })
         else -> islandText(event, snapshot)
     }
 
@@ -809,7 +809,11 @@ private fun IslandHostContent(
                     onTouch = { touches++; haptics.tick() },
                     onAction = {
                         haptics.expand()
-                        if (event is IslandEvent.MovedToDevice && event.canTakeBack) GlintOverlays.takeBackHandler?.invoke()
+                        when {
+                            event is IslandEvent.MovedToDevice && event.canTakeBack -> GlintOverlays.takeBackHandler?.invoke()
+                            event is IslandEvent.Problem && event.reconnect ->
+                                me.kavishdevar.librepods.services.ServiceManager.getService()?.retryConnectionNow()
+                        }
                         onPhase(IslandPhase.Leaving)
                     },
                 )
@@ -1019,7 +1023,7 @@ private fun ExpandedIslandContent(
     }
     val actionText = when {
         event is IslandEvent.MovedToDevice && event.canTakeBack -> "Use here"
-        event is IslandEvent.Problem -> "Dismiss"
+        event is IslandEvent.Problem -> if (event.reconnect) "Reconnect" else "Dismiss"
         else -> null
     }
     val track2 = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
@@ -1070,7 +1074,22 @@ private fun ExpandedIslandContent(
                     }
                 }
                 if (snapshot.listeningMode in 1..4) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
+                    val modeLabel = listeningModeName(snapshot.listeningMode)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(72.dp)
+                            .islandPress(
+                                enabled = active && !snapshot.headphones,
+                                description = "Switch listening mode, now $modeLabel",
+                                onClick = {
+                                    onTouch()
+                                    GlintOverlays.cycleListeningMode(context)
+                                },
+                                onPressed = {},
+                            )
+                            .padding(vertical = 2.dp),
+                    ) {
                         ListeningModeGlyph(snapshot.listeningMode, content, size = 24.dp)
                         Spacer(Modifier.height(3.dp))
                         Text(shortModeName(snapshot.listeningMode), maxLines = 1, style = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = secondary, textAlign = TextAlign.Center))

@@ -112,4 +112,23 @@ class HeartPacingTest {
         // Too few spots: no estimate rather than a guess.
         assertNull(HeartInsights.restingEstimate(s.take(6)))
     }
+
+    @Test fun smartPaceUsesAgeBusyThresholdAndPostPeakCooldown() {
+        assertEquals(HeartPacing.BUSY_BPM, HeartPacing.busyThreshold(0))
+        assertEquals(95, HeartPacing.busyThreshold(30))
+        assertEquals(85, HeartPacing.busyThreshold(60))
+
+        // Age 30: 96 BPM is active (moderate effort), so Smart keeps sampling.
+        assertEquals(0L, HeartPacing.restAfter(HeartPace.Smart, 96, 95, 3, busyBpm = HeartPacing.busyThreshold(30)))
+        // Within 75 s after a peak, Smart keeps sampling so 1-min recovery is captured even once BPM drops.
+        assertEquals(
+            0L,
+            HeartPacing.restAfter(HeartPace.Smart, 82, 82, 0, recentPeakMs = 100_000L, nowMs = 150_000L),
+        )
+        // After the 75 s cooldown expires, Smart resumes normal resting.
+        assertEquals(
+            HeartPacing.SMART_REST_MS,
+            HeartPacing.restAfter(HeartPace.Smart, 82, 82, 0, recentPeakMs = 100_000L, nowMs = 180_000L),
+        )
+    }
 }

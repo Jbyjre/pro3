@@ -24,6 +24,12 @@ class BreathWebAppsTest {
     @Test fun aWebApkPackageWindowIsAWebAppWhateverItsClass() {
         assertTrue(BreathWebApps.isWebAppWindow("org.chromium.webapk.a1b2", "org.chromium.webapk.shell_apk.h2o.H2OMainActivity"))
     }
+    @Test fun samsungInternetWebApksAndBrowserTrampolinesAreHandled() {
+        assertTrue(BreathWebApps.isWebAppPackage("com.sec.android.app.sbrowser.webapk.abc123"))
+        assertTrue(BreathWebApps.isWebAppWindow("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.webapp.WebappActivity"))
+        assertTrue(BreathWebApps.isTrampolineWindow("org.chromium.chrome.browser.document.ChromeLauncherActivity"))
+        assertFalse(BreathWebApps.isTrampolineWindow("org.chromium.chrome.browser.ChromeTabbedActivity"))
+    }
     @Test fun theMarkerNeverEqualsARealPackage() {
         assertNotEquals("com.android.chrome", BreathWebApps.marker("com.android.chrome"))
     }

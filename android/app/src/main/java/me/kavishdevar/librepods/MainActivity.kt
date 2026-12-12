@@ -62,15 +62,14 @@ import me.kavishdevar.librepods.services.AirPodsService
 import me.kavishdevar.librepods.utils.XposedState
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-lateinit var serviceConnection: ServiceConnection
-lateinit var connectionStatusReceiver: BroadcastReceiver
-lateinit var testReviewReceiver: BroadcastReceiver
+private var activeServiceConnection: ServiceConnection? = null
 
 //@AndroidEntryPoint
 @ExperimentalMaterial3Api
 class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         me.kavishdevar.librepods.presentation.navigation.AppLinks.handle(intent)
     }
 
@@ -121,7 +120,7 @@ class MainActivity : ComponentActivity() {
             ) {
 //                For demo screenshots
 //                val windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
-//                windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+//                windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSPARENT_BARS_BY_SWIPE
 //                windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
 
                 me.kavishdevar.librepods.presentation.theme.ThemeRevealHost { Main() }
@@ -148,36 +147,20 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private fun unbindActiveService() {
+        val conn = activeServiceConnection ?: return
+        activeServiceConnection = null
+        runCatching { unbindService(conn) }
+            .onFailure { Log.w("MainActivity", "Error while unbinding service: ${it.message}") }
+    }
+
     override fun onDestroy() {
-        try {
-            unbindService(serviceConnection)
-            Log.d("MainActivity", "Unbound service")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error while unbinding service: $e")
-        }
-        try {
-            unregisterReceiver(connectionStatusReceiver)
-            Log.d("MainActivity", "Unregistered receiver")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error while unregistering receiver: $e")
-        }
-        sendBroadcast(Intent(AirPodsNotifications.DISCONNECT_RECEIVERS).setPackage(packageName))
+        unbindActiveService()
         super.onDestroy()
     }
 
     override fun onStop() {
-        try {
-            unbindService(serviceConnection)
-            Log.d("MainActivity", "Unbound service")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error while unbinding service: $e")
-        }
-        try {
-            unregisterReceiver(connectionStatusReceiver)
-            Log.d("MainActivity", "Unregistered receiver")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error while unregistering receiver: $e")
-        }
+        unbindActiveService()
         super.onStop()
     }
 }
@@ -223,8 +206,9 @@ fun Main() {
 
 
     fun bindService() {
+        if (activeServiceConnection != null) return
         context.startForegroundService(Intent(context, AirPodsService::class.java))
-        serviceConnection = object: ServiceConnection {
+        val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                 val binder = service as AirPodsService.LocalBinder
                 val service = binder.getService()
@@ -247,12 +231,16 @@ fun Main() {
                 airPodsService.value = null
             }
         }
+        activeServiceConnection = conn
 
-        context.bindService(
-            Intent(context, AirPodsService::class.java),
-            serviceConnection,
-            Context.BIND_AUTO_CREATE
-        )
+        val bound = runCatching {
+            context.bindService(
+                Intent(context, AirPodsService::class.java),
+                conn,
+                Context.BIND_AUTO_CREATE
+            )
+        }.getOrDefault(false)
+        if (!bound) activeServiceConnection = null
     }
 
     // Bind each time the screen starts (MainActivity unbinds in onStop), instead of on every

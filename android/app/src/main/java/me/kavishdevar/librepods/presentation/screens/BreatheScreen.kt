@@ -130,7 +130,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
         }
         BreathPreviewCard(appearance, reduced, colors)
         if (rhythm.weekPauses > 0) {
-            BreathRhythmCard(rhythm, topAppNames, colors)
+            BreathRhythmCard(rhythm, topAppNames, colors, onEditApps = navigateToApps)
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Your everyday pause", color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -141,14 +141,13 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                         else if (ready) "$selected ${if (selected == 1) "app" else "apps"} · ${secondsLabel(appearance)} · ${appearance.mode.label}"
                         else "$selected ${if (selected == 1) "app" else "apps"} chosen · ${secondsLabel(appearance)} pause",
                         colors, navigateToApps)
-                    if (!ready) {
+                    if (!allowed || !connected || needsAttention) {
                         HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.line)
                         BreatheActionRow(if (allowed) "Check connection" else "Connect Breathe",
                             when {
                                 !allowed -> "One permission in Android Settings."
                                 !connected -> "Access is on. Waiting for Android to connect."
-                                needsAttention -> "The pause couldn’t appear. Open a chosen app to retry."
-                                else -> "Connected. Choose an app to finish setup."
+                                else -> "The pause couldn’t appear. Open a chosen app to retry."
                             }, colors) {
                             if (!open(context, BreathAccess.settings(context))) open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         }
@@ -157,7 +156,14 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
             }
             if (!allowed || !connected || needsAttention) {
                 BreatheDisclosure("Connection help", colors, reduced) {
-                    Text("In Android Settings, choose pro · Breathe and allow access. If Android blocks it, open pro’s App info → ⋮ → Allow restricted settings, then return here.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (allowed && !connected)
+                            "In Android Settings, choose pro · Breathe. On Samsung phones, if access is already on after an update, toggle pro · Breathe off and back on once to reconnect it."
+                        else
+                            "In Android Settings, choose pro · Breathe and allow access. If Android blocks it, open pro’s App info → ⋮ → Allow restricted settings, then return here.",
+                        color = colors.secondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     TextButton(onClick = { open(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))) },
                         colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Open pro’s App info") }
                 }
@@ -196,7 +202,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                 BreatheChoices(GrayMode.entries, appearance.gray, colors, reduced, { it.label }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn); save(appearance.copy(gray = it))
                 }
-                Text("On a grayscale screen colors look alike, so the layer switches to a light-and-dark Mono look. Automatic follows Android's grayscale color filter. Choose Always if your phone's own grayscale mode is not noticed.",
+                Text("On a grayscale screen colors look alike, so the layer switches to a light-and-dark Mono look. Automatic follows Android's grayscale filter and Samsung Sleep Mode. Choose Always if your phone's grayscale mode is not noticed.",
                     color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
             BreatheCard("Length", secondsLabel(appearance), colors) {
@@ -260,8 +266,9 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     appearance = appearance.copy(graceMinutes = it); BreathPrefs.setOptions(context, appearance)
                 }
                 val activeLast = lastPauseAt ?: BreathAccess.gate.lastPauseTime()
+                val currentWall = maxOf(nowWall, BreathAccess.wallClock())
                 val remainingMs = if (activeLast != null && appearance.graceMs > 0L && appearance.mode != PauseMode.EveryTime) {
-                    val since = nowWall - activeLast
+                    val since = currentWall - activeLast
                     if (since in 0 until appearance.graceMs) appearance.graceMs - since else 0L
                 } else 0L
                 if (remainingMs > 0L) {
@@ -378,8 +385,17 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
     val rest = (duration * 0.48f).toLong()
     var elapsed by remember(duration) { mutableLongStateOf(rest) }
     var shown by remember(appearance.palettes) { mutableStateOf(appearance.palette) }
-    val renderer = remember(appearance, reduced, shown) { BreathView(context).apply { options = appearance.copy(palettes = setOf(shown)); saying = appearance.saying; systemReduced = reduced } }
-    LaunchedEffect(replay, renderer, lifecycle) {
+    val grayActive by produceState(initialValue = appearance.gray == GrayMode.On, appearance.gray) {
+        value = withContext(Dispatchers.IO) { BreathGray.active(context, appearance.gray) }
+    }
+    val effectivePalette = if (grayActive) BreathPalette.Mono else shown
+    val renderer = remember { BreathView(context) }
+    SideEffect {
+        renderer.options = appearance.copy(palettes = setOf(effectivePalette))
+        renderer.saying = appearance.saying
+        renderer.systemReduced = reduced
+    }
+    LaunchedEffect(replay, appearance, reduced, effectivePalette, lifecycle) {
         elapsed = rest
         playing = false
         if (replay == 0 || renderer.motionReduced) return@LaunchedEffect
@@ -473,7 +489,12 @@ private fun BreatheSwitchRow(title: String, detail: String, checked: Boolean, co
 
 /** Calm 7-day summary of moments of space taken — informational only, with no streaks or guilt. */
 @Composable
-private fun BreathRhythmCard(rhythm: BreathHistory.Stats, topApps: List<Pair<String, Int>>, colors: BreatheColors) {
+private fun BreathRhythmCard(
+    rhythm: BreathHistory.Stats,
+    topApps: List<Pair<String, Int>>,
+    colors: BreatheColors,
+    onEditApps: () -> Unit = {},
+) {
     val peak = rhythm.dailyCounts.maxOrNull()?.coerceAtLeast(1) ?: 1
     val todayLine = if (rhythm.todayPauses > 0) {
         val word = if (rhythm.todayPauses == 1) "pause" else "pauses"
@@ -523,11 +544,23 @@ private fun BreathRhythmCard(rhythm: BreathHistory.Stats, topApps: List<Pair<Str
                 }
             }
             if (topApps.isNotEmpty()) {
-                Text(
-                    "Most often: " + topApps.joinToString(" · ") { (name, count) -> "$name ($count)" },
-                    color = colors.secondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onEditApps)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Most often: " + topApps.joinToString(" · ") { (name, count) -> "$name ($count)" },
+                        color = colors.secondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, "Edit app rules", tint = colors.secondary, modifier = Modifier.size(16.dp))
+                }
             }
         }
     }

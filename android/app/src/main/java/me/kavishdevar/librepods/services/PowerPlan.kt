@@ -131,7 +131,10 @@ object PowerPlan {
         val lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         if (lvl >= 0) battery = lvl * 100 / scale
-        charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        // Sitting at 80% on Samsung Battery Protection reports NOT_CHARGING while plugged: keep Balanced instead of running hot.
+        charging = plugged && status != BatteryManager.BATTERY_STATUS_NOT_CHARGING
     }
 
     /**

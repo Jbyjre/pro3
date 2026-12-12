@@ -186,14 +186,15 @@ fun UpdatePanel(health: PermissionHealth? = null, modifier: Modifier = Modifier)
                     OutlinedButton(
                         shape = RoundedCornerShape(50),
                         onClick = {
-                            // A confirmation Android has waited on for a long time is stale: start a fresh install instead.
-                            if (UpdateInstaller.sessionIsStale(context)) {
+                            // A confirmation Android has waited on for a long time (or lost across restart) is stale: start a fresh install instead.
+                            val pendingConfirm = UpdateInstaller.confirmation(context)
+                            if (UpdateInstaller.sessionIsStale(context) || pendingConfirm == null) {
                                 UpdateInstaller.cancel(context)
                                 scope.launch { Updater.state.value = state.copy(busy = true); UpdateInstaller.install(context) }
                                 return@OutlinedButton
                             }
                             runCatching {
-                                UpdateInstaller.confirmation(context)?.send(
+                                pendingConfirm.send(
                                     context, 0, null, null, null, null,
                                     ActivityOptions.makeBasic().apply {
                                         if (android.os.Build.VERSION.SDK_INT >= 36) {
@@ -204,6 +205,9 @@ fun UpdatePanel(health: PermissionHealth? = null, modifier: Modifier = Modifier)
                                         }
                                     }.toBundle(),
                                 )
+                            }.onFailure {
+                                UpdateInstaller.cancel(context)
+                                scope.launch { Updater.state.value = state.copy(busy = true); UpdateInstaller.install(context) }
                             }
                         },
                     ) { Text("Finish installation", fontFamily = glintFontFamily) }
@@ -214,7 +218,8 @@ fun UpdatePanel(health: PermissionHealth? = null, modifier: Modifier = Modifier)
             }
 
             val samsung = android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)
-            val failed = remember(state) { prefs.contains("last_failure_status") }
+            var failureDismissed by remember(state) { mutableStateOf(false) }
+            val failed = !failureDismissed && remember(state) { prefs.contains("last_failure_status") }
             fun copyDetails() {
                 context.getSystemService(android.content.ClipboardManager::class.java)
                     ?.setPrimaryClip(android.content.ClipData.newPlainText("pro update details", UpdateDiagnostics.text(context)))
@@ -249,6 +254,10 @@ fun UpdatePanel(health: PermissionHealth? = null, modifier: Modifier = Modifier)
                             ) { Text("Open Security settings", fontFamily = glintFontFamily) }
                         }
                         TextButton(onClick = { copyDetails() }) { Text("Copy details", fontFamily = glintFontFamily) }
+                        TextButton(onClick = {
+                            UpdateInstaller.clearFailure(context)
+                            failureDismissed = true
+                        }) { Text("Dismiss", fontFamily = glintFontFamily) }
                     }
                 }
             } else if (samsung && state.ready) {

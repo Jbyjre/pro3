@@ -57,9 +57,10 @@ object MediaController {
         Log.d("MediaController", "Cleared pausedForOtherDevice after timeout, resuming normal playback monitoring")
     }
 
-    private var relativeVolume: Boolean = false
-    private var conversationalAwarenessVolume: Int = 2
+    private var relativeVolume: Boolean = true
+    private var conversationalAwarenessVolume: Int = 43
     private var conversationalAwarenessPauseMusic: Boolean = false
+    private var pausedForConversation: Boolean = false
 
     var recentlyLostOwnership: Boolean = false
 
@@ -77,17 +78,17 @@ object MediaController {
             me.kavishdevar.librepods.services.SmartAudioRules.PREF_AUTO_PAUSED_MEDIA,
             false
         )
-        relativeVolume = sharedPreferences.getBoolean("relative_conversational_awareness_volume", false)
-        conversationalAwarenessVolume = sharedPreferences.getInt("conversational_awareness_volume", (audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 0.4).toInt())
+        relativeVolume = sharedPreferences.getBoolean("relative_conversational_awareness_volume", true)
+        conversationalAwarenessVolume = sharedPreferences.getInt("conversational_awareness_volume", 43).coerceIn(0, 100)
         conversationalAwarenessPauseMusic = sharedPreferences.getBoolean("conversational_awareness_pause_music", false)
 
         preferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
                 "relative_conversational_awareness_volume" -> {
-                    relativeVolume = sharedPreferences.getBoolean("relative_conversational_awareness_volume", false)
+                    relativeVolume = sharedPreferences.getBoolean("relative_conversational_awareness_volume", true)
                 }
                 "conversational_awareness_volume" -> {
-                    conversationalAwarenessVolume = sharedPreferences.getInt("conversational_awareness_volume", (audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 0.4).toInt())
+                    conversationalAwarenessVolume = sharedPreferences.getInt("conversational_awareness_volume", 43).coerceIn(0, 100)
                 }
                 "conversational_awareness_pause_music" -> {
                     conversationalAwarenessPauseMusic = sharedPreferences.getBoolean("conversational_awareness_pause_music", false)
@@ -112,8 +113,10 @@ object MediaController {
             if (!isActive && lastPlayWithReplay && now - lastPlayTime < 2500L) {
                 Log.d("MediaController", "Music paused shortly after play with replay; retrying play")
                 lastPlayWithReplay = false
-                sendPlay()
-                lastKnownIsMusicActive = true
+                if (!isVoiceOrCallActive()) {
+                    sendPlay(force = true)
+                    lastKnownIsMusicActive = true
+                }
                 return
             }
 
@@ -175,20 +178,32 @@ object MediaController {
                 return
             }
 
-            if (configs != null && !iPausedTheMedia) {
-                val localMac = ServiceManager.getService()?.localMac ?: return
-                if (localMac == "") return
-                ServiceManager.getService()?.aacpManager?.sendMediaInformataion(
-                    localMac,
-                    isActive
-                )
-                Log.d("MediaController", "User changed media state themselves; will wait for ear detection pause before auto-play")
-                handler.postDelayed({
-                    userPlayedTheMedia = audioManager.isMusicActive
-                    if (audioManager.isMusicActive) {
-                        pausedForOtherDevice = false
+            // Track manual playback changes even on non-root phones where localMac is unavailable.
+            // If the user presses Play themselves in Spotify / YouTube Music, clear any older
+            // auto-pause flag so a later manual pause isn't undone next time they put the buds in.
+            if (configs != null) {
+                if (isActive && iPausedTheMedia) {
+                    saveAutoPaused(false)
+                    autoPausedAtMs = 0L
+                }
+                if (!iPausedTheMedia) {
+                    val service = ServiceManager.getService()
+                    val localMac = service?.localMac
+                    if (me.kavishdevar.librepods.services.SmartAudioRules.isRealLocalMac(localMac)) {
+                        service?.aacpManager?.sendMediaInformataion(
+                            localMac!!,
+                            isActive
+                        )
                     }
-                }, 7)
+                    Log.d("MediaController", "User changed media state themselves; updating playback tracking")
+                    handler.postDelayed({
+                        val activeNow = audioManager.isMusicActive
+                        userPlayedTheMedia = activeNow
+                        if (activeNow) {
+                            pausedForOtherDevice = false
+                        }
+                    }, 7)
+                }
             }
 
             Log.d("MediaController", "pausedWhileTakingOver: $pausedWhileTakingOver")
@@ -261,6 +276,7 @@ object MediaController {
         resumeRetryTask = null
         saveAutoPaused(false)
         autoPausedAtMs = 0L
+        pausedForConversation = false
         userPlayedTheMedia = play
         if (play) pausedWhileTakingOver = false
         lastSelfActionAt = SystemClock.uptimeMillis()
@@ -330,20 +346,39 @@ object MediaController {
         }
     }
 
-    private fun dispatchPlayCommand(now: Long) {
-        me.kavishdevar.librepods.services.NowPlaying.resumeSessionIfAvailable()
+    private fun dispatchPauseKeyOnly(now: Long) {
         audioManager.dispatchMediaKeyEvent(
             KeyEvent(
                 KeyEvent.ACTION_DOWN,
-                KeyEvent.KEYCODE_MEDIA_PLAY
+                KeyEvent.KEYCODE_MEDIA_PAUSE
             )
         )
         audioManager.dispatchMediaKeyEvent(
             KeyEvent(
                 KeyEvent.ACTION_UP,
-                KeyEvent.KEYCODE_MEDIA_PLAY
+                KeyEvent.KEYCODE_MEDIA_PAUSE
             )
         )
+        lastSelfActionAt = now
+        me.kavishdevar.librepods.services.NowPlaying.markOwnAction()
+    }
+
+    private fun dispatchPlayCommand(now: Long) {
+        val resumedSession = me.kavishdevar.librepods.services.NowPlaying.resumeSessionIfAvailable()
+        if (!resumedSession) {
+            audioManager.dispatchMediaKeyEvent(
+                KeyEvent(
+                    KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_MEDIA_PLAY
+                )
+            )
+            audioManager.dispatchMediaKeyEvent(
+                KeyEvent(
+                    KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_MEDIA_PLAY
+                )
+            )
+        }
         lastSelfActionAt = now
         me.kavishdevar.librepods.services.NowPlaying.markOwnAction()
     }
@@ -403,9 +438,14 @@ object MediaController {
 
     @Synchronized
     fun startSpeaking() {
+        if (!this::audioManager.isInitialized) return
         // Speaking into the microphone for voice typing or a call is not a side conversation over music.
         if (isVoiceOrCallActive()) {
             if (initialVolume != null) cancelConversationDucking(restoreVolume = true)
+            return
+        }
+        // Nothing playing and not already ducked: don't touch idle media volume.
+        if (initialVolume == null && !audioManager.isMusicActive) {
             return
         }
         Log.d("MediaController", "Starting speaking max vol: ${audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}, current vol: ${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}, conversationalAwarenessVolume: $conversationalAwarenessVolume, relativeVolume: $relativeVolume")
@@ -422,19 +462,23 @@ object MediaController {
         stuckTask = Runnable { restoreAfterConversation() }.also { handler.postDelayed(it, ConversationTiming.STUCK_MS) }
 
         if (initialVolume == null) {
-            initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            initialVolume = currentVol
             Log.d("MediaController", "Initial Volume: $initialVolume")
             val targetVolume = if (relativeVolume) {
-                (initialVolume!! * conversationalAwarenessVolume / 100)
-            } else if (initialVolume!! > (audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * conversationalAwarenessVolume / 100)) {
-                (audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * conversationalAwarenessVolume / 100)
+                (currentVol * conversationalAwarenessVolume / 100)
             } else {
-                initialVolume!!
-            }
+                val cap = (maxVol * conversationalAwarenessVolume / 100)
+                if (currentVol > cap) cap else currentVol
+            }.coerceIn(0, maxVol)
             duckedTo = targetVolume
-            smoothVolumeTransition(initialVolume!!, targetVolume)
-            if (conversationalAwarenessPauseMusic) {
-                sendPause(force = true)
+            smoothVolumeTransition(currentVol, targetVolume)
+            if (conversationalAwarenessPauseMusic && audioManager.isMusicActive) {
+                // Keep Conversation Awareness's pause separate from ear-detection's auto-pause flag
+                // so a quick remark never resumes music you paused by taking a bud out.
+                pausedForConversation = true
+                dispatchPauseKeyOnly(now)
             }
         }
         Log.d("MediaController", "Initial Volume: $initialVolume")
@@ -467,16 +511,18 @@ object MediaController {
         restoreTask = null
         stuckTask?.let { handler.removeCallbacks(it) }
         stuckTask = null
+        val rampInProgress = rampTask != null
         rampTask?.let { handler.removeCallbacks(it) }
         rampTask = null
         val start = initialVolume
         if (restoreVolume && start != null && this::audioManager.isInitialized) {
             val now = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val youChangedIt = duckedTo != null && now != duckedTo
+            val youChangedIt = !rampInProgress && duckedTo != null && now != duckedTo
             if (!youChangedIt) runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, start, 0) }
         }
         initialVolume = null
         duckedTo = null
+        pausedForConversation = false
         ConversationTiming.setTalking(false)
     }
 
@@ -490,7 +536,9 @@ object MediaController {
         // If you changed the volume yourself while talking, your choice wins.
         val youChangedIt = rampTask == null && duckedTo != null && now != duckedTo
         if (!youChangedIt) smoothVolumeTransition(now, start)
-        if (conversationalAwarenessPauseMusic && !isVoiceOrCallActive()) sendPlay()
+        val resumeConversation = pausedForConversation
+        pausedForConversation = false
+        if (resumeConversation && !isVoiceOrCallActive()) sendPlay(force = true)
         initialVolume = null
         duckedTo = null
         ConversationTiming.setTalking(false)
@@ -509,7 +557,7 @@ object MediaController {
             override fun run() {
                 if (currentVolume == toVolume || i >= delays.size) { rampTask = null; return }
                 currentVolume += step
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0)
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) }
                 handler.postDelayed(this, delays[i++])
             }
         }

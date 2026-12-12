@@ -125,4 +125,33 @@ class HeartInsightsTest {
         // The 30-day series leaves out the 40-day-old session and runs oldest first.
         assertEquals(listOf(60, 57), HeartInsights.restingSeries(listOf(a, b, c), now, 30, z).map { it.second })
     }
+
+    @Test fun smartSessionExertionNeverOverridesCalmRestingSpots() {
+        // 6 calm spot checks (60 BPM, every 4 min) followed by a 5-min continuous brisk walk (130 BPM, 1 reading/5 s).
+        val calmSpots = (0 until 6).flatMap { spot ->
+            (0 until 3).map { HeartRate.Sample(spot * 240_000L + it * 5_000L, 60) }
+        }
+        val walkStart = 6 * 240_000L
+        val walk = (0 until 60).map { HeartRate.Sample(walkStart + it * 5_000L, 130) }
+        val mixed = calmSpots + walk
+        assertEquals(60, HeartInsights.restingEstimate(mixed))
+
+        // Time-weighted summary average should reflect ~24 min calm + 5 min walk (~72 BPM), not raw sample average (~114 BPM).
+        val summary = HeartInsights.summarize(mixed)!!
+        assert(summary.average in 68..78) { "Expected time-weighted average near 72, got ${summary.average}" }
+
+        // Time in zones credits the calm spot checks as ~24 min Light, not only 60 s.
+        val zones = HeartInsights.timeInZones(mixed, 30)
+        assert(zones[Zone.Light]!! >= 1200L) { "Expected >=1200s Light, got ${zones[Zone.Light]}" }
+        assert(zones[Zone.Moderate]!! in 280L..320L) { "Expected ~300s Moderate, got ${zones[Zone.Moderate]}" }
+
+        // secondsAbove counts walk time accurately (~300s).
+        val above = HeartInsights.secondsAbove(mixed, 100)
+        assert(above in 280L..320L) { "Expected ~300s above 100, got $above" }
+    }
+
+    @Test fun peakAverageRejectsSparseTwoPointWindow() {
+        val sparse = listOf(HeartRate.Sample(0L, 165), HeartRate.Sample(300_000L, 165))
+        assertNull(HeartInsights.peakAverage(sparse))
+    }
 }

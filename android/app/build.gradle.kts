@@ -66,6 +66,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.jbyjre.glint"
+        minSdk = 33
         targetSdk = 37
         versionCode = 100 + ciBuildNumber
         versionName = appVersionName
@@ -90,9 +91,6 @@ android {
                     else -> "debug"
                 }
             )
-            defaultConfig {
-                minSdk = 33
-            }
         }
         debug {
             signingConfig = signingConfigs.getByName(
@@ -103,9 +101,6 @@ android {
                 }
             )
             versionNameSuffix = "-debug"
-            defaultConfig {
-                minSdk = 33
-            }
         }
     }
     productFlavors {
@@ -248,8 +243,6 @@ fun registerRootModuleZipTask(
         into("system/priv-app/LibrePods")
         rename { "LibrePods.apk" }
     }
-
-    delete(layout.buildDirectory.dir("outputs/rootModuleZips"))
 
     archiveFileName.set("LibrePods-FOSS-v$appVersionName-$buildType.zip")
     destinationDirectory.set(layout.buildDirectory.dir("outputs/rootModuleZips"))

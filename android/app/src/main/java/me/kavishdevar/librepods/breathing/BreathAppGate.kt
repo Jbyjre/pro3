@@ -62,6 +62,7 @@ class BreathAppGate {
     /** Called with the app and the wall-clock time each time a pause really starts, so it can be kept. */
     var onPause: ((String, Long) -> Unit)? = null
 
+    @Synchronized
     fun restore(saved: Map<String, Long>, lastAny: Long? = null) {
         lastPause.putAll(saved)
         val latest = listOfNotNull(lastPauseAt, lastAny, saved.values.maxOrNull()).maxOrNull()
@@ -69,9 +70,11 @@ class BreathAppGate {
     }
 
     /** True while the cooldown from the most recent pause is still running. */
+    @Synchronized
     fun inCooldown(wallNow: Long, graceMs: Long): Boolean = cooldownRemainingMs(wallNow, graceMs) > 0L
 
     /** Remaining cooldown in milliseconds, or 0 when ready now. */
+    @Synchronized
     fun cooldownRemainingMs(wallNow: Long, graceMs: Long): Long {
         if (graceMs <= 0L) return 0L
         val last = lastPauseAt ?: return 0L
@@ -81,6 +84,7 @@ class BreathAppGate {
     }
 
     /** A pause drawn by a pinned shortcut counts as this app's pause, and hands over without a second layer. */
+    @Synchronized
     fun shortcutCompleted(pkg: String, now: Long, wallNow: Long = System.currentTimeMillis()) {
         shortcutPackage = pkg
         shortcutUntil = now + SHORTCUT_HANDOFF_MS
@@ -91,6 +95,7 @@ class BreathAppGate {
      * [pkg] is coming to the front. [now] is the monotonic clock; [wallNow] is the wall clock, which survives
      * a restart of the service. A clock set backwards counts as "long ago", never as "never again".
      */
+    @Synchronized
     fun enter(pkg: String, kind: Kind, selected: Set<String>, now: Long, wallNow: Long = System.currentTimeMillis(), rule: Rule = Rule()): Decision {
         val chosen = kind == Kind.App && pkg in selected
         if (pkg == foreground) {
@@ -144,12 +149,42 @@ class BreathAppGate {
     }
 
     /** The notification shade or a heads-up appeared. A chosen app opening right after counts as opened from it. */
+    @Synchronized
     fun notificationWindow(now: Long) { notificationAt = now }
 
     /** The phone went to sleep. The app in front stays in front; waking later is judged by how long it was off. */
+    @Synchronized
     fun screenOff(now: Long) { screenOffAt = now }
 
+    /**
+     * The phone unlocked. Evaluates how long the screen stayed off right at unlock and clears
+     * [screenOffAt], preventing a short lock from turning into a phantom mid-session pause later
+     * while catching long sleeps into a chosen app even when Android doesn't re-emit a window event.
+     */
+    @Synchronized
+    fun screenOn(
+        selected: Set<String>,
+        now: Long,
+        wallNow: Long = System.currentTimeMillis(),
+        ruleFor: (String) -> Rule = { Rule() },
+    ): Pair<String, Decision>? {
+        val offAt = screenOffAt
+        if (offAt < 0L) return null
+        screenOffAt = -1L
+        val front = foreground ?: return null
+        if (foregroundKind != Kind.App || front !in selected) return null
+        val away = (now - offAt).coerceAtLeast(0L)
+        val rule = ruleFor(front)
+        val decision = when {
+            rule.mode == PauseMode.EveryTime -> Decision(true, Why.EveryTime)
+            rule.graceMs > 0 && away >= rule.graceMs && !inCooldown(wallNow, rule.graceMs) -> Decision(true, Why.AwayLong)
+            else -> Decision(false, Why.SameApp)
+        }
+        return front to decision
+    }
+
     /** The layer really appeared. Only now does the app count as paused: a failed attempt must not use up its turn. */
+    @Synchronized
     fun recordPause(pkg: String, wallNow: Long) {
         lastPause[pkg] = wallNow
         lastPauseAt = wallNow
@@ -157,6 +192,7 @@ class BreathAppGate {
     }
 
     /** A failed presentation must not consume this entry: put things back so the next real event decides again. */
+    @Synchronized
     fun retry(pkg: String) {
         if (foreground != pkg) return
         foreground = null
@@ -167,6 +203,7 @@ class BreathAppGate {
     }
 
     /** Something that is not a chosen app took the screen (a web app, say). Coming back counts as new. */
+    @Synchronized
     fun leave(marker: String) {
         val prev = foreground
         if (prev != null && foregroundKind == Kind.App && prev != marker) left[prev] = Left(0L, true)
@@ -174,6 +211,7 @@ class BreathAppGate {
     }
 
     /** Forgets what is in front and who has been away. It deliberately keeps when each app last paused. */
+    @Synchronized
     fun reset() {
         foreground = null; foregroundKind = Kind.App
         shortcutPackage = null
@@ -181,15 +219,19 @@ class BreathAppGate {
     }
 
     /** Forgets everything, including when each app last paused. */
+    @Synchronized
     fun forgetPauses() { lastPause.clear(); lastPauseAt = null }
 
     /** The package currently in front as far as the gate knows (a launcher counts), or null. */
+    @Synchronized
     fun frontPackage(): String? = foreground
 
     /** For tests and the log: when this app last paused, or null. */
+    @Synchronized
     fun lastPauseOf(pkg: String): Long? = lastPause[pkg]
 
     /** When any app most recently paused, or null. */
+    @Synchronized
     fun lastPauseTime(): Long? = lastPauseAt
 
     companion object {

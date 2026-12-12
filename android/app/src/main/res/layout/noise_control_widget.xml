@@ -19,127 +19,136 @@
             android:id="@+id/widget_off_button"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginVertical="12dp"
-            android:layout_marginStart="12dp"
+            android:layout_marginVertical="8dp"
+            android:layout_marginStart="8dp"
             android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:background="@drawable/widget_button_shape_start"
             android:clickable="true"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingVertical="4dp">
 
             <ImageView
-                android:layout_width="52dp"
-                android:layout_height="52dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:src="@drawable/noise_cancellation"
                 android:tint="@color/white" />
 
             <TextView
                 android:layout_width="wrap_content"
-                android:layout_height="0dp"
-                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
                 android:gravity="center"
+                android:maxLines="1"
                 android:shadowColor="@color/black"
                 android:shadowRadius="12"
                 android:text="@string/off"
                 android:textColor="@color/white"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/widget_transparency_button"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginVertical="12dp"
+            android:layout_marginVertical="8dp"
+            android:layout_marginStart="2dp"
             android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:background="@drawable/widget_button_shape_middle"
             android:clickable="true"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingVertical="4dp">
 
             <ImageView
-                android:layout_width="52dp"
-                android:layout_height="52dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:src="@drawable/transparency"
                 android:tint="@color/white" />
 
             <TextView
                 android:layout_width="wrap_content"
-                android:layout_height="0dp"
-                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
                 android:gravity="center"
+                android:maxLines="1"
                 android:shadowColor="@color/black"
                 android:shadowRadius="12"
                 android:text="@string/transparency"
                 android:textColor="@color/white"
-                android:textSize="12sp"
-                tools:ignore="NestedWeights" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/widget_adaptive_button"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginVertical="12dp"
+            android:layout_marginVertical="8dp"
             android:layout_marginStart="2dp"
             android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:background="@drawable/widget_button_shape_middle"
             android:clickable="true"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingVertical="4dp">
 
             <ImageView
-                android:layout_width="52dp"
-                android:layout_height="52dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:src="@drawable/adaptive"
-                android:textSize="12sp"
                 android:tint="@color/white" />
 
             <TextView
                 android:layout_width="wrap_content"
-                android:layout_height="0dp"
-                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
                 android:gravity="center"
+                android:maxLines="1"
                 android:shadowColor="@color/black"
                 android:shadowRadius="12"
                 android:text="@string/adaptive"
                 android:textColor="@color/white"
-                android:textSize="12sp"
-                tools:ignore="NestedWeights" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/widget_anc_button"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginVertical="12dp"
+            android:layout_marginVertical="8dp"
             android:layout_marginStart="2dp"
-            android:layout_marginEnd="12dp"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:background="@drawable/widget_button_shape_end"
             android:clickable="true"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingVertical="4dp">
 
             <ImageView
-                android:layout_width="52dp"
-                android:layout_height="52dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:src="@drawable/noise_cancellation"
                 android:tint="@color/white" />
 
             <TextView
                 android:layout_width="wrap_content"
-                android:layout_height="0dp"
-                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
                 android:gravity="center"
+                android:maxLines="1"
                 android:shadowColor="@color/black"
                 android:shadowRadius="12"
                 android:text="@string/noise_cancellation"
                 android:textColor="@color/white"
-                android:textSize="12sp"
-                tools:ignore="NestedWeights" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 </RelativeLayout>

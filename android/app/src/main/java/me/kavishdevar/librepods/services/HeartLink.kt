@@ -297,13 +297,16 @@ private object Beaconer {
         val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(HeartRateGatt.SERVICE)).build()
         val withName = AdvertiseData.Builder().setIncludeDeviceName(true).build()
         val cb = object : AdvertiseCallback() {
+            private var retriedWithoutName = false
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
                 HeartLink.beaconState(HeartLink.Beacon.Advertising(listeners.size))
             }
             override fun onStartFailure(errorCode: Int) {
-                if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE) {
-                    // A long phone name doesn't fit; advertise without it.
-                    advertiser.startAdvertising(settings, data, this)
+                if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE && !retriedWithoutName) {
+                    // A long phone name doesn't fit; retry once without it.
+                    retriedWithoutName = true
+                    runCatching { advertiser.startAdvertising(settings, data, this) }
+                        .onFailure { HeartLink.beaconState(HeartLink.Beacon.Failed("Bluetooth refused to advertise")) }
                     return
                 }
                 HeartLink.beaconState(HeartLink.Beacon.Failed("Bluetooth refused to advertise ($errorCode)"))
@@ -334,7 +337,10 @@ private object Beaconer {
         val s = server ?: return
         val c = measurement ?: return
         val value = HeartRateGatt.measurement(bpm)
-        listeners.toList().forEach { s.notifyCharacteristicChanged(it, c, false, value) }
+        listeners.toList().forEach { device ->
+            runCatching { s.notifyCharacteristicChanged(device, c, false, value) }
+                .onFailure { Log.w("HeartLink", "notify failed for ${device.address}: ${it.message}") }
+        }
     }
 
     private val callback = object : BluetoothGattServerCallback() {

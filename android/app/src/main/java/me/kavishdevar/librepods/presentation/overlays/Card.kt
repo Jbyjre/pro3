@@ -117,7 +117,44 @@ internal class CardController(private val context: Context) {
     private val window = OverlayWindow(context, "GlintCard", anchorTop = false, fastFrames = true)
     private val leaving = mutableStateOf(false)
     private val generation = mutableIntStateOf(0)
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     val isShowing: Boolean get() = window.isShowing
+
+    private val closeOnScreenOff = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: android.content.Intent) { dismiss(animated = false) }
+    }
+    private val configuration = object : android.content.ComponentCallbacks {
+        override fun onConfigurationChanged(c: Configuration) { dismiss(animated = false) }
+        @Deprecated("Deprecated in Java") override fun onLowMemory() {}
+    }
+    private var watching = false
+
+    init {
+        window.onShownChanged = { shown ->
+            if (shown && !watching) {
+                watching = true
+                context.registerComponentCallbacks(configuration)
+                context.registerReceiver(
+                    closeOnScreenOff,
+                    android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else if (!shown && watching) {
+                watching = false
+                context.unregisterComponentCallbacks(configuration)
+                runCatching { context.unregisterReceiver(closeOnScreenOff) }
+            }
+        }
+    }
+
+    private fun startLeaving() {
+        if (!window.isShowing) return
+        leaving.value = true
+        val gen = generation.intValue
+        main.postDelayed({
+            if (window.isShowing && leaving.value && generation.intValue == gen) window.dismiss()
+        }, CARD_LEAVE_TIMEOUT_MS)
+    }
 
     fun show() {
         generation.intValue++
@@ -130,7 +167,7 @@ internal class CardController(private val context: Context) {
                 leaving = leaving.value,
                 generation = generation.intValue,
                 blurAllowed = window.blurAllowed.value,
-                onLeave = { leaving.value = true },
+                onLeave = { startLeaving() },
                 onGone = { window.dismiss() },
             )
         }
@@ -138,7 +175,11 @@ internal class CardController(private val context: Context) {
 
     fun dismiss(animated: Boolean) {
         if (!window.isShowing) return
-        if (animated) leaving.value = true else window.dismiss()
+        if (animated) startLeaving() else window.dismiss()
+    }
+
+    companion object {
+        private const val CARD_LEAVE_TIMEOUT_MS = 1_500L
     }
 }
 
@@ -250,9 +291,13 @@ private fun CardHostContent(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    touch = down.position
-                    press = 1f
-                    lastTouch++
+                    val (cardBounds, _) = frame(size.width.toFloat(), size.height.toFloat())
+                    val startedInside = cardBounds.contains(down.position)
+                    if (startedInside) {
+                        touch = down.position
+                        press = 1f
+                        lastTouch++
+                    }
                     var total = 0f
                     var handled = false
                     while (true) {
@@ -260,17 +305,21 @@ private fun CardHostContent(
                         val ch = ev.changes.firstOrNull() ?: break
                         if (ch.isConsumed) handled = true
                         if (!ch.pressed) break
-                        total += ch.positionChange().y
-                        dragY = total
-                        touch = ch.position
+                        if (startedInside) {
+                            total += ch.positionChange().y
+                            dragY = total
+                            touch = ch.position
+                        }
                     }
                     press = 0f
                     touch = null
-                    if (total > 60f * density) {
+                    if (!startedInside) {
+                        if (!handled) onLeave()
+                    } else if (total > 60f * density) {
                         haptics.dismiss()
                         onLeave()
                     } else if (!handled && kotlin.math.abs(total) < 8f * density) {
-                        // A plain tap on the card opens Glint.
+                        // A plain tap inside the visible card opens pro.
                         GlintOverlays.openApp(context)
                         onLeave()
                     }

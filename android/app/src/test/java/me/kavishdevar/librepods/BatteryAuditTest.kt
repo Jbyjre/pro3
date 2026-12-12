@@ -20,6 +20,10 @@ class BatteryAuditTest {
         assertEquals(ScanSettings.SCAN_MODE_BALANCED, BLEManager.modeFor(screenOn = true))
         assertEquals(ScanSettings.SCAN_MODE_LOW_POWER, BLEManager.modeFor(screenOn = false))
         assertEquals(ScanSettings.SCAN_MODE_LOW_POWER, BLEManager.modeFor(screenOn = false, quickResponse = true))
+        assertEquals(
+            ScanSettings.SCAN_MODE_LOW_POWER,
+            BLEManager.modeFor(screenOn = true, quickResponse = true, controlLinkConnected = true),
+        )
         assertTrue(BLEManager.SCREEN_BOOST_MS in 5_000L..20_000L)
     }
 
@@ -76,7 +80,13 @@ class BatteryAuditTest {
             }
         }
         m.registerControlCommandListener(AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE, listener)
+        me.kavishdevar.librepods.services.CommandFeedback.sent(
+            me.kavishdevar.librepods.services.CommandFeedback.LISTENING_MODE,
+            byteArrayOf(2),
+            sent = true,
+        )
         m.disconnected()
+        assertEquals(null, me.kavishdevar.librepods.services.CommandFeedback.pending)
         assertEquals(
             1,
             m.controlCommandListeners[AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE]?.size ?: 0

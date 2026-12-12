@@ -36,21 +36,24 @@ class InstallReceiver : BroadcastReceiver() {
                 "Android needs confirmation. Tap Finish installation."
             }
             InstallResult.SUCCESS -> {
-                Updater.prefs(c).edit().remove("session").remove("last_failure_message").remove("last_failure_status").apply()
+                Updater.prefs(c).edit().remove("session").remove("confirmation_filter").apply()
+                UpdateInstaller.clearFailure(c)
                 Updater.apk(c).delete()
                 "Update installed"
             }
             InstallResult.RETRY -> {
                 val sessionId = Updater.prefs(c).getInt("session", -1)
                 if (sessionId >= 0) runCatching { c.packageManager.packageInstaller.abandonSession(sessionId) }
-                Updater.prefs(c).edit().remove("session").apply()
+                Updater.prefs(c).edit().remove("session").remove("confirmation_filter").apply()
                 UpdateInstaller.confirmation(c)?.cancel()
                 // Say exactly why, in plain words, and keep it so the Phone page can show it and copy it.
                 val reason = InstallFailure.explain(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
                     android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true))
+                val installedNow = runCatching { Updater.installed(c) }.getOrDefault(0L)
                 Updater.prefs(c).edit().putInt("last_failure_status", status)
                     .putString("last_failure_message", intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty())
-                    .putLong("last_failure_at", System.currentTimeMillis()).apply()
+                    .putLong("last_failure_at", System.currentTimeMillis())
+                    .putLong("last_failure_version", installedNow).apply()
                 reason.text
             }
         }

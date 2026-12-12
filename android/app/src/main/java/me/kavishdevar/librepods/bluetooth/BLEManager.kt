@@ -144,15 +144,29 @@ class BLEManager(private val context: Context) {
     // case/battery beacons at balanced power. The screen-off scan remains low power.
     // Android recommends low latency only for foreground interaction, not all-day scanning.
     @Volatile private var screenOn = true
+    @Volatile private var controlLinkConnected = false
     @Volatile private var currentMode = -1
     private var boostUntilMs = 0L
     private var screenOffAtMs = 0L
     private val starts = ArrayDeque<Long>()
     private var screenReceiver: android.content.BroadcastReceiver? = null
     private val applyMode = Runnable {
-        if (mScanCallback == null) return@Runnable // stopped meanwhile
-        if (modeFor(screenOn, SystemClock.elapsedRealtime() < boostUntilMs) != currentMode) beginScan()
+        if (mScanCallback == null && !retryScanPending) return@Runnable // stopped meanwhile
+        retryScanPending = false
+        val desired = desiredMode()
+        if (mScanCallback == null || desired != currentMode) beginScan()
         else planScanMode()
+    }
+    @Volatile private var retryScanPending = false
+
+    private fun desiredMode(): Int =
+        modeFor(screenOn, screenOn && SystemClock.elapsedRealtime() < boostUntilMs, controlLinkConnected)
+
+    /** Lower BLE scan duty cycle while L2CAP already delivers 1% battery, ear, and case updates. */
+    fun setControlChannelConnected(connected: Boolean) {
+        if (controlLinkConnected == connected) return
+        controlLinkConnected = connected
+        planScanMode()
     }
 
     /** Plan one scan-mode transition; respect both screen-off settling and Android's start limit. */
@@ -160,8 +174,8 @@ class BLEManager(private val context: Context) {
         cleanupHandler.removeCallbacks(applyMode)
         if (mScanCallback == null) return
         val now = SystemClock.elapsedRealtime()
-        val boosted = screenOn && now < boostUntilMs
-        val desired = modeFor(screenOn, boosted)
+        val boosted = screenOn && !controlLinkConnected && now < boostUntilMs
+        val desired = desiredMode()
         val wait = when {
             desired != currentMode -> maxOf(
                 if (screenOn) 0L else (screenOffAtMs + SCREEN_OFF_SETTLE_MS - now).coerceAtLeast(0L),
@@ -231,7 +245,7 @@ class BLEManager(private val context: Context) {
 
             mBluetoothLeScanner = btAdapter.bluetoothLeScanner
 
-            val mode = modeFor(screenOn, screenOn && SystemClock.elapsedRealtime() < boostUntilMs)
+            val mode = desiredMode()
             val scanSettings = ScanSettings.Builder()
                 .setScanMode(mode)
                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
@@ -269,6 +283,17 @@ class BLEManager(private val context: Context) {
 
                 override fun onScanFailed(errorCode: Int) {
                     Log.e(TAG, "BLE scan failed with error code: $errorCode")
+                    // Clear the failed callback so startScanning() and backoff retry can recover
+                    // instead of thinking a dead scan is still running.
+                    if (mScanCallback === this) {
+                        mScanCallback = null
+                        currentMode = -1
+                    }
+                    val quotaWait = synchronized(starts) { waitBeforeStart(starts.toList(), System.currentTimeMillis()) }
+                    val retryMs = maxOf(quotaWait, SCAN_FAIL_RETRY_MS)
+                    retryScanPending = true
+                    cleanupHandler.removeCallbacks(applyMode)
+                    cleanupHandler.postDelayed(applyMode, retryMs)
                 }
             }
 
@@ -300,6 +325,7 @@ class BLEManager(private val context: Context) {
             cleanupHandler.removeCallbacks(cleanupRunnable)
             cleanupQueued = false
             cleanupHandler.removeCallbacks(applyMode)
+            retryScanPending = false
             currentMode = -1
             screenReceiver?.let { r -> runCatching { context.applicationContext.unregisterReceiver(r) } }
             screenReceiver = null
@@ -598,9 +624,9 @@ class BLEManager(private val context: Context) {
     }
 
     companion object {
-        /** Short fast-response window, then balanced power while awake; lowest power asleep. */
-        fun modeFor(screenOn: Boolean, quickResponse: Boolean = false): Int = when {
-            !screenOn -> ScanSettings.SCAN_MODE_LOW_POWER
+        /** Short fast-response window, then balanced power while awake; lowest power asleep or while L2CAP is connected. */
+        fun modeFor(screenOn: Boolean, quickResponse: Boolean = false, controlLinkConnected: Boolean = false): Int = when {
+            !screenOn || controlLinkConnected -> ScanSettings.SCAN_MODE_LOW_POWER
             quickResponse -> ScanSettings.SCAN_MODE_LOW_LATENCY
             else -> ScanSettings.SCAN_MODE_BALANCED
         }
@@ -630,6 +656,7 @@ class BLEManager(private val context: Context) {
         /** We allow ourselves 4 of Android's 5 starts per 30 s, leaving room for Bluetooth turning back on. */
         const val SCAN_STARTS_ALLOWED = 4
         const val SCAN_START_WINDOW_MS = 30_000L
+        const val SCAN_FAIL_RETRY_MS = 8_000L
         const val SCREEN_OFF_SETTLE_MS = 10_000L
         const val SCREEN_BOOST_MS = 12_000L
         const val NEARBY_UNVERIFIED_RSSI = -58

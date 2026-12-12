@@ -328,13 +328,14 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 pushOverlaySnapshot(lidOpen = true)
                 updateBattery()
                 refreshNotification(force = true)
-                if (cardGate.onLidOpened(System.currentTimeMillis(), status?.isLeftInEar == true && status.isRightInEar)) {
+                if (cardGate.onLidOpened(SystemClock.elapsedRealtime(), status?.isLeftInEar == true && status.isRightInEar)) {
                     showPopup(this@AirPodsService)
                 }
             } else {
                 Log.d(TAG, "Lid closed")
                 pushOverlaySnapshot(lidOpen = false)
-                cardGate.onLidClosed(System.currentTimeMillis())
+                cardGate.onLidClosed(SystemClock.elapsedRealtime())
+                GlintOverlays.dismissCard(animated = true)
                 refreshNotification(force = true)
             }
         }
@@ -347,6 +348,12 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             // While L2CAP is still connecting after the case opens (or in BLE-only mode),
             // act on the BLE ear sensor right away so putting a bud in starts audio/music immediately.
             if (BluetoothConnectionManager.aacpSocket?.isConnected != true || config.bleOnlyMode) {
+                if (this@AirPodsService.device == null) {
+                    val savedMac = sharedPreferences.getString("mac_address", null)?.takeIf { it.isNotBlank() }
+                    if (savedMac != null) {
+                        this@AirPodsService.device = runCatching { bluetoothAdapterOrNull()?.getRemoteDevice(savedMac) }.getOrNull()
+                    }
+                }
                 val packet = byteArrayOf(
                     0x04, 0x00, 0x04, 0x00, 0x06, 0x00,
                     if (leftInEar) 0x00 else 0x01,
@@ -700,19 +707,16 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             telephonyManager.registerTelephonyCallback(mainExecutor, phoneStateListener)
         }
 
-        if (config.showPhoneBatteryInWidget) {
-            widgetMobileBatteryEnabled = true
-            val batteryChangedIntentFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-            batteryChangedIntentFilter.addAction(AirPodsNotifications.DISCONNECT_RECEIVERS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(
-                    BatteryChangedIntentReceiver, batteryChangedIntentFilter, RECEIVER_EXPORTED
-                )
-            } else {
-                @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(
-                    BatteryChangedIntentReceiver, batteryChangedIntentFilter
-                )
-            }
+        widgetMobileBatteryEnabled = config.showPhoneBatteryInWidget
+        val batteryChangedIntentFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(
+                BatteryChangedIntentReceiver, batteryChangedIntentFilter, RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(
+                BatteryChangedIntentReceiver, batteryChangedIntentFilter
+            )
         }
         val serviceIntentFilter = IntentFilter().apply {
             addAction("android.bluetooth.device.action.ACL_CONNECTED")
@@ -752,6 +756,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                     aacpManager.disconnected()
                     BluetoothConnectionManager.aacpSocket = null
                     BluetoothConnectionManager.attSocket = null
+                    updateBatteryWidget()
+                    updateNoiseControlWidget()
                 }
             }
         }
@@ -862,6 +868,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             pushOverlaySnapshot()
         }
         VolumeGuard.check()
+        updateBatteryWidget()
+        updateNoiseControlWidget()
     }
 
     /** Closes only the AirPods control channel (not the audio) and stops it coming back by itself. */
@@ -963,6 +971,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 } else if (wasCasePresent == true && !casePresent) {
                     overlayLidOpen = false
                     cardGate.onLidClosed(SystemClock.elapsedRealtime())
+                    GlintOverlays.dismissCard(animated = true)
                 }
                 wasCasePresent = casePresent
 
@@ -1006,8 +1015,13 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             }
 
             override fun onEarDetectionReceived(earDetection: ByteArray) {
+                processEarDetectionChange(earDetection)
+                val list = earDetectionNotification.status
+                Log.d(
+                    "AirPodsParser",
+                    "Ear Detection: ${list[0]} ${list[1]}"
+                )
                 sendBroadcast(Intent(AirPodsNotifications.EAR_DETECTION_DATA).apply {
-                    val list = earDetectionNotification.status
                     val bytes = ByteArray(2)
                     bytes[0] = list[0]
                     bytes[1] = list[1]
@@ -1015,11 +1029,6 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 }.apply {
                     setPackage(packageName)
                 })
-                Log.d(
-                    "AirPodsParser",
-                    "Ear Detection: ${earDetectionNotification.status[0]} ${earDetectionNotification.status[1]}"
-                )
-                processEarDetectionChange(earDetection)
                 autoHeartRate()
                 pushOverlaySnapshot()
                 updateTimeLeft()
@@ -1053,21 +1062,26 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
             override fun onControlCommandReceived(controlCommand: ByteArray) {
                 val command = AACPManager.ControlCommand.fromByteArray(controlCommand)
-                if (command.identifier == AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value) {
-                    val previousMode = ancNotification.status
-                    ancNotification.setStatus(byteArrayOf(command.value.takeIf { it.isNotEmpty() }
-                        ?.get(0) ?: 0x00.toByte()))
-                    pushOverlaySnapshot()
-                    updateTimeLeft()
-                    val mode = ancNotification.status
-                    val firstReport = listeningModeReports++ == 0
-                    if (!firstReport && previousMode in 1..4 && mode in 1..4 && mode != previousMode && !appInForeground()) {
-                        showIslandEvent(IslandEvent.ListeningMode(mode), IslandPrefs.Trigger.ListeningMode)
+                when (command.identifier) {
+                    AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value -> {
+                        val previousMode = ancNotification.status
+                        ancNotification.setStatus(byteArrayOf(command.value.takeIf { it.isNotEmpty() }
+                            ?.get(0) ?: 0x00.toByte()))
+                        pushOverlaySnapshot()
+                        updateTimeLeft()
+                        val mode = ancNotification.status
+                        val firstReport = listeningModeReports++ == 0
+                        if (!firstReport && previousMode in 1..4 && mode in 1..4 && mode != previousMode && !appInForeground()) {
+                            showIslandEvent(IslandEvent.ListeningMode(mode), IslandPrefs.Trigger.ListeningMode)
+                        }
+                        sendANCBroadcast()
+                        updateNoiseControlWidget()
+                        refreshNotification()
+                        applyConversationAwarenessRule()
                     }
-                    sendANCBroadcast()
-                    updateNoiseControlWidget()
-                    refreshNotification()
-                    applyConversationAwarenessRule()
+                    AACPManager.Companion.ControlCommandIdentifiers.CONVERSATION_DETECT_CONFIG.value -> {
+                        applyConversationAwarenessRule()
+                    }
                 }
             }
 
@@ -1460,6 +1474,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 if (config.disconnectWhenNotWearing) {
                     disconnectAudio(this@AirPodsService, device)
                 }
+                return
             }
             val wasNone = inEarData == listOf(false, false)
             val nowSingle = newInEarData.count { it } == 1
@@ -1498,8 +1513,14 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         }
     }
 
+    /** True when the connected AirPods model supports Adaptive Audio (default true while unknown). */
+    fun supportsAdaptiveAudio(): Boolean =
+        airpodsInstance?.model?.capabilities?.contains(Capability.ADAPTIVE_AUDIO) ?: true
+
     private fun registerA2dpConnectionReceiver() {
         unregisterA2dpConnectionReceiver()
+        val expectedAddress = this@AirPodsService.device?.address
+            ?: sharedPreferences.getString("mac_address", null)?.takeIf { it.isNotBlank() }
         val a2dpConnectionStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == "android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED") {
@@ -1509,15 +1530,20 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                     val previousState = intent.getIntExtra(
                         BluetoothProfile.EXTRA_PREVIOUS_STATE, BluetoothProfile.STATE_DISCONNECTED
                     )
-                    val device =
+                    val changedDevice =
                         intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
 
                     Log.d(
                         "MediaController",
-                        "A2DP state changed: $previousState -> $state for device: ${device?.address}"
+                        "A2DP state changed: $previousState -> $state for device: ${changedDevice?.address}"
                     )
 
-                    if (state == BluetoothProfile.STATE_CONNECTED && previousState != BluetoothProfile.STATE_CONNECTED && device?.address == this@AirPodsService.device?.address) {
+                    val targetAddr = this@AirPodsService.device?.address ?: expectedAddress
+                    if (state == BluetoothProfile.STATE_CONNECTED &&
+                        previousState != BluetoothProfile.STATE_CONNECTED &&
+                        targetAddr != null &&
+                        changedDevice?.address.equals(targetAddr, ignoreCase = true)
+                    ) {
                         Log.d("MediaController", "A2DP connected, sending play command")
                         waitingForA2dpToPlay = false
                         unregisterA2dpConnectionReceiver()
@@ -1540,7 +1566,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             for (waitMs in longArrayOf(350L, 550L, 900L)) {
                 delay(waitMs)
                 if (!waitingForA2dpToPlay) return@launch
-                if (device?.let(::isAudioLinkUp) == true) {
+                val up = device?.let(::isAudioLinkUp) ?: GlintOverlays.airPodsAudio(this@AirPodsService)
+                if (up) {
                     Log.d("MediaController", "A2DP link already up on fallback check; resuming media")
                     waitingForA2dpToPlay = false
                     unregisterA2dpConnectionReceiver()
@@ -1548,6 +1575,9 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                     return@launch
                 }
             }
+            // Never leave waitingForA2dpToPlay wedged if A2DP did not settle in time.
+            waitingForA2dpToPlay = false
+            unregisterA2dpConnectionReceiver()
         }
     }
 
@@ -1793,8 +1823,11 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 preferences.getString(key, "") ?: ""
 
             "self_mac_address" -> config.selfMacAddress = preferences.getString(key, "") ?: ""
+            PREF_HR_PACE, PREF_HR_AGE -> hrWakeSignal.trySend(Unit)
         }
     }
+
+    private var packetLogFlushJob: Job? = null
 
     private fun logPacket(packet: ByteArray, @Suppress("SameParameterValue") source: String) {
         val packetHex = packet.joinToString(" ") { "%02X".format(it) }
@@ -1811,22 +1844,19 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             _packetLogsFlow.value = inMemoryLogs.toSet()
         }
 
-        CoroutineScope(Dispatchers.IO).launch {
-            val logs =
-                sharedPreferencesLogs.getStringSet(packetLogKey, mutableSetOf())?.toMutableSet()
-                    ?: mutableSetOf()
-            logs.add(logEntry)
-
-            if (logs.size > maxLogEntries) {
-                val toKeep = logs.toList().takeLast(maxLogEntries).toSet()
-                sharedPreferencesLogs.edit { putStringSet(packetLogKey, toKeep) }
-            } else {
-                sharedPreferencesLogs.edit { putStringSet(packetLogKey, logs) }
+        // Batch disk persistence instead of writing 1,000 strings to SharedPreferences on every packet.
+        if (packetLogFlushJob?.isActive != true) {
+            packetLogFlushJob = serviceScope.launch(Dispatchers.IO) {
+                delay(30_000L)
+                val snapshot = synchronized(inMemoryLogs) { inMemoryLogs.toSet() }
+                sharedPreferencesLogs.edit { putStringSet(packetLogKey, snapshot) }
             }
         }
     }
 
     private fun clearPacketLogs() {
+        packetLogFlushJob?.cancel()
+        packetLogFlushJob = null
         synchronized(inMemoryLogs) {
             inMemoryLogs.clear()
             _packetLogsFlow.value = emptySet()
@@ -1922,10 +1952,19 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     private var lastConnectedIsland = 0L
 
     // ---- Heart rate (AirPods Pro 3 sensor) ----
-    private var hrService = 0
+    private val hrLock = Any()
+    private val hrWakeSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    @Volatile private var hrService = 0
     private var hrWatchdog: Job? = null
-    private var hrStartedAt = 0L
-    private var lastHrAlertAt = 0L
+    @Volatile private var hrStartedAt = 0L
+    @Volatile private var lastHrAlertAt = 0L
+    @Volatile private var hrHighStreak = 0
+    @Volatile private var hrLastBusyAt = 0L
+
+    private fun saveHeartSessionAsync() {
+        val app = applicationContext
+        serviceScope.launch(Dispatchers.IO) { HeartRate.saveSession(app) }
+    }
 
     /**
      * Starts the heart-rate stream. [background] is the always-on mode: it asks for one reading
@@ -1933,131 +1972,168 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
      * send at that rate. The firmware's request variant that worked is remembered.
      */
     fun startHeartRate(background: Boolean = false, glance: Boolean = false) {
-        if (!glance) {
-            // A real session (or always-on) takes over from a glance: it no longer stops by itself.
-            hrGlance = false
-            hrGlanceJob?.cancel()
-            hrGlanceJob = null
-        }
-        if (!background && !glance) {
-            sharedPreferences.edit { putBoolean(PREF_HR_ACTIVE, true) }
-            hrSnoozed = false
-        }
-        if (BluetoothConnectionManager.aacpSocket?.isConnected != true) {
-            if (!background) HeartRate.status(HeartRate.Status.NotConnected)
-            return
-        }
-        if (hrService != 0 && hrBackground == background) return
-        if (hrService != 0) aacpManager.sendSensorInterval(hrService, 0L)
-        // Newer firmware (version starting with 9 or higher) uses the "command" variant.
-        val newer = (config.airpodsVersion3.firstOrNull()?.digitToIntOrNull() ?: 0) >= 9
-        val remembered = sharedPreferences.getInt(PREF_HR_VARIANT, 0)
-        val variants = (listOf(remembered) + if (newer) listOf(SensorProto.HEARTRATE_COMMAND, SensorProto.HEARTRATE)
-            else listOf(SensorProto.HEARTRATE, SensorProto.HEARTRATE_COMMAND)).filter { it != 0 }.distinct()
-        val rates = if (background) listOf(5_000_000L, 1_000_000L) else listOf(1_000_000L)
-        val attempts = rates.flatMap { r -> variants.map { it to r } }
-        hrStartedAt = System.currentTimeMillis()
-        hrFirstRawAt = 0L
-        hrBackground = background
-        HeartRate.saveSession(this) // keeps the last session if this one starts fresh
-        HeartRate.starting(hrStartedAt, background)
-        hrWatchdog?.cancel()
-        hrWatchdog = serviceScope.launch {
-            var interval = 1_000_000L
-            var found = false
-            for ((variant, rate) in attempts) {
-                hrService = variant
-                interval = rate
-                val askedAt = System.currentTimeMillis()
-                aacpManager.sendSensorInterval(variant, rate)
-                delay(if (rate > 1_000_000L) 14_000 else 8_000)
-                if (hrLastRawAt >= askedAt) {
-                    found = true
-                    sharedPreferences.edit { putInt(PREF_HR_VARIANT, variant) }
-                    break
-                }
-                aacpManager.sendSensorInterval(variant, 0L)
+        synchronized(hrLock) {
+            if (!glance) {
+                // A real session (or always-on) takes over from a glance: it no longer stops by itself.
+                hrGlance = false
+                hrGlanceJob?.cancel()
+                hrGlanceJob = null
             }
-            if (!found) {
-                if (background) { pauseHeartRate(); return@launch }
-                aacpManager.sendSensorInterval(hrService, interval)
-                HeartRate.status(HeartRate.Status.NoSignal)
+            if (!background && !glance) {
+                sharedPreferences.edit { putBoolean(PREF_HR_ACTIVE, true) }
+                hrSnoozed = false
             }
-            // Battery-saving pace (background only): short spot checks with rests between
-            // (HeartPacing). Continuous keeps the stream on. On Battery Saver, a low battery or a
-            // warm phone, a continuous background stream becomes Smart by itself (PowerPlan); in
-            // the app it's always continuous. Looked at again on every check, so a new pace (yours,
-            // or the battery plan's) applies within seconds, not at the next start.
-            fun paceNow() = PowerPlan.heartPace(
-                if (background) HeartPace.of(sharedPreferences.getInt(PREF_HR_PACE, 1)) else HeartPace.Continuous,
-                PowerPlan.level.value, background, PowerPlan.screenOn.value,
-            )
-            // Readings stop when the buds come out; say so instead of showing an old number.
-            val quietAfter = interval / 1000 * 3 + 7_000
-            var lastSave = System.currentTimeMillis()
-            var lastSpot: Int? = null
-            var steady = 0
-            var spotStarted = 0L
-            var wasSpots = false
-            hrSpotting = false
-            hrSpot.clear()
-            hrSpotFirstAt = 0L
-            while (true) {
-                val pace = paceNow()
-                val spots = found && pace != HeartPace.Continuous
-                if (spots != wasSpots) {
-                    // Into spot checks (or out of them): start counting afresh. Readings are only
-                    // collected for a spot while spot checks are on.
-                    wasSpots = spots
-                    hrSpot.clear()
-                    hrSpotFirstAt = 0L
-                    hrSpotting = spots
-                    spotStarted = System.currentTimeMillis()
+            if (BluetoothConnectionManager.aacpSocket?.isConnected != true) {
+                if (!background) HeartRate.status(HeartRate.Status.NotConnected)
+                return
+            }
+            if (hrService != 0 && hrBackground == background) return
+            if (hrService != 0) aacpManager.sendSensorInterval(hrService, 0L)
+            // Newer firmware (version starting with 9 or higher) uses the "command" variant.
+            val newer = (config.airpodsVersion3.firstOrNull()?.digitToIntOrNull() ?: 0) >= 9
+            val remembered = sharedPreferences.getInt(PREF_HR_VARIANT, 0)
+            val variants = (listOf(remembered) + if (newer) listOf(SensorProto.HEARTRATE_COMMAND, SensorProto.HEARTRATE)
+                else listOf(SensorProto.HEARTRATE, SensorProto.HEARTRATE_COMMAND)).filter { it != 0 }.distinct()
+            val rates = if (background) listOf(5_000_000L, 1_000_000L) else listOf(1_000_000L)
+            val attempts = rates.flatMap { r -> variants.map { it to r } }
+            hrStartedAt = System.currentTimeMillis()
+            hrFirstRawAt = 0L
+            hrHighStreak = 0
+            hrLastBusyAt = 0L
+            hrBackground = background
+            saveHeartSessionAsync() // keeps the last session if this one starts fresh
+            HeartRate.starting(hrStartedAt, background)
+            hrWatchdog?.cancel()
+            hrWatchdog = serviceScope.launch {
+                var interval = 1_000_000L
+                var found = false
+                for ((variant, rate) in attempts) {
+                    hrService = variant
+                    interval = rate
+                    val askedAt = System.currentTimeMillis()
+                    aacpManager.sendSensorInterval(variant, rate)
+                    val waitLimitMs = if (rate > 1_000_000L) 14_000L else 8_000L
+                    val deadline = askedAt + waitLimitMs
+                    while (System.currentTimeMillis() < deadline && hrLastRawAt < askedAt) {
+                        delay(500L)
+                    }
+                    if (hrLastRawAt >= askedAt) {
+                        found = true
+                        sharedPreferences.edit { putInt(PREF_HR_VARIANT, variant) }
+                        break
+                    }
+                    aacpManager.sendSensorInterval(variant, 0L)
                 }
-                // Check less often in the background: fewer wake-ups, same result. A spot check lasts
-                // about 20 s, so it's checked every 5 s while the sensor is on (and not at all at rest).
-                delay(if (spots) 5_000L else if (background) 10_000L else 3_000L)
-                val now = System.currentTimeMillis()
-                // Save every 10 minutes so a long session survives the app being closed.
-                if (now - lastSave >= 10 * 60_000L) { lastSave = now; HeartRate.saveSession(this@AirPodsService) }
-                val st = HeartRate.state.value
-                if (spots) {
-                    val got = synchronized(hrSpot) { hrSpot.toList() }
-                    val value = HeartPacing.spotValue(got)
-                    val done = value != null && HeartPacing.spotDone(got.size, hrSpotFirstAt, now)
-                    if (done || now - spotStarted >= HeartPacing.SPOT_GIVE_UP_MS) {
-                        val rest = if (value != null && done) {
-                            steady = HeartPacing.steadyRun(value, lastSpot, steady)
-                            HeartPacing.restAfter(pace, value, lastSpot, steady, HeartPacing.podsLow(wornBudLevels())).also { lastSpot = value }
-                        } else if (pace == HeartPace.Saver) HeartPacing.SAVER_REST_MS else HeartPacing.SMART_REST_MS
+                if (!found) {
+                    if (background) { pauseHeartRate(); return@launch }
+                    // Reset to the primary preferred variant rather than leaving the last fallback active.
+                    hrService = variants.first()
+                    interval = 1_000_000L
+                    aacpManager.sendSensorInterval(hrService, interval)
+                    HeartRate.status(HeartRate.Status.NoSignal)
+                }
+                // Battery-saving pace (background only): short spot checks with rests between
+                // (HeartPacing). Continuous keeps the stream on. On Battery Saver, a low battery or a
+                // warm phone, a continuous background stream becomes Smart by itself (PowerPlan); in
+                // the app it's always continuous. Looked at again on every check, so a new pace (yours,
+                // or the battery plan's) applies immediately.
+                fun paceNow() = PowerPlan.heartPace(
+                    if (background) HeartPace.of(sharedPreferences.getInt(PREF_HR_PACE, 1)) else HeartPace.Continuous,
+                    PowerPlan.level.value, background, PowerPlan.screenOn.value,
+                )
+                // Readings stop when the buds come out; say so instead of showing an old number.
+                val quietAfter = interval / 1000 * 3 + 7_000
+                var lastSave = System.currentTimeMillis()
+                var lastSpot: Int? = null
+                var steady = 0
+                var spotStarted = 0L
+                var wasSpots = false
+                hrSpotting = false
+                hrSpot.clear()
+                hrSpotFirstAt = 0L
+                while (true) {
+                    val pace = paceNow()
+                    val spots = found && pace != HeartPace.Continuous
+                    if (spots != wasSpots) {
+                        // Into spot checks (or out of them): start counting afresh. Readings are only
+                        // collected for a spot while spot checks are on.
+                        wasSpots = spots
                         hrSpot.clear()
                         hrSpotFirstAt = 0L
-                        spotStarted = now
-                        // Changing or high (Smart): keep the sensor on and start the next spot at once.
-                        if (rest == 0L) continue
-                        // Rest the sensor, then start the next spot if the buds are still in.
-                        aacpManager.sendSensorInterval(hrService, 0L)
-                        HeartRate.resting(now + rest)
-                        delay(rest)
-                        if (BluetoothConnectionManager.aacpSocket?.isConnected != true || !budsWorn()) {
-                            delay(30_000L)
+                        hrSpotting = spots
+                        spotStarted = System.currentTimeMillis()
+                    }
+                    // Check less often in the background: fewer wake-ups, same result. A spot check lasts
+                    // about 20 s, so it's checked every 5 s while the sensor is on (and wakes on pace change).
+                    kotlinx.coroutines.withTimeoutOrNull(if (spots) 5_000L else if (background) 10_000L else 3_000L) {
+                        hrWakeSignal.receive()
+                    }
+                    val now = System.currentTimeMillis()
+                    // Save every 10 minutes so a long session survives the app being closed.
+                    if (now - lastSave >= 10 * 60_000L) { lastSave = now; saveHeartSessionAsync() }
+                    val st = HeartRate.state.value
+                    if (spots) {
+                        val got = synchronized(hrSpot) { hrSpot.toList() }
+                        val value = HeartPacing.spotValue(got)
+                        val done = value != null && HeartPacing.spotDone(got.size, hrSpotFirstAt, now)
+                        if (done || now - spotStarted >= HeartPacing.SPOT_GIVE_UP_MS) {
+                            val age = sharedPreferences.getInt(PREF_HR_AGE, 0)
+                            val busyThreshold = HeartPacing.busyThreshold(age)
+                            val rest = if (value != null && done) {
+                                if (value >= busyThreshold) hrLastBusyAt = now
+                                steady = HeartPacing.steadyRun(value, lastSpot, steady)
+                                HeartPacing.restAfter(
+                                    pace = pace,
+                                    spot = value,
+                                    previous = lastSpot,
+                                    steady = steady,
+                                    podsLow = HeartPacing.podsLow(wornBudLevels()),
+                                    busyBpm = busyThreshold,
+                                    recentPeakMs = hrLastBusyAt,
+                                    nowMs = now,
+                                ).also { lastSpot = value }
+                            } else if (pace == HeartPace.Saver) HeartPacing.SAVER_REST_MS else HeartPacing.SMART_REST_MS
+                            hrSpot.clear()
+                            hrSpotFirstAt = 0L
+                            spotStarted = now
+                            // Changing, active, or in post-effort cooldown (Smart): keep measuring straight on.
+                            if (rest == 0L) continue
+                            // Rest the sensor, waking early if the user switches pace or buds change state.
+                            aacpManager.sendSensorInterval(hrService, 0L)
+                            val restUntil = now + rest
+                            HeartRate.resting(restUntil)
+                            while (true) {
+                                val remaining = restUntil - System.currentTimeMillis()
+                                if (remaining <= 0L) break
+                                val woken = kotlinx.coroutines.withTimeoutOrNull(remaining) { hrWakeSignal.receive() }
+                                if (woken != null) {
+                                    // Pace changed to Continuous or a shorter rhythm: break out of rest immediately.
+                                    val updatedPace = paceNow()
+                                    if (updatedPace == HeartPace.Continuous || (pace == HeartPace.Saver && updatedPace == HeartPace.Smart)) break
+                                }
+                            }
+                            if (BluetoothConnectionManager.aacpSocket?.isConnected != true) break
+                            if (!budsWorn()) {
+                                // Wait for buds to return instead of burning the sensor on an empty bud.
+                                kotlinx.coroutines.withTimeoutOrNull(30_000L) { hrWakeSignal.receive() }
+                                continue
+                            }
+                            hrFirstRawAt = 0L // the sensor warms up again
+                            aacpManager.sendSensorInterval(hrService, interval)
+                            spotStarted = System.currentTimeMillis()
+                            HeartRate.status(HeartRate.Status.Starting)
                             continue
                         }
-                        hrFirstRawAt = 0L // the sensor warms up again
-                        aacpManager.sendSensorInterval(hrService, interval)
-                        spotStarted = System.currentTimeMillis()
-                        HeartRate.status(HeartRate.Status.Starting)
-                        continue
                     }
+                    val quiet = now - st.lastReadingMs > quietAfter
+                    if (st.status == HeartRate.Status.Live && quiet) HeartRate.status(HeartRate.Status.NoSignal)
                 }
-                val quiet = now - st.lastReadingMs > quietAfter
-                if (st.status == HeartRate.Status.Live && quiet) HeartRate.status(HeartRate.Status.NoSignal)
             }
         }
     }
 
     /** The stream is a glance: it ends by itself (see [glanceHeartRate]). */
-    private var hrGlance = false
+    @Volatile private var hrGlance = false
     private var hrGlanceJob: Job? = null
 
     /**
@@ -2066,13 +2142,15 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
      * itself after [ms] unless a session is started in pro meanwhile.
      */
     fun glanceHeartRate(ms: Long = HR_GLANCE_MS) {
-        if (BluetoothConnectionManager.aacpSocket?.isConnected != true) return
-        if (hrService != 0 && !hrGlance) return
-        if (hrService == 0) {
-            hrGlance = true
-            startHeartRate(background = false, glance = true)
+        synchronized(hrLock) {
+            if (BluetoothConnectionManager.aacpSocket?.isConnected != true) return
+            if (hrService != 0 && !hrGlance) return
+            if (hrService == 0) {
+                hrGlance = true
+                startHeartRate(background = false, glance = true)
+            }
+            scheduleGlanceEnd(ms)
         }
-        scheduleGlanceEnd(ms)
     }
 
     private fun scheduleGlanceEnd(ms: Long) {
@@ -2091,26 +2169,31 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
      * stops. A session started in pro itself is left alone: it already streams every second.
      */
     fun liveHeartRate(ms: Long) {
-        if (BluetoothConnectionManager.aacpSocket?.isConnected != true) return
-        if (hrService != 0 && hrBackground && !hrGlance) {
-            hrGlance = true
-            startHeartRate(background = false, glance = true)
-            scheduleGlanceEnd(ms)
-            return
+        synchronized(hrLock) {
+            if (BluetoothConnectionManager.aacpSocket?.isConnected != true) return
+            if (hrService != 0 && hrBackground && !hrGlance) {
+                hrGlance = true
+                startHeartRate(background = false, glance = true)
+                scheduleGlanceEnd(ms)
+                return
+            }
         }
         glanceHeartRate(ms)
     }
 
     /** The glance is over: stop quietly (the readings go to the history), then let always-on decide. */
     private fun endGlance() {
-        hrGlance = false
-        hrGlanceJob = null
-        hrWatchdog?.cancel()
-        hrWatchdog = null
-        if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
-        hrService = 0
-        HeartRate.status(HeartRate.Status.Off)
-        HeartRate.saveSession(this)
+        synchronized(hrLock) {
+            hrGlance = false
+            hrGlanceJob = null
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
+            hrService = 0
+            hrHighStreak = 0
+            HeartRate.status(HeartRate.Status.Off)
+            saveHeartSessionAsync()
+        }
         autoHeartRate()
     }
 
@@ -2120,11 +2203,15 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
      */
     fun retryHeartRate() {
         val manual = sharedPreferences.getBoolean(PREF_HR_ACTIVE, false)
-        val background = hrBackground
-        hrWatchdog?.cancel()
-        hrWatchdog = null
-        if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
-        hrService = 0
+        val background: Boolean
+        synchronized(hrLock) {
+            background = hrBackground
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
+            hrService = 0
+            hrHighStreak = 0
+        }
         when {
             manual -> startHeartRate()
             background -> startHeartRate(background = true)
@@ -2133,8 +2220,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     /** When the current stream's first reading arrived, and the latest one (kept or not). */
-    private var hrFirstRawAt = 0L
-    private var hrLastRawAt = 0L
+    @Volatile private var hrFirstRawAt = 0L
+    @Volatile private var hrLastRawAt = 0L
     /** The current spot check's good readings and when the first came (battery-saving pace). */
     private val hrSpot = java.util.Collections.synchronizedList(mutableListOf<Int>())
     @Volatile private var hrSpotFirstAt = 0L
@@ -2157,22 +2244,27 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         aacpManager.sendControlCommand(id.value, want)
     }
 
-    /** Battery levels of the buds in an ear and not charging (for the heart pace), else empty. */
+    /** Battery levels of each individual bud that is currently worn in an ear and not charging. */
     private fun wornBudLevels(): List<Int> {
         val b = runCatching { batteryNotification.getBattery() }.getOrNull() ?: return emptyList()
         val ears = earDetectionNotification.status
-        return b.filter { it.component == BatteryComponent.LEFT || it.component == BatteryComponent.RIGHT }
+        val leftInEar = ears.getOrNull(0) == 0x00.toByte()
+        val rightInEar = ears.getOrNull(1) == 0x00.toByte()
+        if (!leftInEar && !rightInEar) return emptyList()
+        return b.filter {
+            (it.component == BatteryComponent.LEFT && leftInEar) ||
+                (it.component == BatteryComponent.RIGHT && rightInEar)
+        }
             .filter { it.status != BatteryStatus.CHARGING && it.status != BatteryStatus.DISCONNECTED }
             .map { it.level }
-            .takeIf { ears.any { e -> e == 0x00.toByte() } }.orEmpty()
     }
 
     /** True while at least one bud is in an ear. */
     private fun budsWorn(): Boolean = earDetectionNotification.status.any { it == 0x00.toByte() }
 
-    private var hrBackground = false
+    @Volatile private var hrBackground = false
     /** The user pressed Stop during always-on measuring: wait until the buds come out. */
-    private var hrSnoozed = false
+    @Volatile private var hrSnoozed = false
     private var hrPauseJob: Job? = null
 
     /**
@@ -2180,6 +2272,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
      * out. Called on connection and on every ear-detection change.
      */
     fun autoHeartRate() {
+        hrWakeSignal.trySend(Unit)
         if (!sharedPreferences.getBoolean(PREF_HR_ALWAYS, false)) {
             if (hrBackground && hrService != 0) pauseHeartRate()
             return
@@ -2203,26 +2296,32 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
     /** The AirPods disconnected: background measuring ends; a manual session waits to resume. */
     private fun onHeartRateLinkLost() {
-        hrPauseJob?.cancel()
-        hrPauseJob = null
-        hrSnoozed = false
-        if (hrGlance) { hrGlanceJob?.cancel(); endGlance(); return }
-        if (hrBackground) { pauseHeartRate(); return }
-        hrWatchdog?.cancel()
-        hrWatchdog = null
-        hrService = 0
-        if (HeartRate.state.value.status != HeartRate.Status.Off) HeartRate.status(HeartRate.Status.NotConnected)
+        synchronized(hrLock) {
+            hrPauseJob?.cancel()
+            hrPauseJob = null
+            hrSnoozed = false
+            hrHighStreak = 0
+            if (hrGlance) { hrGlanceJob?.cancel(); endGlance(); return }
+            if (hrBackground) { pauseHeartRate(); return }
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            hrService = 0
+            if (HeartRate.state.value.status != HeartRate.Status.Off) HeartRate.status(HeartRate.Status.NotConnected)
+        }
     }
 
     /** Ends background measuring quietly (the session goes to the history). */
     private fun pauseHeartRate() {
-        hrWatchdog?.cancel()
-        hrWatchdog = null
-        if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
-        hrService = 0
-        hrBackground = false
-        HeartRate.status(HeartRate.Status.Off)
-        HeartRate.saveSession(this)
+        synchronized(hrLock) {
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) aacpManager.sendSensorInterval(hrService, 0L)
+            hrService = 0
+            hrBackground = false
+            hrHighStreak = 0
+            HeartRate.status(HeartRate.Status.Off)
+            saveHeartSessionAsync()
+        }
     }
 
     /** Experimental: record from the AirPods' microphones over their own link. */
@@ -2241,23 +2340,26 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     fun stopHeartRate() {
-        hrGlance = false
-        hrGlanceJob?.cancel()
-        hrGlanceJob = null
-        sharedPreferences.edit { putBoolean(PREF_HR_ACTIVE, false) }
-        // In always-on mode, Stop holds off until the buds next come out and go back in.
-        if (sharedPreferences.getBoolean(PREF_HR_ALWAYS, false) && budsWorn()) hrSnoozed = true
-        hrBackground = false
-        hrPauseJob?.cancel()
-        hrPauseJob = null
-        hrWatchdog?.cancel()
-        hrWatchdog = null
-        if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) {
-            aacpManager.sendSensorInterval(hrService, 0L)
+        synchronized(hrLock) {
+            hrGlance = false
+            hrGlanceJob?.cancel()
+            hrGlanceJob = null
+            sharedPreferences.edit { putBoolean(PREF_HR_ACTIVE, false) }
+            // In always-on mode, Stop holds off until the buds next come out and go back in.
+            if (sharedPreferences.getBoolean(PREF_HR_ALWAYS, false) && budsWorn()) hrSnoozed = true
+            hrBackground = false
+            hrPauseJob?.cancel()
+            hrPauseJob = null
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) {
+                aacpManager.sendSensorInterval(hrService, 0L)
+            }
+            hrService = 0
+            hrHighStreak = 0
+            HeartRate.status(HeartRate.Status.Off)
+            saveHeartSessionAsync()
         }
-        hrService = 0
-        HeartRate.status(HeartRate.Status.Off)
-        HeartRate.saveSession(this)
     }
 
     private fun onHeartRate(bpm: Int) {
@@ -2270,8 +2372,11 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         if (now - hrFirstRawAt < HR_WARMUP_MS) return
         // A very long session: save it and carry on in a fresh one instead of dropping readings.
         if (HeartRate.state.value.samples.size >= HeartRate.MAX_SAMPLES) {
-            HeartRate.saveSession(this)
+            val snapshot = HeartRate.state.value.samples
             HeartRate.rollOver(now)
+            serviceScope.launch(Dispatchers.IO) {
+                if (HeartHistory.save(applicationContext, snapshot) != null) HeartBackup.onSessionSaved(applicationContext)
+            }
         }
         HeartRate.reading(bpm, now)
         if (hrSpotting) {
@@ -2279,10 +2384,17 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             hrSpot.add(bpm)
         }
         val limit = sharedPreferences.getInt(PREF_HR_ALERT_BPM, 140)
-        if (sharedPreferences.getBoolean(PREF_HR_ALERT, false) && bpm > limit && now - lastHrAlertAt > 10 * 60_000L) {
-            lastHrAlertAt = now
-            showHeartRateAlert(bpm, limit)
-            showIslandEvent(IslandEvent.Heart(alert = true), IslandPrefs.Trigger.HeartAlert)
+        if (sharedPreferences.getBoolean(PREF_HR_ALERT, false) && bpm > limit) {
+            // Require 3 consecutive elevated readings so a single loose-fit spike never false-alarms.
+            hrHighStreak++
+            if (hrHighStreak >= 3 && now - lastHrAlertAt > 10 * 60_000L) {
+                lastHrAlertAt = now
+                hrHighStreak = 0
+                showHeartRateAlert(bpm, limit)
+                showIslandEvent(IslandEvent.Heart(alert = true), IslandPrefs.Trigger.HeartAlert)
+            }
+        } else {
+            hrHighStreak = 0
         }
     }
 
@@ -2294,14 +2406,18 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 description = "When your heart rate goes above the limit you set in pro."
             }
         )
-        val open = PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(me.kavishdevar.librepods.presentation.navigation.AppLinks.EXTRA, me.kavishdevar.librepods.presentation.navigation.AppLinks.HEART)
+        }
+        val open = PendingIntent.getActivity(this, 5, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         try {
             nm.notify(
                 6,
                 NotificationCompat.Builder(this, "heart_rate_alerts")
                     .setSmallIcon(R.drawable.airpods)
                     .setContentTitle("High heart rate: $bpm BPM")
-                    .setContentText("Above your limit of $limit BPM, measured by your AirPods.")
+                    .setContentText("Sustained above your limit of $limit BPM, measured by your AirPods.")
                     .setContentIntent(open)
                     .setAutoCancel(true)
                     .setCategory(Notification.CATEGORY_STATUS)
@@ -2314,6 +2430,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
     /** The island once per real connection (the control link just came up), not on every retry. */
     private fun announceConnected() {
+        VolumeGuard.check() // the volume limit applies from the moment they connect
         // Keep measuring across reconnects if heart rate was on (also after a quick reconnect,
         // which skips the island below), or start always-on measuring.
         serviceScope.launch {
@@ -2321,7 +2438,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             // priming), so the heart-rate request isn't mixed into it.
             delay(6_500)
             if (sharedPreferences.getBoolean(PREF_HR_ACTIVE, false)) startHeartRate() else autoHeartRate()
-            VolumeGuard.check() // the volume limit applies from the moment they connect
+            VolumeGuard.check()
         }
         val now = SystemClock.elapsedRealtime()
         if (lastConnectedIsland > 0L && now - lastConnectedIsland < 30_000L) return
@@ -2463,16 +2580,23 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     var widgetMobileBatteryEnabled = false
 
     object BatteryChangedIntentReceiver : BroadcastReceiver() {
+        private var lastPhoneLevel = -1
+        private var lastPhoneCharging: Boolean? = null
+
         override fun onReceive(context: Context?, intent: Intent) {
-            if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
-                ServiceManager.getService()?.updateBattery()
-            } else if (intent.action == AirPodsNotifications.DISCONNECT_RECEIVERS) {
-                try {
-                    context?.unregisterReceiver(this)
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            if (intent.action != Intent.ACTION_BATTERY_CHANGED) return
+            val service = ServiceManager.getService() ?: return
+            if (!service.widgetMobileBatteryEnabled) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            val info = PhoneStatus.parse(level, scale, status, plugged)
+            if (!info.known) return
+            if (info.level == lastPhoneLevel && info.activelyCharging == lastPhoneCharging) return
+            lastPhoneLevel = info.level
+            lastPhoneCharging = info.activelyCharging
+            service.updateBatteryWidget()
         }
     }
 
@@ -2589,17 +2713,23 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                     .addAction(R.drawable.ic_bluetooth, "Try again", retry)
                     .also { if (link.lastError.isNotBlank()) it.setSubText("Details in app") }
             }
-            LinkState.BluetoothOff, LinkState.Idle, LinkState.NoPermission ->
-                NotificationCompat.Builder(this, "background_service_status")
-                    .setContentTitle("pro is ready")
+            LinkState.BluetoothOff, LinkState.Idle, LinkState.NoPermission -> {
+                val disconnectNote = unexpectedDisconnectNotice?.takeIf { GlintStatus.link.value == LinkState.Idle }
+                val channel = if (disconnectNote != null && shown) statusChannel else "background_service_status"
+                NotificationCompat.Builder(this, channel)
+                    .setContentTitle(if (disconnectNote != null) "$name disconnected" else "pro is ready")
                     .setContentText(
-                        when (GlintStatus.link.value) {
+                        disconnectNote ?: when (GlintStatus.link.value) {
                             LinkState.BluetoothOff -> "Bluetooth is off"
                             LinkState.NoPermission -> "Open pro to allow Nearby devices"
                             else -> "Waiting for your AirPods"
                         }
                     )
-                    .setCategory(Notification.CATEGORY_SERVICE)
+                    .setCategory(if (disconnectNote != null) Notification.CATEGORY_STATUS else Notification.CATEGORY_SERVICE)
+                    .also {
+                        if (disconnectNote != null) it.addAction(R.drawable.ic_bluetooth, "Reconnect", retry)
+                    }
+            }
         }
         return builder
             .setSmallIcon(R.drawable.airpods)
@@ -2614,7 +2744,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     private fun notificationKey(): String =
-        "${GlintStatus.link.value}|${batteryLine(batteryNotification.getBattery())}|${ancNotification.status}|$disconnectedBecauseReversed|${sharedPreferences.getString("name", "")}|${sharedPreferences.getBoolean(PREF_STATUS_NOTIFICATION, false)}"
+        "${GlintStatus.link.value}|${batteryLine(batteryNotification.getBattery())}|${ancNotification.status}|$disconnectedBecauseReversed|$unexpectedDisconnectNotice|${sharedPreferences.getString("name", "")}|${sharedPreferences.getBoolean(PREF_STATUS_NOTIFICATION, false)}"
 
     fun refreshNotification(force: Boolean = false) {
         val key = notificationKey()
@@ -2710,7 +2840,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     fun setBatteryMetadata() {
-        if (checkSelfPermission("android.permission.BLUETOOTH_PRIVILEGED") != PackageManager.PERMISSION_GRANTED) {
+        if (checkSelfPermission("android.permission.BLUETOOTH_PRIVILEGED") == PackageManager.PERMISSION_GRANTED) {
             device?.let { it ->
                 SystemApisUtils.setMetadata(
                     it,
@@ -2758,85 +2888,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     fun updateBatteryWidget() {
-        val appWidgetManager = AppWidgetManager.getInstance(this)
-        val componentName = ComponentName(this, BatteryWidget::class.java)
-        val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
-        // No battery widget on the home screen: nothing to draw (this runs on every battery change).
-        if (widgetIds.isEmpty()) return
-
-        val remoteViews = RemoteViews(packageName, R.layout.battery_widget).also { it ->
-            val openActivityIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            it.setOnClickPendingIntent(R.id.battery_widget, openActivityIntent)
-
-            val leftBattery =
-                batteryNotification.getBattery().find { it.component == BatteryComponent.LEFT }
-            val rightBattery =
-                batteryNotification.getBattery().find { it.component == BatteryComponent.RIGHT }
-            val caseBattery =
-                batteryNotification.getBattery().find { it.component == BatteryComponent.CASE }
-
-            it.setTextViewText(R.id.left_battery_widget, leftBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.left_battery_progress, 100, leftBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.left_charging_icon,
-                if (leftBattery?.status == BatteryStatus.CHARGING || leftBattery?.status == BatteryStatus.OPTIMIZED_CHARGING) View.VISIBLE else View.GONE
-            )
-
-            it.setTextViewText(R.id.right_battery_widget, rightBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.right_battery_progress, 100, rightBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.right_charging_icon,
-                if (rightBattery?.status == BatteryStatus.CHARGING || rightBattery?.status == BatteryStatus.OPTIMIZED_CHARGING ) View.VISIBLE else View.GONE
-            )
-
-            it.setTextViewText(R.id.case_battery_widget, caseBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.case_battery_progress, 100, caseBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.case_charging_icon,
-                if (caseBattery?.status == BatteryStatus.CHARGING || caseBattery?.status == BatteryStatus.OPTIMIZED_CHARGING ) View.VISIBLE else View.GONE
-            )
-
-            it.setViewVisibility(
-                R.id.phone_battery_widget_container,
-                if (widgetMobileBatteryEnabled) View.VISIBLE else View.GONE
-            )
-            if (widgetMobileBatteryEnabled) {
-                val batteryManager = getSystemService(BatteryManager::class.java)
-                val batteryLevel =
-                    batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                val charging =
-                    batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS) == BatteryManager.BATTERY_STATUS_CHARGING
-                it.setTextViewText(
-                    R.id.phone_battery_widget, "$batteryLevel%"
-                )
-                it.setViewVisibility(
-                    R.id.phone_charging_icon, if (charging) View.VISIBLE else View.GONE
-                )
-                it.setProgressBar(
-                    R.id.phone_battery_progress, 100, batteryLevel, false
-                )
-            }
-        }
-        appWidgetManager.updateAppWidget(widgetIds, remoteViews)
+        BatteryWidget.updateAll(this)
     }
 
     @SuppressLint("MissingPermission")
@@ -2852,59 +2905,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     fun updateNoiseControlWidget() {
-        val appWidgetManager = AppWidgetManager.getInstance(this)
-        val componentName = ComponentName(this, NoiseControlWidget::class.java)
-        val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
-        // No listening-mode widget placed: nothing to draw.
-        if (widgetIds.isEmpty()) return
-        val remoteViews = RemoteViews(packageName, R.layout.noise_control_widget).also { it ->
-            val ancStatus = ancNotification.status
-            val allowOffModeValue =
-                aacpManager.controlCommandStatusList.find { it.identifier == AACPManager.Companion.ControlCommandIdentifiers.ALLOW_OFF_OPTION }
-            val allowOffMode =
-                allowOffModeValue?.value?.takeIf { it.isNotEmpty() }?.get(0) == 0x01.toByte() || sharedPreferences.getBoolean("off_listening_mode", true)
-            it.setInt(
-                R.id.widget_off_button,
-                "setBackgroundResource",
-                if (ancStatus == 1) R.drawable.widget_button_checked_shape_start else R.drawable.widget_button_shape_start
-            )
-            it.setInt(
-                R.id.widget_transparency_button,
-                "setBackgroundResource",
-                if (ancStatus == 3) (if (allowOffMode) R.drawable.widget_button_checked_shape_middle else R.drawable.widget_button_checked_shape_start) else (if (allowOffMode) R.drawable.widget_button_shape_middle else R.drawable.widget_button_shape_start)
-            )
-            it.setInt(
-                R.id.widget_adaptive_button,
-                "setBackgroundResource",
-                if (ancStatus == 4) R.drawable.widget_button_checked_shape_middle else R.drawable.widget_button_shape_middle
-            )
-            it.setInt(
-                R.id.widget_anc_button,
-                "setBackgroundResource",
-                if (ancStatus == 2) R.drawable.widget_button_checked_shape_end else R.drawable.widget_button_shape_end
-            )
-            it.setViewVisibility(
-                R.id.widget_off_button, if (allowOffMode) View.VISIBLE else View.GONE
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                it.setViewLayoutMargin(
-                    R.id.widget_transparency_button,
-                    RemoteViews.MARGIN_START,
-                    if (allowOffMode) 2f else 12f,
-                    TypedValue.COMPLEX_UNIT_DIP
-                )
-            } else {
-                it.setViewPadding(
-                    R.id.widget_transparency_button,
-                    if (allowOffMode) 2.dpToPx() else 12.dpToPx(),
-                    12.dpToPx(),
-                    2.dpToPx(),
-                    12.dpToPx()
-                )
-            }
-        }
-
-        appWidgetManager.updateAppWidget(widgetIds, remoteViews)
+        NoiseControlWidget.updateAll(this)
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -3557,9 +3558,15 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             val hfp = headsetProxy?.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED
             val audioManager = getSystemService(AudioManager::class.java)
             val btInputUp = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.any {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    it.address.equals(device.address, ignoreCase = true)
             } == true
-            val btOutputUp = GlintOverlays.airPodsAudio(this)
+            val btOutputUp = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
+                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) &&
+                    it.address.equals(device.address, ignoreCase = true)
+            } == true
             // If proxies are not ready yet, fall back to "yes" so we still try.
             a2dp || hfp || btInputUp || btOutputUp || (a2dpProxy == null && headsetProxy == null)
         } catch (e: Exception) {
@@ -3751,7 +3758,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             pushOverlaySnapshot()
             GlintOverlays.showIsland(
                 this,
-                IslandEvent.Problem("$label disconnected", "Audio dropped \u00B7 tap to reconnect")
+                IslandEvent.Problem("$label disconnected", "Audio dropped \u00B7 tap Reconnect", reconnect = true)
             )
         }
     }
@@ -3842,6 +3849,9 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
         BluetoothConnectionManager.aacpSocket = socket
         BluetoothConnectionManager.attSocket = attSocket
+        if (this::bleManager.isInitialized) {
+            bleManager.setControlChannelConnected(true)
+        }
         if (attSocket != null) {
             try {
                 attManager.startReader()
@@ -3951,12 +3961,19 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             }
             Log.d("AirPods Service", "socket closed")
             try { socket.close() } catch (_: Exception) {}
-            aacpManager.disconnected()
-            updateNotificationContent(false)
-            sendBroadcast(Intent(AirPodsNotifications.AIRPODS_DISCONNECTED).apply {
-                setPackage(packageName)
-            })
-            onControlChannelClosed(device)
+            // Guard against a superseded read loop tearing down a newer active socket.
+            if (BluetoothConnectionManager.aacpSocket === socket) {
+                BluetoothConnectionManager.aacpSocket = null
+                if (this@AirPodsService::bleManager.isInitialized) {
+                    bleManager.setControlChannelConnected(false)
+                }
+                aacpManager.disconnected()
+                updateNotificationContent(false)
+                sendBroadcast(Intent(AirPodsNotifications.AIRPODS_DISCONNECTED).apply {
+                    setPackage(packageName)
+                })
+                onControlChannelClosed(device)
+            }
         }
         return null
     }
@@ -4232,6 +4249,23 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         Log.d(TAG, "Service stopped is being destroyed for some reason!")
 
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(this)
+        synchronized(hrLock) {
+            if (hrService != 0 && BluetoothConnectionManager.aacpSocket?.isConnected == true) {
+                runCatching { aacpManager.sendSensorInterval(hrService, 0L) }
+            }
+            hrService = 0
+            hrWatchdog?.cancel()
+            hrWatchdog = null
+            hrGlanceJob?.cancel()
+            hrGlanceJob = null
+            hrPauseJob?.cancel()
+            hrPauseJob = null
+        }
+        val openSamples = HeartRate.state.value.samples
+        if (openSamples.size >= 2) {
+            val app = applicationContext
+            Thread({ runCatching { HeartHistory.save(app, openSamples) } }, "pro-hr-save").start()
+        }
         HeartLink.detach()
         HeartLocal.detach()
         VolumeGuard.detach(this)
@@ -4256,6 +4290,10 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             unregisterReceiver(earReceiver)
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+        try {
+            unregisterReceiver(BatteryChangedIntentReceiver)
+        } catch (_: Exception) {
         }
         try {
             bleManager.stopScanning()

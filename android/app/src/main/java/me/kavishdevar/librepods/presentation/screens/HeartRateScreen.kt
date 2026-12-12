@@ -94,6 +94,7 @@ import androidx.core.content.edit
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.presentation.components.InfoTip
 import me.kavishdevar.librepods.presentation.glint.pressable
 import me.kavishdevar.librepods.presentation.glint.riseIn
@@ -216,6 +217,14 @@ fun HeartRateScreen(navigateToShare: () -> Unit = {}, navigateToHistory: () -> U
 
         // This session.
         if (state.samples.size >= 2) {
+            var confirmReset by remember { mutableStateOf(false) }
+            val uiScope = androidx.compose.runtime.rememberCoroutineScope()
+            LaunchedEffect(confirmReset) {
+                if (confirmReset) {
+                    delay(4_000L)
+                    confirmReset = false
+                }
+            }
             Column(Modifier.riseIn(index++).fillMaxWidth().background(card, RoundedCornerShape(28.dp)).padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("This session", modifier = Modifier.weight(1f), style = heartText(17, ink, FontWeight.SemiBold))
@@ -224,7 +233,26 @@ fun HeartRateScreen(navigateToShare: () -> Unit = {}, navigateToHistory: () -> U
                     }
                     IconAction(RowIcons.Share, "Export readings", ink, dark, size = 36.dp) { exportCsv(context, state.samples) }
                     Spacer(Modifier.width(8.dp))
-                    IconAction(RowIcons.History, "Reset this session", ink, dark, tint = accent, size = 36.dp) { HeartRate.clear() }
+                    if (confirmReset) {
+                        Box(
+                            Modifier
+                                .clip(CapsuleShape)
+                                .background(accent.copy(alpha = if (dark) 0.24f else 0.14f))
+                                .pressable {
+                                    confirmReset = false
+                                    val app = context.applicationContext
+                                    uiScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        HeartRate.saveSession(app)
+                                        HeartRate.clear()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text("Reset?", style = heartText(13, accent, FontWeight.SemiBold))
+                        }
+                    } else {
+                        IconAction(RowIcons.History, "Reset this session", ink, dark, tint = accent, size = 36.dp) { confirmReset = true }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 HeartChart(state.samples, accent, ink, card, dark, zoneAge = age, average = state.average)
@@ -617,8 +645,8 @@ private fun TodayCard(
     val zone = java.time.ZoneId.systemDefault()
     val today = java.time.LocalDate.now(zone)
     val live = HeartInsights.summarize(state.samples)
-    val sessions = (history.filter { java.time.Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today } +
-        listOfNotNull(live?.takeIf { java.time.Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }))
+    val sessions = (listOfNotNull(live?.takeIf { java.time.Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }) +
+        history.filter { java.time.Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today })
         .distinctBy { it.startMs }
     if (sessions.isEmpty()) return
     val day = HeartInsights.days(sessions, zone).firstOrNull() ?: return

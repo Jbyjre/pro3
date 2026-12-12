@@ -89,14 +89,19 @@ object VolumeGuard {
         if (!prefs.getBoolean(PREF_VOLUME_LIMIT_ON, false)) return
         val am = context.getSystemService(AudioManager::class.java) ?: return
         // The limit follows the chosen device (AirPods by default, or the chosen Beats/headphones).
-        if (!mediaGoesToAirPods(am, DeviceChoice.current(context).address)) return
+        val chosen = DeviceChoice.current(context)
+        if (!mediaGoesToAirPods(am, chosen.address, chosen.isAirPods)) return
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val cap = capSteps(max, prefs.getInt(PREF_VOLUME_LIMIT, DEFAULT_LIMIT))
         val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         if (now > cap) {
             try {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, cap, 0)
-                _lastLimited.value = Event(System.currentTimeMillis(), prefs.getInt(PREF_VOLUME_LIMIT, DEFAULT_LIMIT))
+                // Android 17 background audio hardening can silently ignore setStreamVolume without throwing;
+                // only report that volume was lowered if the stream actually dropped.
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) < now) {
+                    _lastLimited.value = Event(System.currentTimeMillis(), prefs.getInt(PREF_VOLUME_LIMIT, DEFAULT_LIMIT))
+                }
             } catch (e: SecurityException) {
                 // Do Not Disturb access can block volume changes on some phones.
                 Log.w(TAG, "Couldn't lower the volume", e)
@@ -104,13 +109,18 @@ object VolumeGuard {
         }
     }
 
-    /** True when media currently plays through a Bluetooth headset with the AirPods' address. */
-    private fun mediaGoesToAirPods(am: AudioManager, mac: String): Boolean {
+    /** True when media currently plays through the chosen headphones (never an unrelated car or speaker). */
+    private fun mediaGoesToAirPods(am: AudioManager, mac: String, isAirPods: Boolean): Boolean {
         val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
         val devices = runCatching { am.getAudioDevicesForAttributes(media) }.getOrNull().orEmpty()
         return devices.any { d ->
-            (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
-                (mac.isEmpty() || d.address.equals(mac, ignoreCase = true))
+            val bt = d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            if (!bt) return@any false
+            when {
+                mac.isNotBlank() -> d.address.equals(mac, ignoreCase = true)
+                isAirPods -> d.productName?.toString()?.contains("AirPods", ignoreCase = true) == true
+                else -> false
+            }
         }
     }
 }

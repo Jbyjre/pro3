@@ -205,6 +205,95 @@ class PhoneIslandTest {
         assertNull(IslandTimer.state.value)
         assertNull(nm.getNotification(IslandTimer.NOTE_LIVE_ID))
     }
+
+    @Test fun liveTimerChannelUsesDefaultImportanceForNowBarPromotion() {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)!!
+        IslandTimer.start(context, 60_000L)
+        val channel = nm.getNotificationChannel(IslandTimer.LIVE_CHANNEL)
+        org.junit.Assert.assertNotNull("Live timer channel should be created", channel)
+        assertEquals(
+            "Live Updates / Samsung Now Bar require >= IMPORTANCE_DEFAULT",
+            android.app.NotificationManager.IMPORTANCE_DEFAULT,
+            channel.importance,
+        )
+        assertNull("Live countdown channel stays silent", channel.sound)
+        IslandTimer.cancel(context)
+    }
+
+    @Test fun sleepTimerRestoresModeAndFiresQuietlyWithoutRinging() {
+        val nm = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.NotificationManager::class.java))
+        IslandTimer.start(context, 120_000L, mode = IslandTimer.Mode.PauseMedia)
+        assertEquals(IslandTimer.Mode.PauseMedia, IslandTimer.state.value!!.mode)
+
+        // Simulate process restart: state reloads with PauseMedia intact.
+        IslandTimer.forgetForTest()
+        assertNull(IslandTimer.state.value)
+        IslandTimer.attach(context)
+        assertEquals(IslandTimer.Mode.PauseMedia, IslandTimer.state.value?.mode)
+
+        // Advance past end time and fire the sleep timer.
+        waitMs(125_000L)
+        assertNull("Sleep timer clears itself instead of entering ringing state", IslandTimer.state.value)
+        val doneNote = nm.getNotification(IslandTimer.NOTE_ID)
+        org.junit.Assert.assertNotNull("Sleep timer posts a quiet finished notice", doneNote)
+        assertEquals("Sleep timer finished", doneNote.extras.getString(android.app.Notification.EXTRA_TITLE))
+        assertEquals(0, doneNote.flags and android.app.Notification.FLAG_ONGOING_EVENT)
+        IslandTimer.cancel(context)
+    }
+
+    @Test fun phoneStatusDistinguishesProtectedHoldFullAndChargeEta() {
+        val etaMs = 38L * 60_000L
+        val charging = PhoneStatus.parse(
+            level = 55,
+            scale = 100,
+            status = android.os.BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = android.os.BatteryManager.BATTERY_PLUGGED_AC,
+            temperatureTenthsC = 310,
+            chargeTimeRemainingMs = etaMs,
+        )
+        assertEquals(PhoneStatus.ChargeState.Charging, charging.chargeState)
+        assertTrue(charging.activelyCharging)
+        assertEquals(etaMs, charging.chargeTimeRemainingMs)
+
+        val protectedHold = PhoneStatus.parse(
+            level = 80,
+            scale = 100,
+            status = android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING,
+            plugged = android.os.BatteryManager.BATTERY_PLUGGED_AC,
+            temperatureTenthsC = 285,
+            chargeTimeRemainingMs = etaMs,
+        )
+        assertEquals(PhoneStatus.ChargeState.ProtectedHold, protectedHold.chargeState)
+        assertTrue("Still plugged in so no spurious Charging moment fires", protectedHold.charging)
+        assertFalse("Battery Protection hold is not actively charging", protectedHold.activelyCharging)
+        assertNull("ETA is cleared while paused at Battery Protection cap", protectedHold.chargeTimeRemainingMs)
+
+        val full = PhoneStatus.parse(
+            level = 100,
+            scale = 100,
+            status = android.os.BatteryManager.BATTERY_STATUS_FULL,
+            plugged = android.os.BatteryManager.BATTERY_PLUGGED_AC,
+            chargeTimeRemainingMs = etaMs,
+        )
+        assertEquals(PhoneStatus.ChargeState.Full, full.chargeState)
+        assertFalse(full.activelyCharging)
+        assertNull(full.chargeTimeRemainingMs)
+    }
+
+    @Test fun alarmWordsAddsWeekdayBeyond18HoursAndDaysBeyond48Hours() {
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val base = 1_700_000_000_000L // Tue Nov 14 2023 22:13 UTC
+        val near = PhoneRules.alarmWords(base + 10L * 60 * 60_000L, base, fmt)
+        assertEquals("08:13 · in 10 h", near)
+
+        val nextDayFar = PhoneRules.alarmWords(base + 24L * 60 * 60_000L, base, fmt)
+        assertTrue("Expected weekday prefix for >18h alarm, got: $nextDayFar", nextDayFar.contains("22:13 · in 24 h") && !nextDayFar.startsWith("22:13"))
+
+        assertEquals("in 2 d 4 h", PhoneRules.inWords(52L * 60 * 60_000L))
+        assertEquals("in 3 d", PhoneRules.inWords(72L * 60 * 60_000L))
+    }
 }
 
 /** Puts the sound listener's test hooks back. */

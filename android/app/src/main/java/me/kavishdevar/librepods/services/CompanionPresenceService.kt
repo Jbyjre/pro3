@@ -54,6 +54,13 @@ class CompanionPresenceService : CompanionDeviceService() {
     }
 
     private fun wake(address: String?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val key = address.orEmpty().uppercase()
+        synchronized(Companion) {
+            if (key == lastWakeKey && now - lastWakeAt < DEDUPE_MS) return
+            lastWakeKey = key
+            lastWakeAt = now
+        }
         Log.d("CompanionPresence", "AirPods appeared: $address")
         try {
             startForegroundService(
@@ -64,5 +71,11 @@ class CompanionPresenceService : CompanionDeviceService() {
         } catch (e: Exception) {
             Log.w("CompanionPresence", "Could not start AirPodsService: ${e.message}")
         }
+    }
+
+    companion object {
+        private const val DEDUPE_MS = 1_500L
+        private var lastWakeKey = ""
+        private var lastWakeAt = 0L
     }
 }

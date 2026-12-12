@@ -616,4 +616,52 @@ class BreathAccessServiceTest {
         event(chess)
         assertEquals("pause opens immediately after clearing cooldown", 1, layers().size)
     }
+
+    @Test fun samsungVolumePanelDoesNotCountAsNotificationOpen() {
+        withMode(PauseMode.NewOpens); withGrace(0)
+        event(chess); draw(); pauseEnds()
+        event(chat); draw(); pauseEnds()
+        // Adjusting volume on Samsung emits VolumePanel under com.android.systemui.
+        event("com.android.systemui", "com.android.systemui.volume.VolumePanel")
+        event(chess)
+        assertTrue("switching back after volume panel must not falsely trigger FromNotification", layers().isEmpty())
+    }
+
+    @Test fun shortLockUnlockDoesNotCausePhantomMidSessionPauseLater() {
+        withMode(PauseMode.NewOpens)
+        event(chess); draw(); pauseEnds()
+        // Lock briefly and unlock back into the same app.
+        context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF)); ShadowLooper.idleMainLooper()
+        ShadowLooper.idleMainLooper(2 * 60_000L, MILLISECONDS)
+        clock += 2 * 60_000L
+        context.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT)); ShadowLooper.idleMainLooper()
+        assertTrue("short lock should not pause on unlock", layers().isEmpty())
+        // Keep reading inside the same app for 16 minutes, then open another screen of the same app.
+        ShadowLooper.idleMainLooper(16 * 60_000L, MILLISECONDS)
+        clock += 16 * 60_000L
+        event(chess)
+        assertTrue("short lock must not linger and trigger a phantom mid-session pause", layers().isEmpty())
+    }
+
+    @Test fun longSleepPausesImmediatelyOnUnlockEvenWithoutAppWindowEvent() {
+        withMode(PauseMode.NewOpens)
+        event(chess); draw(); pauseEnds()
+        context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF)); ShadowLooper.idleMainLooper()
+        ShadowLooper.idleMainLooper(16 * 60_000L, MILLISECONDS)
+        clock += 16 * 60_000L
+        context.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT)); ShadowLooper.idleMainLooper()
+        assertEquals("unlocking after 16 min sleep into chosen app pauses right away", 1, layers().size)
+        draw()
+    }
+
+    @Test fun activePhoneCallSuppressesBreathingOverlay() {
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        am.mode = android.media.AudioManager.MODE_IN_CALL
+        try {
+            event(chess)
+            assertTrue("never cover an active phone call with a pause layer", layers().isEmpty())
+        } finally {
+            am.mode = android.media.AudioManager.MODE_NORMAL
+        }
+    }
 }

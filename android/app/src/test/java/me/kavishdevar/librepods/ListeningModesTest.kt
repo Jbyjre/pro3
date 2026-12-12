@@ -11,4 +11,11 @@ class ListeningModesTest {
         assertEquals(1, ListeningModes.next(0, true)) // unknown: start of the cycle
     }
 
+    @Test fun listeningModesSkipAdaptiveWhenUnsupported() {
+        assertEquals(listOf(1, 3, 2), ListeningModes.cycle(offAllowed = true, adaptiveAllowed = false))
+        assertEquals(listOf(3, 2), ListeningModes.cycle(offAllowed = false, adaptiveAllowed = false))
+        assertEquals(2, ListeningModes.next(3, offAllowed = true, adaptiveAllowed = false))
+        assertEquals(3, ListeningModes.next(2, offAllowed = false, adaptiveAllowed = false))
+    }
+
 }

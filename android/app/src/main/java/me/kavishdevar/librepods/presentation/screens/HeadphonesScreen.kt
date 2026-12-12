@@ -439,7 +439,8 @@ internal fun NowPlayingCard(track: NowPlaying.Track) {
     val dark = isSystemInDarkTheme()
     val reduceMotion = remember { GlintComfort.reduceMotion(context) }
     val ink = if (dark) Color.White else Color.Black
-    val (title, subtitle) = remember(track) { NowPlaying.words(track) }
+    val deviceName = remember(context) { me.kavishdevar.librepods.services.DeviceChoice.load(context).name }
+    val (title, subtitle) = remember(track, deviceName) { NowPlaying.words(track, deviceName) }
     val pkg = track.pkg?.takeIf { it.isNotBlank() }
     var nowElapsed by remember(track.positionAtMs, track.playing) {
         androidx.compose.runtime.mutableLongStateOf(android.os.SystemClock.elapsedRealtime())

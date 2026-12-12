@@ -53,8 +53,8 @@ object HeartView {
         val worthAPill: Boolean get() = bpm != null && (kind == Kind.Live || kind == Kind.Resting)
     }
 
-    /** A reading older than this no longer counts as live. */
-    const val STALE_MS = 20_000L
+    /** A reading older than this no longer counts as live (aligned with 5 s background cadence). */
+    const val STALE_MS = 25_000L
     /** While resting, the last reading is shown for at most this long. */
     const val REST_KEEP_MS = 20 * 60_000L
 

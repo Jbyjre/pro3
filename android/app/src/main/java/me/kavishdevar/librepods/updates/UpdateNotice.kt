@@ -15,6 +15,7 @@ object UpdateNotice {
     private const val NOTIFICATION_ID = 7182
 
     /** Says it once per downloaded build, and only if notifications are allowed. Never throws. */
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
     fun readyToTap(c: Context) {
         runCatching {
             val release = Updater.release(c) ?: return
@@ -23,10 +24,14 @@ object UpdateNotice {
             val manager = c.getSystemService(NotificationManager::class.java)
             if (!manager.areNotificationsEnabled()) return
             manager.createNotificationChannel(NotificationChannel("updates", "App updates", NotificationManager.IMPORTANCE_DEFAULT))
-            val open = PendingIntent.getActivity(c, NOTIFICATION_ID, (c.packageManager.getLaunchIntentForPackage(c.packageName) ?: Intent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            val launch = Intent(c, me.kavishdevar.librepods.MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(me.kavishdevar.librepods.presentation.navigation.AppLinks.EXTRA, me.kavishdevar.librepods.presentation.navigation.AppLinks.PHONE_TAB)
+            }
+            val open = PendingIntent.getActivity(c, NOTIFICATION_ID, launch,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             manager.notify(NOTIFICATION_ID, NotificationCompat.Builder(c, "updates").setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("pro update ready").setContentText("Open pro > Phone > App updates and tap Update")
+                .setContentTitle("pro update ready").setContentText("Tap to open App updates and install build ${release.version}")
                 .setContentIntent(open).setAutoCancel(true).build())
             prefs.edit().putLong("notified_version", release.version).apply()
         }

@@ -54,8 +54,8 @@ object HeadphoneBeacon {
      * from one thread (the main thread).
      */
     class Gate(
-        /** Weaker than this (in dBm) is too far away to be sure it's on your head or in your hand. */
-        private val minRssi: Int = -62,
+        /** Weaker than this (in dBm) is too far away to be sure it's on your head or in your pocket. */
+        private val minRssi: Int = -70,
         /** How long another same-model beacon nearby keeps readings untrusted. */
         private val ambiguityMs: Long = 30_000L,
     ) {

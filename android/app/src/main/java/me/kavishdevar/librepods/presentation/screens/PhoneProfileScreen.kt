@@ -186,7 +186,7 @@ fun PhoneProfileContent(
                 onClick = { onKeepAwake(false) },
             )
             // Samsung has its own list on top of Android's setting, and other apps can't read it.
-            if (tuning.keepAwake == PhoneProfile.KeepAwake.Samsung) StyledListItem(
+            if (CompanionLink.isSamsung || tuning.keepAwake == PhoneProfile.KeepAwake.Samsung) StyledListItem(
                 name = "Add pro to Never sleeping apps",
                 description = "Samsung's own list (Battery > Background usage limits), needed as well. pro can't see this list, so check it once",
                 orientation = me.kavishdevar.librepods.presentation.components.ListItemOrientation.Vertical,
@@ -291,9 +291,11 @@ private fun keptAwake(context: Context): Boolean = CompanionLink.isIgnoringBatte
 
 private fun openKeepAwake(context: Context, samsung: Boolean) {
     val tries = buildList {
-        if (samsung) add(CompanionLink.samsungBackgroundLimitsIntent())
-        add(CompanionLink.batteryOptimizationIntent(context))
-        add(CompanionLink.appDetailsIntent(context))
+        if (samsung) addAll(CompanionLink.samsungKeepAwakeIntents(context))
+        else {
+            add(CompanionLink.batteryOptimizationIntent(context))
+            add(CompanionLink.appDetailsIntent(context))
+        }
     }
     for (i in tries) if (open(context, i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))) return
 }

@@ -67,10 +67,11 @@ import kotlin.math.roundToInt
 import android.content.pm.ApplicationInfo
 import me.kavishdevar.librepods.services.SoundSource
 
-/** Broad Play/Android category so distracting groups (Social, Video, Games) are one tap to filter. */
+/** Broad Play/Android category so distracting groups (Social, Video, News, Games) are one tap to filter. */
 enum class AppCategory(val label: String) {
     Social("Social"),
     Video("Video"),
+    News("News"),
     Games("Games"),
     Other("Other"),
 }
@@ -78,6 +79,7 @@ enum class AppCategory(val label: String) {
 internal fun appCategoryOf(androidCategory: Int): AppCategory = when (androidCategory) {
     ApplicationInfo.CATEGORY_SOCIAL -> AppCategory.Social
     ApplicationInfo.CATEGORY_VIDEO -> AppCategory.Video
+    ApplicationInfo.CATEGORY_NEWS -> AppCategory.News
     ApplicationInfo.CATEGORY_GAME -> AppCategory.Games
     else -> AppCategory.Other
 }
@@ -90,11 +92,15 @@ data class AppEntry(
 )
 
 /**
- * Every app on the phone that has an icon on the home screen, by name (not pro itself). Asks
- * Android once, so call it off the main thread.
+ * Every app on the phone that has an icon on the home screen, by name (not pro or the launcher
+ * itself). Asks Android once, so call it off the main thread.
  */
 internal fun launchableApps(context: Context): List<AppEntry> {
     val pm = context.packageManager
+    val homeLaunchers = runCatching {
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            .map { it.activityInfo.packageName }.toSet()
+    }.getOrDefault(emptySet())
     val found = runCatching {
         pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
     }.getOrDefault(emptyList())
@@ -105,8 +111,8 @@ internal fun launchableApps(context: Context): List<AppEntry> {
             val cat = appCategoryOf(info.activityInfo.applicationInfo?.category ?: ApplicationInfo.CATEGORY_UNDEFINED)
             AppEntry(pkg, label, cat)
         }
-        // Websites installed from Chrome are never paused, so they are not offered at all.
-        .filter { it.pkg != context.packageName && !BreathWebApps.isWebAppPackage(it.pkg) }
+        // Websites installed from Chrome and home launchers are never paused, so they are not offered.
+        .filter { it.pkg != context.packageName && it.pkg !in homeLaunchers && !BreathWebApps.isWebAppPackage(it.pkg) }
         .distinctBy { it.pkg }
         .sortedBy { it.label.lowercase() }
         .toList()
@@ -134,7 +140,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
     var filterKey by rememberSaveable { mutableStateOf("all") }
     val chosenCount = if (loadedApps == null) selected.size else apps.count { it.pkg in selected }
     val presentCategories = remember(apps) {
-        listOf(AppCategory.Social, AppCategory.Video, AppCategory.Games).filter { cat -> apps.any { it.category == cat } }
+        listOf(AppCategory.Social, AppCategory.Video, AppCategory.News, AppCategory.Games).filter { cat -> apps.any { it.category == cat } }
     }
     val shown = remember(apps, text, selected, filterKey) {
         apps.filter { app ->
@@ -142,6 +148,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                 "chosen" -> app.pkg in selected
                 AppCategory.Social.name -> app.category == AppCategory.Social
                 AppCategory.Video.name -> app.category == AppCategory.Video
+                AppCategory.News.name -> app.category == AppCategory.News
                 AppCategory.Games.name -> app.category == AppCategory.Games
                 else -> true
             }
@@ -159,7 +166,8 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                     Text("Choose your apps.", color = colors.ink, style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp))
                     val options = remember { BreathPrefs.options(context) }
                     val seconds = options.seconds.roundToInt()
-                    val cooldownNote = if (options.graceMinutes > 0 && options.mode != PauseMode.EveryTime) ", with a ${options.graceMinutes}-minute cooldown before it opens again" else ""
+                    val cooldownText = if (options.graceMinutes == 60) "1-hour" else "${options.graceMinutes}-minute"
+                    val cooldownNote = if (options.graceMinutes > 0 && options.mode != PauseMode.EveryTime) ", with a $cooldownText cooldown before it opens again" else ""
                     Text("Keep your usual icons. Add a $seconds-second pause when you open a chosen app$cooldownNote. Websites you installed from Chrome never pause.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -220,8 +228,9 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                 }
             }
             itemsIndexed(shown, key = { _, app -> app.pkg }) { index, app ->
-                val icon by produceState<ImageBitmap?>(null, app.pkg) {
-                    value = withContext(Dispatchers.Default) { SoundSource.appInfo(context, app.pkg).icon }
+                val cachedIcon = remember(app.pkg) { SoundSource.cachedInfo(app.pkg)?.icon }
+                val icon by produceState<ImageBitmap?>(cachedIcon, app.pkg) {
+                    if (value == null) value = withContext(Dispatchers.IO) { SoundSource.appInfo(context, app.pkg).icon }
                 }
                 val on = app.pkg in selected
                 val fill by animateColorAsState(if (on) colors.ink.copy(alpha = 0.055f) else Color.Transparent,

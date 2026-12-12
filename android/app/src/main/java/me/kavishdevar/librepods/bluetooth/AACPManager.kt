@@ -507,12 +507,18 @@ class AACPManager {
 
             Opcodes.HEADTRACKING -> {
                 // 0x17 carries the whole sensor stream: heart rate as well as head motion.
-                SensorProto.parseCommand(packet)?.let { cmd ->
-                    SensorProto.heartRate(cmd)?.let { bpm ->
-                        callback?.onHeartRateReceived(bpm)
-                        return
+                val cmds = SensorProto.parseCommands(packet)
+                var sawHeartRateCmd = false
+                for (cmd in cmds) {
+                    if (SensorProto.isHeartRateCommand(cmd)) {
+                        sawHeartRateCmd = true
+                        SensorProto.heartRate(cmd)?.let { bpm ->
+                            callback?.onHeartRateReceived(bpm)
+                            return
+                        }
                     }
                 }
+                if (sawHeartRateCmd) return
                 if (packet.size < 70) {
                     Log.w(
                         TAG, "Received HEADTRACKING packet too short: ${
@@ -1325,6 +1331,7 @@ class AACPManager {
         oldConnectedDevices = listOf()
         connectedDevices = listOf()
         audioSource = null
+        me.kavishdevar.librepods.services.CommandFeedback.reset()
     }
 
     fun parseInformationPacket(packet: ByteArray): AirPodsInformation {

@@ -21,6 +21,23 @@ data class PermissionHealth(val overlays: Boolean,val music: Boolean,val install
         fun read(c: Context)=PermissionHealth(Settings.canDrawOverlays(c),NowPlaying.hasAccess(c),
             c.packageManager.canRequestPackageInstalls(),
             c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+
+        /** True when Android allows promoted Live Update chips (status bar + One UI 9 Now Bar). */
+        fun canPostLiveUpdates(c: Context): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 36) return true
+            val nm = c.getSystemService(android.app.NotificationManager::class.java) ?: return true
+            return runCatching { nm.canPostPromotedNotifications() }.getOrDefault(true)
+        }
+
+        /** Opens Android's Live Updates / Now Bar promotion toggle for pro on API 36+, else notification settings. */
+        fun liveUpdatesSettingsIntent(c: Context): android.content.Intent =
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                android.content.Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName)
+            } else {
+                android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName)
+            }
     }
 }
 

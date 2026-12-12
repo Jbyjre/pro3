@@ -53,4 +53,21 @@ class SensorProtoTest {
         val cmd = SensorProto.parseCommand(packet)
         assertNull(cmd?.let { SensorProto.heartRate(it) })
     }
+
+    @Test fun findsHeartRateEvenWhenSecondCommandInSamePacket() {
+        val activityPayload = ByteArray(4) { 0x01 }
+        val actCmd = byteArrayOf(0x08, SensorProto.ACTIVITY.toByte(), 0x1A, activityPayload.size.toByte()) + activityPayload
+        val hrPayload = ByteArray(18).also { it[1] = 84.toByte() }
+        val hrCmd = byteArrayOf(0x08, SensorProto.HEARTRATE_V2.toByte(), 0x1A, hrPayload.size.toByte()) + hrPayload
+        val proto = byteArrayOf(0x08, 0x09, 0x3A, actCmd.size.toByte()) + actCmd + byteArrayOf(0x3A, hrCmd.size.toByte()) + hrCmd
+        val packet = hex("04 00 04 00 17 00 00 00 10 00") + byteArrayOf(proto.size.toByte(), 0) + proto
+
+        val cmds = SensorProto.parseCommands(packet)
+        assertEquals(2, cmds.size)
+        assertEquals(84, cmds.firstNotNullOfOrNull { SensorProto.heartRate(it) })
+
+        val warmupCmd = SensorProto.parseCommand(heartRatePacket(SensorProto.HEARTRATE, 0))!!
+        assertEquals(true, SensorProto.isHeartRateCommand(warmupCmd))
+        assertNull(SensorProto.heartRate(warmupCmd))
+    }
 }

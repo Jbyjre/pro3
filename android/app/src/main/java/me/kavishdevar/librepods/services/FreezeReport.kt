@@ -56,6 +56,7 @@ object FreezeReport {
         5 -> "Crashed (native code)"         // REASON_CRASH_NATIVE
         7 -> "Failed to start"               // REASON_INITIALIZATION_FAILURE
         9 -> "Used too much of the phone"    // REASON_EXCESSIVE_RESOURCE_USAGE
+        14 -> "Frozen by Android"            // REASON_FREEZER
         else -> null
     }
 

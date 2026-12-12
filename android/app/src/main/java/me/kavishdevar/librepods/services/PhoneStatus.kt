@@ -42,6 +42,14 @@ object PhoneStatus {
         Wireless("Wireless"),
     }
 
+    enum class ChargeState {
+        Unplugged,
+        Charging,
+        /** Plugged in, but Samsung/Android Battery Protection is holding charge (e.g. at 80%). */
+        ProtectedHold,
+        Full,
+    }
+
     /** [level] is 0..100, or -1 before the first reading. */
     @Immutable
     data class Info(
@@ -49,55 +57,93 @@ object PhoneStatus {
         val charging: Boolean = false,
         val temperatureTenthsC: Int? = null,
         val source: PowerSource = PowerSource.None,
+        val chargeState: ChargeState = if (charging) ChargeState.Charging else ChargeState.Unplugged,
+        val chargeTimeRemainingMs: Long? = null,
     ) {
         val known: Boolean get() = level in 0..100
+        val activelyCharging: Boolean get() = chargeState == ChargeState.Charging
         /** Rounded whole °C when within realistic handset bounds (5 °C to 75 °C). */
         val temperatureC: Int? get() = temperatureTenthsC?.takeIf { it in 50..750 }?.let { (it + 5) / 10 }
     }
 
     private val _state = MutableStateFlow(Info())
     val state: StateFlow<Info> = _state.asStateFlow()
-    private var attached = false
+    private var attachCount = 0
     private var receiverRef: BroadcastReceiver? = null
 
-    /** Starts following the battery (safe to call often). */
+    /** Starts following the battery (ref-counted so Phone tab and overlays never detach each other). */
+    @Synchronized
     fun attach(context: Context) {
-        if (attached) return
-        attached = true
+        attachCount++
         val app = context.applicationContext
+        if (receiverRef != null) {
+            readNow(app)
+            return
+        }
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) { _state.value = read(i) }
+            override fun onReceive(c: Context, i: Intent) { _state.value = read(c, i) }
         }
         receiverRef = receiver
         // The battery broadcast is sticky: registering returns the latest reading straight away.
         val sticky = ContextCompat.registerReceiver(
             app, receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        if (sticky != null) _state.value = read(sticky)
+        if (sticky != null) _state.value = read(app, sticky)
     }
 
+    @Synchronized
     fun detach(context: Context) {
+        if (attachCount > 0) attachCount--
+        if (attachCount > 0) return
         receiverRef?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiverRef = null
-        attached = false
     }
-    private fun read(i: Intent): Info = parse(
-        level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
-        scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100),
-        status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1),
-        plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
-        temperatureTenthsC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1),
-    )
 
-    /** Android's battery numbers as a percentage, charging flag, source and temperature (pure, for tests). */
-    fun parse(level: Int, scale: Int, status: Int, plugged: Int, temperatureTenthsC: Int = -1): Info {
+    /** One-shot fresh read of the sticky battery broadcast (safe even when not attached). */
+    fun readNow(context: Context): Info {
+        val app = context.applicationContext
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(app, null, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.getOrNull() ?: return _state.value
+        return read(app, sticky).also { _state.value = it }
+    }
+
+    private fun read(context: Context, i: Intent): Info {
+        val bm = context.getSystemService(BatteryManager::class.java)
+        val eta = runCatching { bm?.computeChargeTimeRemaining() ?: -1L }
+            .getOrDefault(-1L)
+            .takeIf { it in 60_000L..(24L * 60 * 60_000L) }
+        return parse(
+            level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+            scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100),
+            status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1),
+            plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+            temperatureTenthsC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1),
+            chargeTimeRemainingMs = eta,
+        )
+    }
+
+    /** Android's battery numbers as a percentage, charging flag, charge state, source and temperature (pure, for tests). */
+    fun parse(
+        level: Int,
+        scale: Int,
+        status: Int,
+        plugged: Int,
+        temperatureTenthsC: Int = -1,
+        chargeTimeRemainingMs: Long? = null,
+    ): Info {
         if (level < 0 || scale <= 0) return Info()
         val pct = (level * 100f / scale).toInt().coerceIn(0, 100)
+        val chargeState = when {
+            plugged != 0 && (status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100) -> ChargeState.Full
+            plugged != 0 && status == BatteryManager.BATTERY_STATUS_NOT_CHARGING -> ChargeState.ProtectedHold
+            status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0 -> ChargeState.Charging
+            else -> ChargeState.Unplugged
+        }
         // Plugged in counts as charging even while the phone holds off to protect the battery
         // (Pixel's and Samsung's 80-85% limits report "not charging" on and off): otherwise each
         // flip back would look like being plugged in again and pop another "Charging" moment.
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            (plugged != 0 && (status == BatteryManager.BATTERY_STATUS_FULL || status == BatteryManager.BATTERY_STATUS_NOT_CHARGING))
+        val charging = chargeState != ChargeState.Unplugged
         val source = when {
             (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> PowerSource.Wireless
             (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> PowerSource.Ac
@@ -105,7 +151,8 @@ object PhoneStatus {
             plugged != 0 -> PowerSource.Ac
             else -> PowerSource.None
         }
-        return Info(pct, charging, temperatureTenthsC.takeIf { it in 50..750 }, source)
+        val eta = if (chargeState == ChargeState.Charging) chargeTimeRemainingMs else null
+        return Info(pct, charging, temperatureTenthsC.takeIf { it in 50..750 }, source, chargeState, eta)
     }
 
     /** Things worth a moment on the island. */

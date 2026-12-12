@@ -88,11 +88,12 @@ class BreathAccessService : AccessibilityService() {
         if (attached && session.startedAt == null) failPresentation()
     }
     private val motionObserver = object : ContentObserver(main) {
-        override fun onChange(selfChange: Boolean) { refresh() }
+        override fun onChange(selfChange: Boolean) { refresh(reloadPackages = false) }
     }
     private val cancelInteraction: () -> Unit = { interruptPending(resetEntry = false) }
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (prefs === BreathPrefs.prefs(this) || key == GlintComfort.PREF_REDUCE_MOTION) refresh()
+        if (prefs === BreathPrefs.prefs(this)) refresh(reloadPackages = key == "apps")
+        else if (key == GlintComfort.PREF_REDUCE_MOTION) refresh(reloadPackages = false)
     }
     private val screenEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -130,6 +131,11 @@ class BreathAccessService : AccessibilityService() {
             scope.launch(Dispatchers.IO) { BreathHistory.record(applicationContext, pkg, at, dur) }
         }
         layer = BreathView(this).apply {
+            onSystemBarAppearance = { appearance ->
+                val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                runCatching { windowInsetsController?.setSystemBarsAppearance(appearance, mask) }
+            }
             onFirstFrame = {
                 main.removeCallbacks(firstFrameTimeout)
                 val now = SystemClock.elapsedRealtime()
@@ -174,6 +180,7 @@ class BreathAccessService : AccessibilityService() {
     private fun invalidatePending() {
         lastTransition = ++eventRevision
         pendingForeground = null
+        pendingShow = null
         pendingWindows.clear()
     }
 
@@ -196,7 +203,13 @@ class BreathAccessService : AccessibilityService() {
 
     private fun note(pkg: String, text: String) = BreathLog.add(labels[pkg] ?: pkg, text)
 
-    private fun refresh() {
+    /** Never interrupt an incoming ring or active phone call with a breathing overlay. */
+    private fun isPhoneCallActive(): Boolean = runCatching {
+        val mode = getSystemService(android.media.AudioManager::class.java)?.mode ?: android.media.AudioManager.MODE_NORMAL
+        mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL
+    }.getOrDefault(false)
+
+    private fun refresh(reloadPackages: Boolean = true) {
         // Apply the chosen set before any background metadata work. A user can leave setup
         // and open an app immediately; removing a choice must also release its layer now.
         val apps = BreathPrefs.selected(this) - packageName
@@ -204,62 +217,87 @@ class BreathAccessService : AccessibilityService() {
         if (shownPackage != null && shownPackage !in apps) hide()
         val version = ++revision
         val loadHistory = !historyLoaded
+        val scanPackages = reloadPackages || !prepared
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
-                val names = mutableMapOf<String, String>()
-                val components = mutableSetOf<ComponentName>()
-                for (pkg in apps) runCatching {
-                    val info = packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
-                    info.applicationInfo?.let { names[pkg] = packageManager.getApplicationLabel(it).toString() }
-                    info.activities.orEmpty().forEach { components += ComponentName(pkg, it.name) }
-                }
-                // Preload every launchable app's main activity so switching through non-selected apps is synchronous (0 ms).
-                runCatching {
-                    packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                        .forEach { info ->
-                            val ai = info.activityInfo ?: return@forEach
-                            if (ai.packageName != packageName) components += ComponentName(ai.packageName, ai.name)
+                val names = if (scanPackages) mutableMapOf<String, String>() else null
+                val components = if (scanPackages) mutableSetOf<ComponentName>() else null
+                if (scanPackages) {
+                    for (pkg in apps) runCatching {
+                        val info = packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
+                        info.applicationInfo?.let { names!![pkg] = packageManager.getApplicationLabel(it).toString() }
+                        info.activities.orEmpty().forEach { act ->
+                            components!! += ComponentName(pkg, act.name)
+                            act.targetActivity?.takeIf { it.isNotBlank() }?.let { target ->
+                                components += ComponentName(pkg, if (target.startsWith(".")) pkg + target else target)
+                            }
                         }
+                    }
+                    // Preload every launchable app's main activity (and activity-alias target) so switching is 0 ms.
+                    runCatching {
+                        packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                            .forEach { info ->
+                                val ai = info.activityInfo ?: return@forEach
+                                if (ai.packageName != packageName) {
+                                    components!! += ComponentName(ai.packageName, ai.name)
+                                    ai.targetActivity?.takeIf { it.isNotBlank() }?.let { target ->
+                                        components += ComponentName(ai.packageName, if (target.startsWith(".")) ai.packageName + target else target)
+                                    }
+                                }
+                            }
+                    }
                 }
                 val options = BreathPrefs.options(this@BreathAccessService)
                 BreathPalette.entries.forEach { it.gradientColors; it.deep }
                 Prepared(
-                    apps, names, components, options, GlintComfort.reduceMotion(this@BreathAccessService),
-                    runCatching { packageManager.resolveActivity(Intent("android.content.pm.action.REQUEST_PERMISSIONS"), PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo?.packageName }.getOrNull(),
-                    if (loadHistory) BreathHistory.load(this@BreathAccessService, BreathAccess.wallClock()) else null,
-                    if (loadHistory) BreathHistory.lastPause(this@BreathAccessService, BreathAccess.wallClock()) else null,
-                    if (loadHistory) BreathHistory.lastPalette(this@BreathAccessService) else null,
-                    BreathPrefs.appRules(this@BreathAccessService),
-                    runCatching {
-                        (packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-                            .map { it.activityInfo.packageName }.toSet() + KNOWN_LAUNCHERS) - packageName
-                    }.getOrDefault(KNOWN_LAUNCHERS),
-                    BreathGray.active(this@BreathAccessService, options.gray),
+                    apps = apps,
+                    names = names,
+                    components = components,
+                    options = options,
+                    reduced = GlintComfort.reduceMotion(this@BreathAccessService),
+                    permissionController = if (scanPackages) {
+                        runCatching { packageManager.resolveActivity(Intent("android.content.pm.action.REQUEST_PERMISSIONS"), PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo?.packageName }.getOrNull()
+                    } else null,
+                    history = if (loadHistory) BreathHistory.load(this@BreathAccessService, BreathAccess.wallClock()) else null,
+                    lastPause = if (loadHistory) BreathHistory.lastPause(this@BreathAccessService, BreathAccess.wallClock()) else null,
+                    lastPalette = if (loadHistory) BreathHistory.lastPalette(this@BreathAccessService) else null,
+                    rules = BreathPrefs.appRules(this@BreathAccessService),
+                    launchers = if (scanPackages) {
+                        runCatching {
+                            (packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                                .map { it.activityInfo.packageName }.toSet() + KNOWN_LAUNCHERS) - packageName
+                        }.getOrDefault(KNOWN_LAUNCHERS)
+                    } else null,
+                    gray = BreathGray.active(this@BreathAccessService, options.gray),
                 )
             }
             if (version != revision || !acceptingEvents) return@launch
             selected = loaded.apps
-            labels = loaded.names
+            loaded.names?.let { labels = it }
             baseOptions = loaded.options
             appRules = loaded.rules
-            launchers = loaded.launchers
+            loaded.launchers?.let { launchers = it }
             gray = loaded.gray
-            permissionController = loaded.permissionController
+            if (scanPackages) permissionController = loaded.permissionController
             if (loaded.history != null || loaded.lastPause != null) {
                 BreathAccess.gate.restore(loaded.history.orEmpty(), loaded.lastPause)
                 historyLoaded = true
             }
             loaded.lastPalette?.let { lastPalette = it }
-            activities.clear()
-            activities.addAll(loaded.components)
-            rejectedWindows.evictAll()
+            loaded.components?.let { comps ->
+                activities.clear()
+                activities.addAll(comps)
+                rejectedWindows.evictAll()
+            }
             layer?.let { view ->
                 view.systemReduced = loaded.reduced
-                view.options = loaded.options
-                view.saying = loaded.options.saying
-                runCatching {
-                    windowManager?.currentWindowMetrics?.bounds?.let { b ->
-                        view.prewarm(b.width(), b.height())
+                if (!attached) {
+                    view.options = loaded.options
+                    view.saying = loaded.options.saying
+                    runCatching {
+                        windowManager?.currentWindowMetrics?.bounds?.let { b ->
+                            view.prewarm(b.width(), b.height())
+                        }
                     }
                 }
             }
@@ -276,6 +314,7 @@ class BreathAccessService : AccessibilityService() {
         pkg in launchers || pkg in LAUNCHER_HELPERS -> Window.Launcher
         pkg == "com.android.systemui" -> when {
             RECENTS_HINTS.any { cls.contains(it, ignoreCase = true) } -> Window.Launcher
+            IGNORE_SYSTEMUI_HINTS.any { cls.contains(it, ignoreCase = true) } -> Window.Ignore
             NOTIFICATION_HINTS.any { cls.contains(it, ignoreCase = true) } -> Window.Notification
             else -> Window.Ignore
         }
@@ -300,6 +339,10 @@ class BreathAccessService : AccessibilityService() {
                 hide()
                 BreathAccess.gate.enter(pkg, BreathAppGate.Kind.App, selected, mono, BreathAccess.wallClock(), ruleFor(pkg))
             }
+            return
+        }
+        if (BreathWebApps.isTrampolineWindow(cls)) {
+            // Browser launch trampolines immediately forward to either a tab or an installed WebAPK.
             return
         }
         if (BreathWebApps.isWebAppWindow(pkg, cls)) {
@@ -373,6 +416,10 @@ class BreathAccessService : AccessibilityService() {
         // Only the Home launcher is given a first instant of grace (it reports stray windows while an app opens).
         if (shownPackage != null && shownPackage != pkg) hide()
         if (!decision.pause) return
+        if (isPhoneCallActive()) {
+            note(pkg, "a phone call is active, so no pause")
+            return
+        }
         val power = getSystemService(PowerManager::class.java)
         if (!power.isInteractive) {
             // Opened while the screen is off: keep the turn and pause when the phone is back on and unlocked.
@@ -390,42 +437,65 @@ class BreathAccessService : AccessibilityService() {
         show(pkg)
     }
 
-    /** The phone was unlocked. If an app opened from the lock screen is still in front, it pauses now. */
+    /**
+     * The phone was unlocked. Handles both apps opened while locked ([pendingShow]) and waking
+     * back into a chosen app after a long sleep — while clearing [screenOffAt] after short locks
+     * so normal in-app navigation minutes later never triggers a phantom pause.
+     */
     private fun unlocked() {
-        val pkg = pendingShow ?: return
+        lastEventTime = 0L
+        val pending = pendingShow
         pendingShow = null
-        if (!acceptingEvents || !prepared || pkg !in selected || BreathAccess.gate.frontPackage() != pkg) return
-        if (!getSystemService(PowerManager::class.java).isInteractive || BreathInteraction.active) return
-        val rule = ruleFor(pkg)
-        if (rule.mode != PauseMode.EveryTime && BreathAccess.gate.inCooldown(BreathAccess.wallClock(), rule.graceMs)) {
-            note(pkg, "no pause: " + BreathAppGate.Why.Cooldown.text)
+        val mono = SystemClock.elapsedRealtime()
+        val wall = BreathAccess.wallClock()
+        val wakeDecision = BreathAccess.gate.screenOn(selected, mono, wall, ::ruleFor)
+        if (!acceptingEvents || !prepared) return
+        if (!getSystemService(PowerManager::class.java).isInteractive || BreathInteraction.active || isPhoneCallActive()) return
+        if (pending != null) {
+            if (pending !in selected || BreathAccess.gate.frontPackage() != pending) return
+            val rule = ruleFor(pending)
+            if (rule.mode != PauseMode.EveryTime && BreathAccess.gate.inCooldown(wall, rule.graceMs)) {
+                note(pending, "no pause: " + BreathAppGate.Why.Cooldown.text)
+                return
+            }
+            note(pending, "unlocked, pausing now")
+            show(pending)
             return
         }
-        note(pkg, "unlocked, pausing now")
-        show(pkg)
+        if (wakeDecision != null) {
+            val (pkg, decision) = wakeDecision
+            if (decision.pause) {
+                note(pkg, "pausing: " + decision.why.text)
+                show(pkg)
+            }
+        }
     }
 
     /**
      * Covers the whole screen, status bar and gesture area included, so no strip of the loading app
-     * shows above or below the color. With three-button navigation the buttons stay usable: only the
-     * parts Android calls "tappable" are left out. Falls back to the plain full window if Android
-     * cannot report them.
+     * shows above or below the color. With three-button navigation the bottom/side buttons stay
+     * usable while the status bar at the top stays fully covered.
      */
     private fun overlayParams(): WindowManager.LayoutParams {
         val metrics = runCatching { windowManager?.currentWindowMetrics }.getOrNull()
         val tappable = metrics?.windowInsets?.getInsets(WindowInsets.Type.tappableElement()) ?: Insets.NONE
         val bounds = metrics?.bounds
-        val full = bounds == null || tappable == Insets.NONE
+        // Exclude only bottom/side tappable navigation buttons, never tappable.top (the status bar),
+        // so the top strip behind the camera cutout never flashes the underlying app.
+        val navLeft = tappable.left
+        val navRight = tappable.right
+        val navBottom = tappable.bottom
+        val full = bounds == null || (navLeft == 0 && navRight == 0 && navBottom == 0)
         return WindowManager.LayoutParams(
-            if (full) WindowManager.LayoutParams.MATCH_PARENT else bounds!!.width() - tappable.left - tappable.right,
-            if (full) WindowManager.LayoutParams.MATCH_PARENT else bounds!!.height() - tappable.top - tappable.bottom,
+            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds!!.width() - navLeft - navRight).coerceAtLeast(1),
+            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds!!.height() - navBottom).coerceAtLeast(1),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = if (full) 0 else tappable.left
-            y = if (full) 0 else tappable.top
+            x = if (full) 0 else navLeft
+            y = 0
             title = "pro · Breathe"
             fitInsetsTypes = 0
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -462,7 +532,7 @@ class BreathAccessService : AccessibilityService() {
             BreathInteraction.cancel = cancelInteraction
             GlintOverlays.dismissAll()
             view.requestFocus()
-            if (lastPalette != palette) {
+            if (palette != BreathPalette.Mono && lastPalette != palette) {
                 lastPalette = palette
                 scope.launch(Dispatchers.IO) { BreathHistory.savePalette(applicationContext, palette) }
             }
@@ -518,10 +588,10 @@ class BreathAccessService : AccessibilityService() {
     }
 
     private data class Prepared(
-        val apps: Set<String>, val names: Map<String, String>, val components: Set<ComponentName>,
+        val apps: Set<String>, val names: Map<String, String>?, val components: Set<ComponentName>?,
         val options: BreathOptions, val reduced: Boolean, val permissionController: String?,
         val history: Map<String, Long>?, val lastPause: Long?, val lastPalette: BreathPalette?,
-        val rules: Map<String, AppRule>, val launchers: Set<String>, val gray: Boolean,
+        val rules: Map<String, AppRule>, val launchers: Set<String>?, val gray: Boolean,
     )
 
     private companion object {
@@ -530,18 +600,23 @@ class BreathAccessService : AccessibilityService() {
             "com.sec.android.app.launcher",
             "com.google.android.apps.nexuslauncher",
         )
-        /** Samsung One UI launcher companions (Finder search, Edge Panels): launching from them is launching from Home. */
+        /** Samsung One UI launcher companions (Finder, Edge Panels, DeX, One Hand Operation+): launching from them is launching from Home. */
         val LAUNCHER_HELPERS = setOf(
             "com.samsung.android.app.galaxyfinder",
             "com.samsung.android.app.cocktailbarservice",
             "com.samsung.android.app.appsedge",
             "com.samsung.android.app.taskedge",
+            "com.sec.android.app.desktoplauncher",
+            "com.samsung.android.sidegesturepad",
+            "com.samsung.android.app.spage",
         )
         /** SystemUI windows whose class name points at Recents / Overview. */
         val RECENTS_HINTS = listOf("recent", "overview", "taskchanger", "quickstep")
+        /** SystemUI windows that must always be ignored (volume panel, lockscreen, PiP, split divider, edge handle). */
+        val IGNORE_SYSTEMUI_HINTS = listOf("keyguard", "bouncer", "volume", "pip", "divider", "toast", "screenshot", "biometric", "edge")
         /** SystemUI windows whose class name points at the notification shade or a heads-up. */
-        val NOTIFICATION_HINTS = listOf("shade", "notification", "headsup", "heads_up", "panel", "statusbar", "status_bar", "keyguard")
-        /** System transient overlays (share sheet, biometric prompt, app lock, keyboards) that are never an app open. */
+        val NOTIFICATION_HINTS = listOf("shade", "notification", "headsup", "heads_up")
+        /** System transient overlays (share sheet, biometric prompt, app lock, Samsung Pass, keyboards) that are never an app open. */
         val SYSTEM_TRANSIENTS = setOf(
             "com.android.intentresolver",
             "com.samsung.android.intentresolver",
@@ -554,6 +629,13 @@ class BreathAccessService : AccessibilityService() {
             "com.google.android.inputmethod.latin",
             "com.samsung.android.app.smartcapture",
             "com.samsung.android.game.gametools",
+            "com.samsung.android.authfw",
+            "com.samsung.android.samsungpassautofill",
+            "com.android.credentialmanager",
+            "com.samsung.android.app.clipboardedge",
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.bixby.agent",
+            "com.samsung.android.bixbyvision.framework",
         )
         /** Launchers report their own windows while an app is still opening; ignore Home for this long after the layer appears. */
         const val PROTECT_MS = 700L

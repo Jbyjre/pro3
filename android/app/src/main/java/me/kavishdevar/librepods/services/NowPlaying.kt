@@ -119,7 +119,7 @@ object NowPlaying {
 
     private var appContext: Context? = null
     private var sessions: MediaSessionManager? = null
-    private var current: MediaController? = null
+    @Volatile private var current: MediaController? = null
     private var listening = false
 
     fun hasAccess(context: Context): Boolean =
@@ -239,16 +239,23 @@ object NowPlaying {
         return null
     }
 
-    /** Cover art, shrunk to a thumbnail so the island never holds a large bitmap. */
+    /** Cover art, shrunk to fit within a 192x192 box so extreme portrait or wide bitmaps never blow up memory. */
     private fun artwork(md: MediaMetadata?): ImageBitmap? {
         val bmp: Bitmap = md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
             ?: return null
+        if (bmp.width <= 0 || bmp.height <= 0) return null
         return try {
             // Big enough to stay sharp as the opened island's cover (54 dp), small enough to hold.
             val side = 192
-            val small = if (bmp.width > side || bmp.height > side) bmp.scale(side, side * bmp.height / bmp.width.coerceAtLeast(1)) else bmp
+            val maxDim = maxOf(bmp.width, bmp.height)
+            val small = if (maxDim > side) {
+                val scale = side.toFloat() / maxDim.toFloat()
+                val w = (bmp.width * scale).toInt().coerceIn(1, side)
+                val h = (bmp.height * scale).toInt().coerceIn(1, side)
+                bmp.scale(w, h)
+            } else bmp
             small.asImageBitmap()
         } catch (_: Exception) { null }
     }
@@ -282,13 +289,36 @@ object NowPlaying {
     fun resumeSessionIfAvailable(): Boolean {
         val controller = current ?: return false
         val state = controller.playbackState?.state
-        if (state == PlaybackState.STATE_PLAYING) return true
+        if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) return true
         lastOwnActionAt = SystemClock.elapsedRealtime()
         return runCatching {
             controller.transportControls.play()
             _state.value = _state.value.copy(playing = true)
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Pauses whatever is currently playing (for the Sleep / Stop-media timer) and marks the pause
+     * as the user's choice so ear detection won't undo it later. Returns true if media was active.
+     */
+    fun pauseActiveMedia(context: Context): Boolean {
+        val controller = current
+        val sessionPlaying = controller?.playbackState?.state.let {
+            it == PlaybackState.STATE_PLAYING || it == PlaybackState.STATE_BUFFERING
+        }
+        val active = sessionPlaying || _state.value.playing || audioActive(context)
+        if (!active) return false
+        lastOwnActionAt = SystemClock.elapsedRealtime()
+        me.kavishdevar.librepods.utils.MediaController.userPlayback(play = false)
+        val pausedDirect = controller?.let { c ->
+            runCatching { c.transportControls.pause(); true }.getOrDefault(false)
+        } ?: false
+        if (!pausedDirect) {
+            key(context, KeyEvent.KEYCODE_MEDIA_PAUSE)
+        }
+        _state.value = _state.value.copy(playing = false)
+        return true
     }
 
     fun playPause(context: Context) {
@@ -379,10 +409,11 @@ object NowPlaying {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** The two-line description of a track for the island. */
-    internal fun words(t: Track): Pair<String, String> {
+    internal fun words(t: Track, deviceName: String? = null): Pair<String, String> {
         val title = t.title ?: if (t.playing) "Now playing" else "Paused"
+        val playingOn = deviceName?.takeIf { it.isNotBlank() }?.let { "On $it" } ?: "On your AirPods"
         val sub = listOfNotNull(t.artist, t.app).distinct().joinToString(" · ").ifBlank {
-            if (t.title == null) (if (t.playing) "On your AirPods" else "Tap play to continue") else ""
+            if (t.title == null) (if (t.playing) playingOn else "Tap play to continue") else ""
         }
         return title to sub
     }

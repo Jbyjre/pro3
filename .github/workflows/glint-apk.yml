@@ -20,7 +20,7 @@ on:
       - '.github/workflows/deps-snapshot.yml'
   workflow_dispatch:
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 6 * * 1,4'
 
 permissions:
   contents: write
@@ -109,8 +109,18 @@ jobs:
           export GLINT_KEYSTORE_PASSWORD="$(cat "$HOME/.glint-signing/pass")"
           export PRO_UPDATE_CHANNEL="${{ github.ref == 'refs/heads/main' && 'stable' || 'preview' }}"
           ./gradlew assembleFossRelease
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs \
-            app/build/outputs/apk/foss/release/app-foss-release.apk | grep -i "certificate DN"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          CERTS=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/foss/release/app-foss-release.apk)
+          echo "$CERTS" | grep -i "certificate DN"
+          echo "$CERTS" | grep -qi "SHA-256 digest:[[:space:]]*9dcdd1402e7eff958007957933847bf23bfcac1ec99a500a0b041ee07c159d94"
+
+      - name: Upload R8 mapping
+        if: always() && github.event_name != 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping
+          path: android/app/build/outputs/mapping/fossRelease/mapping.txt
+          if-no-files-found: ignore
 
       - name: Upload lint report
         if: always() && github.event_name != 'schedule'
@@ -148,10 +158,17 @@ jobs:
           SUBJECT=$(git log -1 --format=%s "$GITHUB_SHA")
           DETAILS=$({ git log -1 --format=%b "$GITHUB_SHA" | grep -v -i -E '^(co-authored-by|claude-session):' || true; })
           NOTES=$(printf '%s\n\n%s\n\nSigned build %s from %s. Existing installations keep their data. Future updates are in pro > Phone > App updates.' "$SUBJECT" "$DETAILS" "$CODE" "$GITHUB_SHA")
-          gh release create "$TAG" "${IMMUTABLE_FLAGS[@]}" --target "$GITHUB_SHA" \
-            --title "pro $PRO_CHANNEL · build $CODE" \
-            --notes "$NOTES" \
-            "out/$ASSET" out/update.json
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "out/$ASSET" out/update.json --clobber
+            gh release edit "$TAG" "${IMMUTABLE_FLAGS[@]}" \
+              --title "pro $PRO_CHANNEL · build $CODE" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" "${IMMUTABLE_FLAGS[@]}" --target "$GITHUB_SHA" \
+              --title "pro $PRO_CHANNEL · build $CODE" \
+              --notes "$NOTES" \
+              "out/$ASSET" out/update.json
+          fi
           # Never regress the channel pointer if a slower older build finishes later.
           mkdir -p previous
           gh release download "$POINTER" --pattern update.json --dir previous || true

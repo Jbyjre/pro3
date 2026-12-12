@@ -160,21 +160,25 @@ fun StayConnectedSteps() {
         }
     )
     if (CompanionLink.isSamsung) {
+        val openSamsungNeverSleep: () -> Unit = {
+            for (intent in CompanionLink.samsungKeepAwakeIntents(context)) {
+                val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                if (ok) break
+            }
+        }
         StepRow(
             number = 3,
             title = "Samsung: never sleep",
-            body = "Battery > Background usage limits > Never sleeping apps: add pro. Then tap Done.",
+            body = "Opens Never sleeping apps: add pro so Samsung won’t pause it overnight. Then tap Done.",
             done = samsungDone,
-            action = if (samsungDone) null else "Open settings" to {
-                try { context.startActivity(CompanionLink.samsungBackgroundLimitsIntent()) }
-                catch (_: Exception) {
-                    try { context.startActivity(android.content.Intent("android.intent.action.POWER_USAGE_SUMMARY")) }
-                    catch (_: Exception) { context.startActivity(CompanionLink.appDetailsIntent(context)) }
+            action = if (samsungDone) null else "Open settings" to openSamsungNeverSleep,
+            secondary = if (samsungDone) {
+                "Open settings" to openSamsungNeverSleep
+            } else {
+                "Done" to {
+                    samsungDone = true
+                    prefs.edit().putBoolean("glint_samsung_sleep_step_done", true).apply()
                 }
-            },
-            secondary = if (samsungDone) null else "Done" to {
-                samsungDone = true
-                prefs.edit().putBoolean("glint_samsung_sleep_step_done", true).apply()
             }
         )
     }

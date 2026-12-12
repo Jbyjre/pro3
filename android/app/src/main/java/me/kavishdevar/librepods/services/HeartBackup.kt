@@ -105,6 +105,8 @@ object HeartBackup {
     val status: StateFlow<Status> = _status.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncLock = Any()
+    private val syncMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var job: Job? = null
 
     private fun prefs(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -133,86 +135,113 @@ object HeartBackup {
     fun onSessionSaved(context: Context) {
         if (!isOn(context)) return
         val app = context.applicationContext
-        if (job?.isActive == true) { again = true; return }
-        job = scope.launch {
-            delay(500) // let back-to-back saves settle into one upload
-            do {
-                again = false
-                sync(app)
-            } while (again)
+        synchronized(syncLock) {
+            if (job?.isActive == true) { again = true; return }
+            job = scope.launch {
+                delay(500) // let back-to-back saves settle into one upload
+                do {
+                    again = false
+                    sync(app)
+                } while (again)
+            }
         }
     }
 
     /** Uploads everything that's new now (the "Back up now" button). */
     fun backUpNow(context: Context) {
         val app = context.applicationContext
-        if (job?.isActive == true) return
-        job = scope.launch { sync(app, force = true) }
+        synchronized(syncLock) {
+            if (job?.isActive == true) return
+            job = scope.launch { sync(app, force = true) }
+        }
     }
 
     /**
      * Checks the token, finds or creates the private repository [repoName], saves both and
-     * runs a first backup. [onDone] gets null on success or a plain-language problem.
+     * runs a first backup. [onDone] gets null on success or a plain-language problem (on Main).
      */
     fun connect(context: Context, token: String, repoName: String, onDone: (String?) -> Unit) {
         val app = context.applicationContext
-        job?.cancel()
-        job = scope.launch {
-            _status.value = Status.Working("Checking your token…")
-            val result = runCatching {
-                val t = token.trim()
-                val (owner, name) = splitRepo(repoName.trim().ifEmpty { DEFAULT_REPO })
-                require(validRepoName(name) && (owner == null || validRepoName(owner))) { "Use only letters, numbers, - _ and . in the name." }
-                val (code, body) = call("GET", "/user", t)
-                if (code == 401) error("GitHub didn't accept that token. Check it was copied completely.")
-                if (code != 200) error("GitHub answered $code. Try again in a moment.")
-                val login = owner ?: JSONObject(body).getString("login")
-                ensurePrivateRepo(t, login, name)
-                _status.value = Status.Working("Preparing the backup branch…")
-                ensureBranch(t, "$login/$name")
-                prefs(app).edit()
-                    .putString(PREF_TOKEN, encrypt(t))
-                    .putString(PREF_REPO, "$login/$name")
-                    .putString(PREF_BRANCH, BRANCH)
-                    .putBoolean(PREF_ON, true)
-                    .remove(PREF_SENT)
-                    .apply()
+        synchronized(syncLock) {
+            job?.cancel()
+            job = scope.launch {
+                _status.value = Status.Working("Checking your token…")
+                val result = runCatching {
+                    val t = token.trim()
+                    val (owner, name) = splitRepo(repoName.trim().ifEmpty { DEFAULT_REPO })
+                    require(validRepoName(name) && (owner == null || validRepoName(owner))) { "Use only letters, numbers, - _ and . in the name." }
+                    val (code, body) = call("GET", "/user", t)
+                    if (code == 401) error("GitHub didn't accept that token. Check it was copied completely.")
+                    if (code != 200) error("GitHub answered $code. Try again in a moment.")
+                    val login = owner ?: JSONObject(body).getString("login")
+                    ensurePrivateRepo(t, login, name)
+                    _status.value = Status.Working("Preparing the backup branch…")
+                    ensureBranch(t, "$login/$name")
+                    prefs(app).edit()
+                        .putString(PREF_TOKEN, encrypt(t))
+                        .putString(PREF_REPO, "$login/$name")
+                        .putString(PREF_BRANCH, BRANCH)
+                        .putBoolean(PREF_ON, true)
+                        .remove(PREF_SENT)
+                        .apply()
+                }
+                val problem = result.exceptionOrNull()?.let { friendly(it) }
+                if (problem != null) {
+                    _status.value = Status.Problem(problem)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(problem) }
+                    return@launch
+                }
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(null) }
+                // An existing backup (a new phone): bring its sessions here first, so the first
+                // upload doesn't replace the backup's summary with this phone's shorter list.
+                val pullResult = runCatching { pull(app) }
+                if (pullResult.isFailure) {
+                    val pullErr = pullResult.exceptionOrNull()!!
+                    Log.w(TAG, "Restore during connect failed; skipping remote index overwrite", pullErr)
+                    _status.value = Status.Problem(friendly(pullErr))
+                    if (pullErr is java.io.IOException) retryWhenOnline(app)
+                    return@launch
+                }
+                sync(app, force = true)
             }
-            val problem = result.exceptionOrNull()?.let { friendly(it) }
-            if (problem != null) {
-                _status.value = Status.Problem(problem)
-                onDone(problem)
-                return@launch
-            }
-            onDone(null)
-            // An existing backup (a new phone): bring its sessions here first, so the first
-            // upload doesn't replace the backup's summary with this phone's shorter list.
-            runCatching { pull(app) }.onFailure { Log.w(TAG, "Restore during connect failed", it) }
-            sync(app, force = true)
         }
     }
 
     /** Stops backing up and forgets the token (the repository and its files stay on GitHub). */
     fun disconnect(context: Context) {
-        job?.cancel()
-        prefs(context).edit().remove(PREF_TOKEN).remove(PREF_ON).remove(PREF_SENT).remove(PREF_LAST).remove(PREF_BRANCH).apply()
+        val app = context.applicationContext
+        synchronized(syncLock) {
+            job?.cancel()
+            job = null
+            again = false
+            waiting?.let { cb ->
+                waiting = null
+                runCatching { app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+            }
+        }
+        prefs(app).edit().remove(PREF_TOKEN).remove(PREF_ON).remove(PREF_SENT).remove(PREF_LAST).remove(PREF_BRANCH).apply()
         _status.value = Status.Off
     }
 
-    /** Downloads sessions from the backup that this phone doesn't have. */
+    /** Downloads sessions from the backup that this phone doesn't have ([onDone] runs on Main). */
     fun restore(context: Context, onDone: (Int?, String?) -> Unit) {
         val app = context.applicationContext
-        if (job?.isActive == true) { onDone(null, "A backup is running; try again in a moment."); return }
-        job = scope.launch {
-            val r = runCatching { pull(app) }
-            r.exceptionOrNull()?.let {
-                val msg = friendly(it)
-                _status.value = Status.Problem(msg)
-                onDone(null, msg)
-                return@launch
+        synchronized(syncLock) {
+            if (job?.isActive == true) {
+                scope.launch(Dispatchers.Main) { onDone(null, "A backup is running; try again in a moment.") }
+                return
             }
-            refresh(app)
-            onDone(r.getOrNull(), null)
+            job = scope.launch {
+                val r = runCatching { pull(app) }
+                r.exceptionOrNull()?.let {
+                    val msg = friendly(it)
+                    _status.value = Status.Problem(msg)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(null, msg) }
+                    return@launch
+                }
+                refresh(app)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(r.getOrNull(), null) }
+            }
         }
     }
 
@@ -245,56 +274,64 @@ object HeartBackup {
     }
 
     private suspend fun sync(context: Context, force: Boolean = false) {
-        val token = token(context)
-        val repo = repo(context)
-        if (token == null || repo == null) {
-            _status.value = Status.Problem("Connect GitHub again (the token couldn't be read on this phone).")
+        if (!syncMutex.tryLock()) {
+            again = true
             return
         }
-        if (!online(context)) {
-            _status.value = Status.Problem("Waiting for internet. It'll back up as soon as you're online.")
-            retryWhenOnline(context)
-            return
-        }
-        val sent = decodeSent(prefs(context).getString(PREF_SENT, "").orEmpty())
-        val now = System.currentTimeMillis()
-        val hr = HeartRate.state.value
-        val liveStart = if (hr.status != HeartRate.Status.Off) hr.sessionStartMs else 0L
-        val todo = pending(HeartHistory.sessions(context), sent, liveStart, now, force)
-        if (todo.isEmpty()) {
-            if (force) prefs(context).edit().putLong(PREF_LAST, now).apply()
-            _status.value = Status.Done(if (force) now else lastBackup(context), 0)
-            return
-        }
-        var count = 0
         try {
-            todo.forEachIndexed { i, s ->
-                _status.value = Status.Working("Backing up ${i + 1} of ${todo.size}…")
-                val file = HeartHistory.sessionFile(context, s.startMs)
-                val content = if (file.exists()) file.readText() else HeartInsights.compactCsv(emptyList())
-                val sha = upload(token, repo, branch(context), remotePath(s.startMs), content, sent[s.startMs]?.sha, "Heart session ${isoStamp(s.startMs)}")
-                sent[s.startMs] = Sent(sha, now, s.readings)
-                prefs(context).edit().putString(PREF_SENT, encodeSent(sent)).apply()
-                count++
+            val token = token(context)
+            val repo = repo(context)
+            if (token == null || repo == null) {
+                _status.value = Status.Problem("Connect GitHub again (the token couldn't be read on this phone).")
+                return
             }
-            val index = buildString {
-                append("start_utc,end_utc,minutes,average_bpm,lowest_bpm,highest_bpm,resting_bpm,readings\n")
-                HeartHistory.sessions(context).forEach {
-                    append(isoStamp(it.startMs)).append(',').append(isoStamp(it.endMs)).append(',').append(it.minutes).append(',')
-                        .append(it.average).append(',').append(it.min).append(',').append(it.max).append(',')
-                        .append(it.resting).append(',').append(it.readings).append('\n')
+            if (!online(context)) {
+                _status.value = Status.Problem("Waiting for internet. It'll back up as soon as you're online.")
+                retryWhenOnline(context)
+                return
+            }
+            val sent = decodeSent(prefs(context).getString(PREF_SENT, "").orEmpty())
+            val now = System.currentTimeMillis()
+            val hr = HeartRate.state.value
+            val liveStart = if (hr.status != HeartRate.Status.Off) hr.sessionStartMs else 0L
+            val todo = pending(HeartHistory.sessions(context), sent, liveStart, now, force)
+            if (todo.isEmpty()) {
+                if (force) prefs(context).edit().putLong(PREF_LAST, now).apply()
+                _status.value = Status.Done(if (force) now else lastBackup(context), 0)
+                return
+            }
+            var count = 0
+            try {
+                todo.forEachIndexed { i, s ->
+                    _status.value = Status.Working("Backing up ${i + 1} of ${todo.size}…")
+                    val file = HeartHistory.sessionFile(context, s.startMs)
+                    val content = if (file.exists()) file.readText() else HeartInsights.compactCsv(emptyList())
+                    val sha = upload(token, repo, branch(context), remotePath(s.startMs), content, sent[s.startMs]?.sha, "Heart session ${isoStamp(s.startMs)}")
+                    sent[s.startMs] = Sent(sha, now, s.readings)
+                    prefs(context).edit().putString(PREF_SENT, encodeSent(sent)).apply()
+                    count++
                 }
+                val index = buildString {
+                    append("start_utc,end_utc,minutes,average_bpm,lowest_bpm,highest_bpm,resting_bpm,readings\n")
+                    HeartHistory.sessions(context).forEach {
+                        append(isoStamp(it.startMs)).append(',').append(isoStamp(it.endMs)).append(',').append(it.minutes).append(',')
+                            .append(it.average).append(',').append(it.min).append(',').append(it.max).append(',')
+                            .append(it.resting).append(',').append(it.readings).append('\n')
+                    }
+                }
+                upload(token, repo, branch(context), "heart/index.csv", index, sent[INDEX_KEY]?.sha, "Update heart index").let {
+                    sent[INDEX_KEY] = Sent(it, now, 0)
+                }
+                prefs(context).edit().putString(PREF_SENT, encodeSent(sent)).putLong(PREF_LAST, now).apply()
+                _status.value = Status.Done(now, count)
+            } catch (e: Exception) {
+                Log.w(TAG, "Backup failed", e)
+                _status.value = Status.Problem(friendly(e))
+                // A dropped connection mid-upload: pick up where it stopped once the internet is back.
+                if (e is java.io.IOException) retryWhenOnline(context)
             }
-            upload(token, repo, branch(context), "heart/index.csv", index, sent[INDEX_KEY]?.sha, "Update heart index").let {
-                sent[INDEX_KEY] = Sent(it, now, 0)
-            }
-            prefs(context).edit().putString(PREF_SENT, encodeSent(sent)).putLong(PREF_LAST, now).apply()
-            _status.value = Status.Done(now, count)
-        } catch (e: Exception) {
-            Log.w(TAG, "Backup failed", e)
-            _status.value = Status.Problem(friendly(e))
-            // A dropped connection mid-upload: pick up where it stopped once the internet is back.
-            if (e is java.io.IOException) retryWhenOnline(context)
+        } finally {
+            syncMutex.unlock()
         }
     }
 
@@ -307,18 +344,22 @@ object HeartBackup {
     private fun retryWhenOnline(context: Context) {
         val app = context.applicationContext
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
-        if (waiting != null) return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
-                if (waiting !== this) return
-                waiting = null
-                runCatching { cm.unregisterNetworkCallback(this) }
-                onSessionSaved(app)
+        synchronized(syncLock) {
+            if (waiting != null || !isOn(app)) return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+                    synchronized(syncLock) {
+                        if (waiting !== this) return
+                        waiting = null
+                    }
+                    runCatching { cm.unregisterNetworkCallback(this) }
+                    onSessionSaved(app)
+                }
             }
+            waiting = cb
+            runCatching { cm.registerDefaultNetworkCallback(cb) }.onFailure { waiting = null }
         }
-        waiting = cb
-        runCatching { cm.registerDefaultNetworkCallback(cb) }.onFailure { waiting = null }
     }
 
     /** Uploads one file, retrying once with the current file id if GitHub says it changed. */

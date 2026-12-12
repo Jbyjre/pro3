@@ -120,10 +120,14 @@ fun PhoneScreen(
 
     val battery by PhoneStatus.state.collectAsState()
     val torch by PhoneControls.torch.collectAsState()
+    val torchLevel by PhoneControls.torchLevel.collectAsState()
+    val torchMaxLevel by PhoneControls.torchMaxLevel.collectAsState()
     val ringer by PhoneControls.ringer.collectAsState()
     val timer by IslandTimer.state.collectAsState()
     val powerPlan by PowerPlan.level.collectAsState()
     val nowWall by rememberNow(30_000L)
+    var canPostLiveUpdates by remember { mutableStateOf(PermissionHealth.canPostLiveUpdates(context)) }
+    LaunchedEffect(health) { canPostLiveUpdates = PermissionHealth.canPostLiveUpdates(context) }
 
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val ink = MaterialTheme.colorScheme.onSurface
@@ -144,6 +148,8 @@ fun PhoneScreen(
         ThisPhoneHero(
             battery = battery,
             torch = torch,
+            torchLevel = torchLevel,
+            torchMaxLevel = torchMaxLevel,
             ringer = ringer,
             powerPlan = powerPlan,
             nextAlarm = nextAlarm,
@@ -155,6 +161,7 @@ fun PhoneScreen(
 
         PhoneTimerCard(
             timer = timer,
+            canPostLiveUpdates = canPostLiveUpdates,
             dark = dark,
             card = card,
             ink = ink,
@@ -194,6 +201,8 @@ fun PhoneScreen(
 private fun ThisPhoneHero(
     battery: PhoneStatus.Info,
     torch: Boolean,
+    torchLevel: Int,
+    torchMaxLevel: Int,
     ringer: PhoneControls.Ring,
     powerPlan: PowerPlan.Level,
     nextAlarm: PhoneControls.NextAlarm?,
@@ -209,6 +218,16 @@ private fun ThisPhoneHero(
     val backdrop = rememberLayerBackdrop()
     val heroInk = if (dark) Color.White else Color.Black
     val heroMuted = heroInk.copy(alpha = 0.62f)
+    var controlHint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(controlHint) {
+        if (controlHint != null) {
+            delay(3_500L)
+            controlHint = null
+        }
+    }
+    val phoneHeading = remember {
+        PhoneProfile.detected.takeIf { it != PhoneProfile.Phone.Other }?.label ?: "This phone"
+    }
 
     Box(Modifier.fillMaxWidth().riseIn().clip(RoundedCornerShape(32.dp))) {
         Canvas(Modifier.matchParentSize().layerBackdrop(backdrop)) {
@@ -228,7 +247,7 @@ private fun ThisPhoneHero(
                 Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
                     BatteryRing(
                         level = if (battery.known) battery.level else null,
-                        charging = battery.charging,
+                        charging = battery.activelyCharging,
                         size = 92.dp,
                         stroke = 5.5.dp,
                         track = heroInk.copy(alpha = if (dark) 0.14f else 0.09f),
@@ -259,12 +278,18 @@ private fun ThisPhoneHero(
 
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "This phone",
+                        phoneHeading,
                         style = TextStyle(fontFamily = glintFontFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = heroInk),
                     )
                     if (battery.known) {
+                        val statusText = when (battery.chargeState) {
+                            PhoneStatus.ChargeState.ProtectedHold -> "Holding at ${battery.level}% · Battery protection"
+                            PhoneStatus.ChargeState.Full -> "Fully charged"
+                            PhoneStatus.ChargeState.Charging -> "${battery.level}% battery · charging"
+                            PhoneStatus.ChargeState.Unplugged -> "${battery.level}% battery"
+                        }
                         Text(
-                            "${battery.level}% battery${if (battery.charging) " · charging" else ""}",
+                            statusText,
                             style = TextStyle(fontFamily = glintFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = heroMuted),
                         )
                     } else {
@@ -274,7 +299,10 @@ private fun ThisPhoneHero(
                         )
                     }
                     val badges = buildList {
-                        if (battery.charging && battery.source != PhoneStatus.PowerSource.None) add(battery.source.label)
+                        if (battery.charging && battery.source != PhoneStatus.PowerSource.None) {
+                            val etaText = battery.chargeTimeRemainingMs?.let { "~${PhoneRules.length(it)} left" }
+                            add(if (etaText != null) "${battery.source.label} · $etaText" else battery.source.label)
+                        }
                         battery.temperatureC?.let { add("${it}°C") }
                         add(
                             when (powerPlan) {
@@ -335,7 +363,9 @@ private fun ThisPhoneHero(
                         .then(
                             if (hasTorch) Modifier.pressable {
                                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                PhoneControls.toggleTorch(context)
+                                if (!PhoneControls.toggleTorch(context)) {
+                                    controlHint = "Flashlight unavailable while the camera is in use"
+                                }
                             } else Modifier
                         )
                         .padding(horizontal = 14.dp, vertical = 13.dp),
@@ -353,6 +383,7 @@ private fun ThisPhoneHero(
                             Text(
                                 when {
                                     !hasTorch -> "No flash"
+                                    torch && torchMaxLevel > 1 -> "Level $torchLevel of $torchMaxLevel"
                                     torch -> "Flashlight lit"
                                     else -> "Flashlight"
                                 },
@@ -374,7 +405,9 @@ private fun ThisPhoneHero(
                         .semantics { role = Role.Button }
                         .pressable {
                             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                            PhoneControls.toggleRing(context)
+                            if (PhoneControls.toggleRing(context) == null) {
+                                controlHint = "Turn off Do Not Disturb to change ringer mode"
+                            }
                         }
                         .padding(horizontal = 14.dp, vertical = 13.dp),
                     contentAlignment = Alignment.CenterStart,
@@ -403,6 +436,69 @@ private fun ThisPhoneHero(
                     }
                 }
             }
+
+            // Multi-level flashlight brightness bar (e.g. 5 levels on Samsung Galaxy S26 FE).
+            AnimatedVisibility(
+                visible = torch && torchMaxLevel > 1,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .glintGlass(
+                            backdrop, dark, solid, CapsuleShape, GlassTier.Inline,
+                            tint = GlintColors.Amber.copy(alpha = if (dark) 0.14f else 0.18f),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "Brightness",
+                        style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = heroMuted),
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    val steps = torchMaxLevel.coerceAtMost(5)
+                    for (step in 1..steps) {
+                        val levelValue = if (torchMaxLevel <= 5) step
+                            else ((step - 1) * (torchMaxLevel - 1) / (steps - 1) + 1).coerceIn(1, torchMaxLevel)
+                        val active = torchLevel >= levelValue
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(30.dp)
+                                .clip(CapsuleShape)
+                                .background(
+                                    if (active) GlintColors.Amber else heroInk.copy(alpha = if (dark) 0.14f else 0.10f)
+                                )
+                                .clickable(role = Role.Button) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    PhoneControls.setTorchLevel(context, levelValue)
+                                }
+                                .semantics { contentDescription = "Torch brightness level $step of $steps" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "$step",
+                                style = TextStyle(
+                                    fontFamily = glintFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) Color.Black else heroInk,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            controlHint?.let { msg ->
+                Text(
+                    msg,
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = GlintColors.Amber),
+                )
+            }
         }
     }
 }
@@ -410,6 +506,7 @@ private fun ThisPhoneHero(
 @Composable
 private fun PhoneTimerCard(
     timer: IslandTimer.State?,
+    canPostLiveUpdates: Boolean,
     dark: Boolean,
     card: Color,
     ink: Color,
@@ -419,6 +516,8 @@ private fun PhoneTimerCard(
     val view = LocalView.current
     val subtleFill = ink.copy(alpha = if (dark) 0.09f else 0.05f)
     var customMinutes by rememberSaveable { mutableIntStateOf(20) }
+    var selectedMode by rememberSaveable { mutableStateOf(IslandTimer.Mode.Ring) }
+    val isSleepSelected = selectedMode == IslandTimer.Mode.PauseMedia
 
     Column(
         Modifier
@@ -437,45 +536,83 @@ private fun PhoneTimerCard(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Timer",
+                    if (timer?.mode == IslandTimer.Mode.PauseMedia || (timer == null && isSleepSelected)) "Sleep timer" else "Timer",
                     style = TextStyle(fontFamily = glintFontFamily, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink),
                 )
                 Text(
-                    if (timer == null) "Counts down in your status bar and rings on time"
-                    else if (timer.ringing) "Ringing now"
-                    else if (timer.paused) "Paused"
-                    else "Live in your status bar",
+                    when {
+                        timer == null && isSleepSelected -> "Quietly pauses music or podcasts when done"
+                        timer == null -> "Counts down in your status bar and rings on time"
+                        timer.ringing -> "Ringing now"
+                        timer.paused -> "Paused"
+                        timer.mode == IslandTimer.Mode.PauseMedia -> "Pauses media when done"
+                        else -> "Live in your status bar & Now Bar"
+                    },
                     style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = muted),
                 )
             }
             InfoTip(
                 "Phone timer",
-                "Uses Android's exact wakeup alarm, so it rings on time with the screen off or pro closed. While running, Android ticks a silent countdown in your status bar and lock screen without waking pro."
+                "Uses Android's exact wakeup alarm, so it finishes on time with the screen off or pro closed. Choose Ring for an alarm, or Pause media for a quiet sleep timer that stops music without waking you."
             )
         }
 
+        if (!canPostLiveUpdates) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(subtleFill, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Allow live updates so running timers show in One UI’s Now Bar.",
+                    modifier = Modifier.weight(1f),
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = muted),
+                )
+                TextButton(
+                    onClick = { open(context, PermissionHealth.liveUpdatesSettingsIntent(context)) },
+                ) { Text("Allow", fontFamily = glintFontFamily, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+
         if (timer == null) {
+            LiquidSegments(
+                options = listOf("Ring", "Pause media"),
+                selected = if (isSleepSelected) 1 else 0,
+                onSelect = { idx ->
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    selectedMode = if (idx == 1) IslandTimer.Mode.PauseMedia else IslandTimer.Mode.Ring
+                },
+            )
+
             Button(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    IslandTimer.start(context, 300_000L)
+                    val primaryMins = if (isSleepSelected) 15 else 5
+                    IslandTimer.start(context, primaryMins * 60_000L, mode = selectedMode)
                 },
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = GlintColors.Amber, contentColor = Color.Black),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Text("5 minute timer", style = TextStyle(fontFamily = glintFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                Text(
+                    if (isSleepSelected) "15 minute sleep timer" else "5 minute timer",
+                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                )
             }
 
+            val presets = if (isSleepSelected) listOf(5, 10, 30, 45, 60) else listOf(1, 3, 10, 15, 30)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (mins in listOf(1, 3, 10, 15, 30)) {
+                for (mins in presets) {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
                             .background(subtleFill)
                             .clickable(role = Role.Button) {
                                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                IslandTimer.start(context, mins * 60_000L)
+                                IslandTimer.start(context, mins * 60_000L, mode = selectedMode)
                             }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center,
@@ -515,7 +652,7 @@ private fun PhoneTimerCard(
                 TextButton(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        IslandTimer.start(context, customMinutes * 60_000L)
+                        IslandTimer.start(context, customMinutes * 60_000L, mode = selectedMode)
                     },
                 ) {
                     Text("Start", style = TextStyle(fontFamily = glintFontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlintColors.Amber))
@@ -571,6 +708,7 @@ private fun PhoneTimerCard(
                     when {
                         timer.ringing -> "Timer done"
                         timer.paused -> "Paused · ${TimerRules.format(left)}"
+                        timer.mode == IslandTimer.Mode.PauseMedia -> "Sleep · ${TimerRules.format(left)}"
                         else -> "Timer · ${TimerRules.format(left)}"
                     },
                     style = TextStyle(

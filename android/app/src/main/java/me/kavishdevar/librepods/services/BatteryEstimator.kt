@@ -77,7 +77,19 @@ class BatteryEstimator(
     fun update(r: Reading): BatteryEstimate? {
         val levels = arrayOf(r.left, r.right)
         val charging = booleanArrayOf(r.leftCharging, r.rightCharging)
-        val worn = booleanArrayOf(r.leftInEar, r.rightInEar)
+        // AACP reports primary/secondary ear status rather than left/right: if one bud is in the
+        // case charging while the other is out and one ear bit is set, the worn bud is the one out
+        // of the case (never the one currently sitting in the charger).
+        val worn = booleanArrayOf(r.leftInEar, r.rightInEar).also { w ->
+            val wornCount = (if (w[0]) 1 else 0) + (if (w[1]) 1 else 0)
+            if (wornCount == 1) {
+                if (w[0] && charging[0] && !charging[1] && levels[1] != null) {
+                    w[0] = false; w[1] = true
+                } else if (w[1] && charging[1] && !charging[0] && levels[0] != null) {
+                    w[1] = false; w[0] = true
+                }
+            }
+        }
         if (levels.all { it == null }) { reset(); return null }
 
         if (r.mode != runMode) { finishRuns(); runMode = r.mode }
@@ -148,7 +160,7 @@ class BatteryEstimator(
         val interval = (last - first).toDouble() / n
         // If it has been longer than a usual interval since the last drop, the drain has slowed.
         val span = max((last - first).toDouble(), (now - first) - interval)
-        val perHour = n / (span / HOUR_MS)
+        val perHour = (n / (span / HOUR_MS)).coerceIn(MIN_RATE, MAX_RATE)
         val weight = ((last - first).toDouble() / TRUST_MS).coerceIn(0.0, 1.0)
         return perHour to weight
     }
@@ -177,7 +189,7 @@ class BatteryEstimator(
     }
 
     private fun priorRate(mode: Int): Double =
-        store.load(mode)?.toDouble()?.takeIf { it in 5.0..60.0 } ?: (100.0 / RATED_HOURS)
+        store.load(mode)?.toDouble()?.takeIf { it in MIN_RATE..MAX_RATE } ?: (100.0 / RATED_HOURS)
 
     private fun finishRuns() { finishRun(0); finishRun(1) }
 
@@ -188,7 +200,7 @@ class BatteryEstimator(
         val hours = (run.drops.last() - run.drops.first()).toDouble() / HOUR_MS
         if (hours <= 0) return
         val observed = ((run.drops.size - 1) / hours).toFloat()
-        if (observed !in 5f..60f) return
+        if (observed !in MIN_RATE.toFloat()..MAX_RATE.toFloat()) return
         val old = store.load(runMode)
         store.save(runMode, if (old == null) observed else old + LEARN_ALPHA * (observed - old))
     }
@@ -200,6 +212,8 @@ class BatteryEstimator(
         const val RATED_HOURS = 8.0
         /** Apple: up to 24 hours with the case, so the case holds about two more full charges. */
         const val CASE_FULL_CHARGES = 2.0
+        const val MIN_RATE = 5.0
+        const val MAX_RATE = 60.0
         const val MIN_DROPS = 3
         const val LEARN_DROPS = 8
         const val LEARN_ALPHA = 0.3f

@@ -103,15 +103,33 @@ object HeartPacing {
     fun steadyRun(spot: Int, previous: Int?, runBefore: Int): Int =
         if (previous != null && abs(spot - previous) <= STEADY_BPM) runBefore + 1 else 0
 
+    /** Keep sampling this long after an active peak so 1-minute heart-rate recovery is captured. */
+    const val COOLDOWN_MS = 75_000L
+
+    /** Active threshold: uses 50% of age-estimated max when age is set (clamped 85..100), else [BUSY_BPM]. */
+    fun busyThreshold(age: Int): Int =
+        if (age > 0) kotlin.math.round(HeartInsights.maxHeartRate(age) * 0.50f).toInt().coerceIn(85, BUSY_BPM)
+        else BUSY_BPM
+
     /**
      * How long the sensor rests after a spot, in ms; 0 means carry straight on (no rest).
      * [steady] is [steadyRun]'s answer for this spot.
      */
-    fun restAfter(pace: HeartPace, spot: Int, previous: Int?, steady: Int, podsLow: Boolean = false): Long = when (pace) {
+    fun restAfter(
+        pace: HeartPace,
+        spot: Int,
+        previous: Int?,
+        steady: Int,
+        podsLow: Boolean = false,
+        busyBpm: Int = BUSY_BPM,
+        recentPeakMs: Long = 0L,
+        nowMs: Long = 0L,
+    ): Long = when (pace) {
         HeartPace.Continuous -> 0L
         HeartPace.Saver -> SAVER_REST_MS
         HeartPace.Smart -> {
-            val busy = spot >= BUSY_BPM || (previous != null && abs(spot - previous) >= MOVING_BPM)
+            val coolingDown = recentPeakMs > 0L && nowMs > recentPeakMs && (nowMs - recentPeakMs) < COOLDOWN_MS
+            val busy = spot >= busyBpm || (previous != null && abs(spot - previous) >= MOVING_BPM) || coolingDown
             when {
                 podsLow -> if (busy) LOW_PODS_BUSY_REST_MS else SAVER_REST_MS
                 busy -> 0L

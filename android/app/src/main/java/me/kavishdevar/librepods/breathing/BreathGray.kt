@@ -14,11 +14,17 @@ import android.provider.Settings
 object BreathGray {
     private const val ENABLED = "accessibility_display_daltonizer_enabled"
     private const val MODE = "accessibility_display_daltonizer"
+    /** Samsung One UI Sleep Mode / Modes & Routines grayscale setting. */
+    private const val SAMSUNG_GRAY = "greyscale_mode"
 
-    /** Reads two small secure settings. Cheap, but call it off the main thread anyway. */
+    /** Reads small system/secure settings. Cheap, but call it off the main thread anyway. */
     fun detected(context: Context): Boolean = runCatching {
         val resolver = context.contentResolver
-        Settings.Secure.getInt(resolver, ENABLED, 0) == 1 && Settings.Secure.getInt(resolver, MODE, -1) == 0
+        val aospGray = Settings.Secure.getInt(resolver, ENABLED, 0) == 1 &&
+            Settings.Secure.getInt(resolver, MODE, -1) == 0
+        val samsungGray = Settings.System.getInt(resolver, SAMSUNG_GRAY, 0) == 1 ||
+            Settings.Secure.getInt(resolver, SAMSUNG_GRAY, 0) == 1
+        aospGray || samsungGray
     }.getOrDefault(false)
 
     fun active(context: Context, mode: GrayMode): Boolean = when (mode) {
@@ -28,5 +34,10 @@ object BreathGray {
     }
 
     /** What to watch so the layer reacts when grayscale is switched on or off. */
-    val watched: List<Uri> get() = listOf(Settings.Secure.getUriFor(ENABLED), Settings.Secure.getUriFor(MODE))
+    val watched: List<Uri> get() = listOf(
+        Settings.Secure.getUriFor(ENABLED),
+        Settings.Secure.getUriFor(MODE),
+        Settings.System.getUriFor(SAMSUNG_GRAY),
+        Settings.Secure.getUriFor(SAMSUNG_GRAY),
+    )
 }

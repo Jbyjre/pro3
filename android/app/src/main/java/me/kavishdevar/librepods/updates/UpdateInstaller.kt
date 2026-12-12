@@ -83,14 +83,39 @@ object UpdateInstaller {
     }
     fun confirmation(c: Context): PendingIntent? = prefsIntent(c)?.let { PendingIntent.getActivity(c, CONFIRM_REQUEST, it, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE) }
     private fun prefsIntent(c: Context): Intent? = Updater.prefs(c).getString("confirmation_filter", null)?.let { runCatching { Intent.parseUri(it, 0) }.getOrNull() }
+    fun clearFailure(c: Context) {
+        Updater.prefs(c).edit()
+            .remove("last_failure_status")
+            .remove("last_failure_message")
+            .remove("last_failure_at")
+            .remove("last_failure_version")
+            .apply()
+    }
+
     suspend fun refresh(c: Context) = withContext(Dispatchers.IO) {
         Updater.mutex.withLock {
             val prefs = Updater.prefs(c)
+            val installedNow = runCatching { Updater.installed(c) }.getOrDefault(0L)
+            if (prefs.contains("last_failure_status")) {
+                val failedAtVersion = prefs.getLong("last_failure_version", 0L)
+                if (installedNow > 0L && failedAtVersion > 0L && installedNow > failedAtVersion) {
+                    clearFailure(c)
+                }
+            }
             val session = prefs.getInt("session", -1)
             if (session >= 0 && c.packageManager.packageInstaller.getSessionInfo(session) == null) {
                 confirmation(c)?.cancel()
                 prefs.edit().remove("session").remove("confirmation_filter").remove("result").apply()
                 if (Updater.release(c) == null) Updater.apk(c).delete()
+            }
+            if (Updater.release(c) == null) {
+                Updater.apk(c).delete()
+                runCatching {
+                    c.getSystemService(android.app.NotificationManager::class.java)?.apply {
+                        cancel(CONFIRM_REQUEST)
+                        cancel(7182)
+                    }
+                }
             }
             Updater.restore(c)
         }
@@ -99,7 +124,7 @@ object UpdateInstaller {
         val id = Updater.prefs(c).getInt("session", -1)
         if (id >= 0) runCatching { c.packageManager.packageInstaller.abandonSession(id) }
         confirmation(c)?.cancel()
-        Updater.prefs(c).edit().remove("session").remove("result").apply()
+        Updater.prefs(c).edit().remove("session").remove("confirmation_filter").remove("result").apply()
         Updater.restore(c)
     }
 }

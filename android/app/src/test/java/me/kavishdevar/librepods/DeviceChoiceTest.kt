@@ -183,6 +183,8 @@ class DeviceChoiceTest {
         assertNull("other model chosen", gate.accept(near, 0x2620, connected = true))
         assertNull("nothing to match", gate.accept(near, null, connected = true))
         assertEquals(40, gate.accept(near, 0x2520, connected = true))
+        val pocket = near.copy(rssi = -66, at = 1_500L)
+        assertEquals("phone in pocket should still read Beats battery", 40, HeadphoneBeacon.Gate().accept(pocket, 0x2520, connected = true))
         val far = near.copy(rssi = -80, at = 2_000L)
         assertNull("too far away", HeadphoneBeacon.Gate().accept(far, 0x2520, connected = true))
     }

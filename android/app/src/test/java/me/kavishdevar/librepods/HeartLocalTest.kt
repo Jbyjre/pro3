@@ -154,4 +154,20 @@ class HeartLocalTest {
         // A real (secure) one works too and is not constant.
         assertTrue(HeartLocalProtocol.generateToken() != HeartLocalProtocol.generateToken())
     }
+
+    @Test fun bearerSchemeIsCaseInsensitiveAndWireStatusStringsAreStable() {
+        val lower = HeartLocalProtocol.respond(request("/v1/hr", "Authorization: bearer $token"), token, snap(), 1000L)
+        assertEquals(200, lower.response.status)
+        assertTrue(lower.authorized)
+
+        val upper = HeartLocalProtocol.respond(request("/v1/hr", "Authorization: BEARER $token"), token, snap(), 1000L)
+        assertEquals(200, upper.response.status)
+
+        assertEquals("off", HeartLocalProtocol.wireStatus(HeartRate.Status.Off))
+        assertEquals("starting", HeartLocalProtocol.wireStatus(HeartRate.Status.Starting))
+        assertEquals("live", HeartLocalProtocol.wireStatus(HeartRate.Status.Live))
+        assertEquals("nosignal", HeartLocalProtocol.wireStatus(HeartRate.Status.NoSignal))
+        assertEquals("notconnected", HeartLocalProtocol.wireStatus(HeartRate.Status.NotConnected))
+        assertEquals("resting", HeartLocalProtocol.wireStatus(HeartRate.Status.Resting))
+    }
 }

@@ -138,12 +138,26 @@ object CompanionLink {
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
 
     /**
-     * Samsung's "Background usage limits" screen (Never sleeping apps). The component name is
-     * not a public API; callers must fall back to [appDetailsIntent] if it fails to start.
+     * Samsung's official Developer API deep-link straight into "Never sleeping apps"
+     * (activity_type = 2). Callers should fall back through [samsungKeepAwakeIntents].
      */
-    fun samsungBackgroundLimitsIntent(): Intent = Intent().setClassName(
+    fun samsungBackgroundLimitsIntent(): Intent =
+        Intent("com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY")
+            .setPackage("com.samsung.android.lool")
+            .putExtra("activity_type", 2)
+
+    /** Fallback to Samsung Device Care's Battery screen if the direct list action is unavailable. */
+    fun samsungBatteryActivityIntent(): Intent = Intent().setClassName(
         "com.samsung.android.lool",
-        "com.samsung.android.sm.battery.ui.BatteryActivity"
+        "com.samsung.android.sm.battery.ui.BatteryActivity",
+    )
+
+    /** Ordered list of intents to open Samsung's Never-sleeping settings with safe Android fallbacks. */
+    fun samsungKeepAwakeIntents(context: Context): List<Intent> = listOf(
+        samsungBackgroundLimitsIntent(),
+        samsungBatteryActivityIntent(),
+        Intent("android.intent.action.POWER_USAGE_SUMMARY"),
+        appDetailsIntent(context),
     )
 
     val isSamsung: Boolean get() = Build.MANUFACTURER.equals("samsung", ignoreCase = true)

@@ -335,7 +335,7 @@ internal fun MusicIslandContent(
                     .islandPress(active && track.pkg != null, "Open ${track.app ?: "the music app"}", openMusicApp, {}),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Bottom,
             ) {
-                val (title, sub) = NowPlaying.words(track)
+                val (title, sub) = NowPlaying.words(track, snapshot.name.takeIf { snapshot.headphones })
                 Text(
                     title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = TextStyle(fontFamily = glintFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp, color = content),

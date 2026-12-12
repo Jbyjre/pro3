@@ -77,9 +77,10 @@ class BreathActivity : ComponentActivity() {
             val appearance = withContext(Dispatchers.IO) {
                 // The pinned-shortcut route picks one of the chosen colours too.
                 val saved = BreathPrefs.options(this@BreathActivity)
-                val palette = BreathPalette.pick(saved.chosenPalettes, saved.paletteOrder, BreathHistory.lastPalette(this@BreathActivity))
+                val palette = if (BreathGray.active(this@BreathActivity, saved.gray)) BreathPalette.Mono
+                    else BreathPalette.pick(saved.chosenPalettes, saved.paletteOrder, BreathHistory.lastPalette(this@BreathActivity))
                 BreathPalette.entries.forEach { it.gradientColors; it.deep }
-                BreathHistory.savePalette(this@BreathActivity, palette)
+                if (palette != BreathPalette.Mono) BreathHistory.savePalette(this@BreathActivity, palette)
                 saved.copy(palettes = setOf(palette)) to
                     me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(this@BreathActivity)
             }

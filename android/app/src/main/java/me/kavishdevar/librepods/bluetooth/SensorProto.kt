@@ -52,24 +52,35 @@ object SensorProto {
 
     data class Command(val service: Int, val payload: ByteArray)
 
-    /** The sensor command in a received 0x17 packet (with the 04 00 04 00 header), if any. */
-    fun parseCommand(packet: ByteArray): Command? {
-        if (packet.size < 12 || packet[4] != OPCODE) return null
+    /** All sensor commands in a received 0x17 packet (with the 04 00 04 00 header). */
+    fun parseCommands(packet: ByteArray): List<Command> {
+        if (packet.size < 12 || packet[4] != OPCODE) return emptyList()
         val descriptor = u8(packet, 6) or (u8(packet, 7) shl 8) or (u8(packet, 8) shl 16) or (u8(packet, 9) shl 24)
-        if (descriptor != DESCRIPTOR_SENSOR_DATA_WX) return null
+        if (descriptor != DESCRIPTOR_SENSOR_DATA_WX) return emptyList()
         val length = u8(packet, 10) or (u8(packet, 11) shl 8)
-        if (packet.size < 12 + length) return null
+        if (packet.size < 12 + length) return emptyList()
         val body = packet.copyOfRange(12, 12 + length)
-        val command = fields(body)?.firstOrNull { it.number == 7 }?.bytes ?: return null
-        val inner = fields(command) ?: return null
-        val service = inner.firstOrNull { it.number == 1 }?.varint?.toInt() ?: return null
-        val payload = inner.firstOrNull { it.number == 3 }?.bytes ?: ByteArray(0)
-        return Command(service, payload)
+        val outer = fields(body) ?: return emptyList()
+        return outer.mapNotNull { field ->
+            if (field.number != 7) return@mapNotNull null
+            val bytes = field.bytes ?: return@mapNotNull null
+            val inner = fields(bytes) ?: return@mapNotNull null
+            val service = inner.firstOrNull { it.number == 1 }?.varint?.toInt() ?: return@mapNotNull null
+            val payload = inner.firstOrNull { it.number == 3 }?.bytes ?: ByteArray(0)
+            Command(service, payload)
+        }
     }
+
+    /** The first sensor command in a received 0x17 packet (with the 04 00 04 00 header), if any. */
+    fun parseCommand(packet: ByteArray): Command? = parseCommands(packet).firstOrNull()
+
+    /** True when [command] comes from one of the heart-rate sensor services (even if bpm is 0 while warming up). */
+    fun isHeartRateCommand(command: Command): Boolean =
+        command.service == HEARTRATE || command.service == HEARTRATE_V2 || command.service == HEARTRATE_COMMAND
 
     /** Beats per minute from a heart-rate command payload (18 bytes, bpm at index 1). */
     fun heartRate(command: Command): Int? {
-        if (command.service != HEARTRATE && command.service != HEARTRATE_V2 && command.service != HEARTRATE_COMMAND) return null
+        if (!isHeartRateCommand(command)) return null
         if (command.payload.size != 18) return null
         val bpm = command.payload[1].toInt() and 0xFF
         return bpm.takeIf { it in 25..250 }

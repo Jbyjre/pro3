@@ -50,11 +50,14 @@ class AirPodsQSService : TileService() {
 
     private val ancStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AirPodsNotifications.ANC_DATA) {
-                val newMode = intent.getIntExtra("data", NoiseControlMode.OFF.ordinal + 1)
-                Log.d("AirPodsQSService", "Received ANC update: $newMode")
-                currentAncMode = newMode
-                updateTile()
+            when (intent.action) {
+                AirPodsNotifications.ANC_DATA -> {
+                    val newMode = intent.getIntExtra("data", NoiseControlMode.OFF.ordinal + 1)
+                    Log.d("AirPodsQSService", "Received ANC update: $newMode")
+                    currentAncMode = newMode
+                    updateTile()
+                }
+                AirPodsNotifications.BATTERY_DATA -> updateTile()
             }
         }
     }
@@ -98,15 +101,19 @@ class AirPodsQSService : TileService() {
         super.onStartListening()
         Log.d("AirPodsQSService", "onStartListening")
 
+        DeviceChoice.load(this)
         val service = ServiceManager.getService()
         isAirPodsConnected = BluetoothConnectionManager.aacpSocket?.isConnected == true
-        currentAncMode = service?.getANC() ?: (NoiseControlMode.OFF.ordinal + 1)
+        currentAncMode = CommandFeedback.pending ?: service?.getANC() ?: (NoiseControlMode.OFF.ordinal + 1)
 
         if (currentAncMode == NoiseControlMode.OFF.ordinal + 1 && !isOffModeEnabled()) {
-             currentAncMode = NoiseControlMode.TRANSPARENCY.ordinal + 1
+            currentAncMode = NoiseControlMode.TRANSPARENCY.ordinal + 1
         }
 
-        val ancIntentFilter = IntentFilter(AirPodsNotifications.ANC_DATA)
+        val ancIntentFilter = IntentFilter().apply {
+            addAction(AirPodsNotifications.ANC_DATA)
+            addAction(AirPodsNotifications.BATTERY_DATA)
+        }
         val availabilityIntentFilter = IntentFilter().apply {
             addAction(AirPodsNotifications.AIRPODS_CONNECTED)
             addAction(AirPodsNotifications.AIRPODS_DISCONNECTED)
@@ -114,8 +121,8 @@ class AirPodsQSService : TileService() {
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(ancStatusReceiver, ancIntentFilter, RECEIVER_EXPORTED)
-                registerReceiver(availabilityReceiver, availabilityIntentFilter, RECEIVER_EXPORTED)
+                registerReceiver(ancStatusReceiver, ancIntentFilter, RECEIVER_NOT_EXPORTED)
+                registerReceiver(availabilityReceiver, availabilityIntentFilter, RECEIVER_NOT_EXPORTED)
             } else {
                 registerReceiver(ancStatusReceiver, ancIntentFilter)
                 registerReceiver(availabilityReceiver, availabilityIntentFilter)
@@ -147,17 +154,20 @@ class AirPodsQSService : TileService() {
     override fun onClick() {
         super.onClick()
         Log.d("AirPodsQSService", "onClick - Current state: $isAirPodsConnected, Current mode: $currentAncMode")
+        val chosen = DeviceChoice.load(this)
         if (!isAirPodsConnected) {
-            val hp = HeadphoneLink.state.value
-            if (!DeviceChoice.chosen.value.isAirPods && hp.connected) {
-                launchMainActivity()
+            val service = ServiceManager.getService()
+            if (chosen.isAirPods && service != null && me.kavishdevar.librepods.presentation.overlays.GlintOverlays.airPodsAudio(this)) {
+                // AirPods audio is up but control link dropped: reconnect directly from the tile.
+                service.retryConnectionNow()
+                updateTile()
             } else {
-                Log.d("AirPodsQSService", "Tile clicked but AirPods not connected.")
+                launchMainActivity()
             }
             return
         }
 
-        val clickBehavior = "cycle" // sharedPreferences.getString("qs_click_behavior", "dialog") ?: "dialog"
+        val clickBehavior = sharedPreferences.getString("qs_click_behavior", "cycle") ?: "cycle"
 
         if (clickBehavior == "dialog") {
             launchDialogActivity()
@@ -228,31 +238,36 @@ class AirPodsQSService : TileService() {
             AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
             nextMode
         )
+        currentAncMode = CommandFeedback.pending ?: nextMode
+        updateTile()
     }
 
     private fun updateTile() {
         val tile = qsTile ?: return
         Log.d("AirPodsQSService", "updateTile - Connected: $isAirPodsConnected, Mode: $currentAncMode")
 
+        val chosen = DeviceChoice.chosen.value
         val deviceName = sharedPreferences.getString("name", "AirPods") ?: "AirPods"
         val hp = HeadphoneLink.state.value
+        val displayMode = CommandFeedback.pending ?: currentAncMode
 
         if (isAirPodsConnected) {
             val buds = me.kavishdevar.librepods.presentation.overlays.GlintOverlays.snapshot.value.budsLevel
             tile.state = Tile.STATE_ACTIVE
-            tile.label = getModeLabel(currentAncMode)
+            tile.label = getModeLabel(displayMode)
             tile.subtitle = if (buds != null) "$deviceName · $buds%" else deviceName
-            tile.icon = Icon.createWithResource(this, getModeIcon(currentAncMode))
-        } else if (!DeviceChoice.chosen.value.isAirPods && hp.connected) {
+            tile.icon = Icon.createWithResource(this, getModeIcon(displayMode))
+        } else if (!chosen.isAirPods && hp.connected) {
             tile.state = Tile.STATE_ACTIVE
             tile.label = hp.device?.name ?: "Headphones"
             tile.subtitle = hp.battery?.let { "Connected · $it%" } ?: "Connected"
-            tile.icon = Icon.createWithResource(this, R.drawable.airpods)
+            tile.icon = Icon.createWithResource(this, R.drawable.ic_headphones)
         } else {
-            tile.state = Tile.STATE_UNAVAILABLE
-            tile.label = if (!DeviceChoice.chosen.value.isAirPods) (DeviceChoice.chosen.value.name.ifBlank { "Headphones" }) else "AirPods"
-            tile.subtitle = "Disconnected"
-            tile.icon = Icon.createWithResource(this, R.drawable.airpods)
+            // STATE_INACTIVE stays tappable on Samsung One UI so tapping can reconnect or open pro.
+            tile.state = Tile.STATE_INACTIVE
+            tile.label = if (!chosen.isAirPods) (chosen.name.ifBlank { "Headphones" }) else deviceName
+            tile.subtitle = "Tap to open"
+            tile.icon = Icon.createWithResource(this, if (!chosen.isAirPods) R.drawable.ic_headphones else R.drawable.airpods)
         }
 
         try {
@@ -268,8 +283,7 @@ class AirPodsQSService : TileService() {
     }
 
     private fun getAvailableModes(): List<Int> {
-        val hasAdaptive = ServiceManager.getService()?.airpodsInstance?.model?.capabilities
-            ?.contains(me.kavishdevar.librepods.data.Capability.ADAPTIVE_AUDIO) ?: true
+        val hasAdaptive = ServiceManager.getService()?.supportsAdaptiveAudio() ?: true
         val modes = mutableListOf(NoiseControlMode.TRANSPARENCY.ordinal + 1)
         if (hasAdaptive) {
             modes.add(NoiseControlMode.ADAPTIVE.ordinal + 1)

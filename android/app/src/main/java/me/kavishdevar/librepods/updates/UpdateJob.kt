@@ -37,9 +37,21 @@ class UpdateJob : JobService() {
                     // Only start an install nobody is there to confirm when Android will really do it silently.
                     // Otherwise it would wait for a tap, go stale, and fail: tell you instead, and one tap installs.
                     val silently = Updater.prefs(this@UpdateJob).getBoolean("install", false) && UpdateInstaller.canInstallSilently(this@UpdateJob)
+                    val local = me.kavishdevar.librepods.services.HeartLocal.status.value
+                    val now = System.currentTimeMillis()
+                    val jwrActive = local.running && local.lastAskMs > 0L && (now - local.lastAskMs) in 0 until 2 * 60_000L
+                    val safeNow = canInstallSilentlyNow(
+                        interactive = getSystemService(PowerManager::class.java).isInteractive,
+                        breathActive = BreathInteraction.active,
+                        musicActive = audio.isMusicActive,
+                        audioMode = audio.mode,
+                        timerActive = me.kavishdevar.librepods.services.IslandTimer.state.value != null,
+                        heartLocalActive = jwrActive,
+                        recording = me.kavishdevar.librepods.audio.AirPodsRecorder.state.value.recording,
+                    )
                     if (!silently) UpdateNotice.readyToTap(this@UpdateJob)
-                    else if (!getSystemService(PowerManager::class.java).isInteractive && !BreathInteraction.active &&
-                        !audio.isMusicActive && audio.mode == AudioManager.MODE_NORMAL) UpdateInstaller.install(this@UpdateJob, automatic = true)
+                    else if (safeNow) UpdateInstaller.install(this@UpdateJob, automatic = true)
+                    else UpdateNotice.readyToTap(this@UpdateJob)
                 }
             } finally { if (isActive) jobFinished(params, false) }
         }
@@ -47,6 +59,18 @@ class UpdateJob : JobService() {
     }
     override fun onStopJob(params: JobParameters): Boolean { work?.cancel(); return true }
     companion object {
+        /** True only when restarting pro for a silent update will not interrupt any active user session. */
+        fun canInstallSilentlyNow(
+            interactive: Boolean,
+            breathActive: Boolean,
+            musicActive: Boolean,
+            audioMode: Int,
+            timerActive: Boolean,
+            heartLocalActive: Boolean,
+            recording: Boolean,
+        ): Boolean = !interactive && !breathActive && !musicActive && audioMode == AudioManager.MODE_NORMAL &&
+            !timerActive && !heartLocalActive && !recording
+
         fun schedule(c: Context) {
             val scheduler = c.getSystemService(JobScheduler::class.java)
             if (!Updater.prefs(c).getBoolean("checks", true)) { scheduler.cancel(7181); return }

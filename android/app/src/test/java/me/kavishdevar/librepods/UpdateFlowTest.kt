@@ -209,4 +209,44 @@ class UpdateFlowTest {
         assertTrue("Expected 100% progress before validation, got $seen", 1f in seen)
         assertNull(Updater.state.value.progress)
     }
+
+    @Test fun staleFailureClearsAutomaticallyOnceInstalledVersionAdvances() = runBlocking {
+        val current = Updater.installed(c)
+        Updater.prefs(c).edit()
+            .putInt("last_failure_status", PackageInstaller.STATUS_FAILURE_BLOCKED)
+            .putString("last_failure_message", "blocked")
+            .putLong("last_failure_version", current - 1L)
+            .commit()
+        UpdateInstaller.refresh(c)
+        assertFalse("Old failure from prior build should clear after update", Updater.prefs(c).contains("last_failure_status"))
+
+        // A failure on the current installed build stays visible until dismissed or updated.
+        Updater.prefs(c).edit()
+            .putInt("last_failure_status", PackageInstaller.STATUS_FAILURE_BLOCKED)
+            .putLong("last_failure_version", current)
+            .commit()
+        UpdateInstaller.refresh(c)
+        assertTrue(Updater.prefs(c).contains("last_failure_status"))
+        UpdateInstaller.clearFailure(c)
+        assertFalse(Updater.prefs(c).contains("last_failure_status"))
+    }
+
+    @Test fun silentOvernightInstallSkipsActiveTimerJwrOrRecording() {
+        val normal = android.media.AudioManager.MODE_NORMAL
+        assertTrue(
+            UpdateJob.canInstallSilentlyNow(
+                interactive = false,
+                breathActive = false,
+                musicActive = false,
+                audioMode = normal,
+                timerActive = false,
+                heartLocalActive = false,
+                recording = false,
+            )
+        )
+        assertFalse(UpdateJob.canInstallSilentlyNow(false, false, false, normal, timerActive = true, heartLocalActive = false, recording = false))
+        assertFalse(UpdateJob.canInstallSilentlyNow(false, false, false, normal, timerActive = false, heartLocalActive = true, recording = false))
+        assertFalse(UpdateJob.canInstallSilentlyNow(false, false, false, normal, timerActive = false, heartLocalActive = false, recording = true))
+        assertFalse(UpdateJob.canInstallSilentlyNow(false, true, false, normal, timerActive = false, heartLocalActive = false, recording = false))
+    }
 }

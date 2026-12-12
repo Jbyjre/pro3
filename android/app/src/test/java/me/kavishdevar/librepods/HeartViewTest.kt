@@ -25,6 +25,9 @@ class HeartViewTest {
     }
 
     @Test fun anOldLiveReadingIsNoLongerLive() {
+        // 22 s old stays live (aligned with 5 s background cadence, STALE_MS = 25 s).
+        val fresh = view(HeartRate.State(status = HeartRate.Status.Live, bpm = 68, lastReadingMs = now - 22_000))
+        assertEquals(Kind.Live, fresh.kind)
         val v = view(HeartRate.State(status = HeartRate.Status.Live, bpm = 68, lastReadingMs = now - 60_000))
         assertEquals(Kind.NoSignal, v.kind)
         assertNull(v.bpm)

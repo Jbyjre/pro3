@@ -90,13 +90,16 @@ object HeartLocal {
 
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
-    private var host: Host? = null
+    private val fallbackScope by lazy { CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO) }
+    @Volatile private var host: Host? = null
     private var job: Job? = null
     @Volatile private var server: ServerSocket? = null
-    private var lastLiveCallMs = 0L
+    @Volatile private var stopping = false
+    @Volatile private var lastLiveCallMs = 0L
     private val clients = Semaphore(MAX_CLIENTS)
 
-    /** Called once by the service. */
+    /** Called once by the service. Keeps any already-listening socket and upgrades [host]. */
+    @Synchronized
     fun attach(context: Context, scope: CoroutineScope, host: Host) {
         appContext = context.applicationContext
         this.scope = scope
@@ -104,12 +107,22 @@ object HeartLocal {
         refresh()
     }
 
+    /** Ensures the loopback link reflects saved prefs even before [AirPodsService] binds. */
+    @Synchronized
+    fun ensureRunning(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+        refresh()
+    }
+
+    @Synchronized
     fun detach() {
         stop()
         host = null
+        scope = null
     }
 
     /** Re-reads the switch (after a change on the share screen). */
+    @Synchronized
     fun refresh() {
         val ctx = appContext ?: return
         if (ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean(PREF_LINK_LOCAL, false)) start() else stop()
@@ -117,13 +130,15 @@ object HeartLocal {
 
     @Synchronized
     private fun start() {
-        if (job?.isActive == true) return
-        val sc = scope ?: return
+        if (job?.isActive == true && server != null) return
+        val sc = scope ?: fallbackScope
+        stopping = false
         job = sc.launch(Dispatchers.IO) { serve() }
     }
 
     @Synchronized
     private fun stop() {
+        stopping = true
         try { server?.close() } catch (_: Exception) {}
         server = null
         job?.cancel()
@@ -155,19 +170,22 @@ object HeartLocal {
         _status.update { it.copy(running = true, port = ss.localPort, error = null) }
         Log.i(TAG, "listening on 127.0.0.1:${ss.localPort}")
         try {
-            val sc = scope ?: return
-            while (sc.isActive) {
+            val sc = scope ?: fallbackScope
+            while (sc.isActive && !stopping) {
                 val socket = ss.accept()
                 if (!clients.tryAcquire()) { try { socket.close() } catch (_: Exception) {}; continue }
-                sc.launch(Dispatchers.IO) {
+                (scope ?: fallbackScope).launch(Dispatchers.IO) {
                     try { handle(socket) } finally { clients.release() }
                 }
             }
-        } catch (_: SocketException) {
-            // Closed by stop().
+        } catch (e: SocketException) {
+            if (!stopping) {
+                Log.w(TAG, "server socket dropped: ${e.message}")
+                _status.update { it.copy(running = false, port = 0, error = "The link stopped") }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "server ended: ${e.message}")
-            _status.update { it.copy(running = false, error = "The link stopped") }
+            _status.update { it.copy(running = false, port = 0, error = "The link stopped") }
         } finally {
             try { ss.close() } catch (_: Exception) {}
             if (server === ss) server = null
@@ -178,25 +196,28 @@ object HeartLocal {
         socket.use { s ->
             try {
                 s.soTimeout = 3_000
-                val request = HeartLocalProtocol.read(s.getInputStream()) ?: return
+                val request = HeartLocalProtocol.read(java.io.BufferedInputStream(s.getInputStream(), 2048)) ?: return
                 val ctx = appContext ?: return
                 val now = System.currentTimeMillis()
                 val state = HeartRate.state.value
+                val activeHost = host
+                val airpodsUp = activeHost?.airpodsConnected() == true
                 val snapshot = HeartLocalProtocol.Snapshot(
-                    status = state.status.name.lowercase(),
+                    status = HeartLocalProtocol.wireStatus(state.status),
                     bpm = state.bpm,
                     lastReadingMs = state.lastReadingMs,
                     samples = state.samples,
                     age = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt(PREF_HR_AGE, 0),
-                    airpods = host?.airpodsConnected() == true,
+                    airpods = airpodsUp,
                 )
                 val result = HeartLocalProtocol.respond(request, token(ctx), snapshot, now)
                 if (result.authorized) {
                     _status.update { it.copy(lastAskMs = now, asks = it.asks + 1) }
-                    // Renewing the sensor on every poll would churn it; every 10 s is plenty.
-                    if (result.live && now - lastLiveCallMs >= 10_000L) {
+                    // Renewing the sensor on every poll would churn it; every 10 s is plenty,
+                    // and only stamp lastLiveCallMs when the AirPods link is actually up.
+                    if (result.live && airpodsUp && now - lastLiveCallMs >= 10_000L) {
                         lastLiveCallMs = now
-                        host?.requestLive(LIVE_MS)
+                        activeHost.requestLive(LIVE_MS)
                     }
                 }
                 s.getOutputStream().apply { write(result.response.bytes()); flush() }
@@ -329,9 +350,23 @@ object HeartLocalProtocol {
         return name == "127.0.0.1" || name == "localhost" || name == "[::1]"
     }
 
-    /** The code, from `Authorization: Bearer ...` or `?t=...`, compared without timing leaks. */
+    /** Explicit R8-safe wire strings matching JWR v8.121.0 expectations (never relies on Enum.name). */
+    fun wireStatus(status: HeartRate.Status): String = when (status) {
+        HeartRate.Status.Off -> "off"
+        HeartRate.Status.Starting -> "starting"
+        HeartRate.Status.Live -> "live"
+        HeartRate.Status.NoSignal -> "nosignal"
+        HeartRate.Status.NotConnected -> "notconnected"
+        HeartRate.Status.Resting -> "resting"
+    }
+
+    /** The code, from `Authorization: Bearer ...` (case-insensitive scheme) or `?t=...`, compared without timing leaks. */
     fun tokenMatches(req: Request, token: String): Boolean {
-        val given = req.headers["authorization"]?.removePrefix("Bearer ")?.trim() ?: req.query["t"] ?: return false
+        val auth = req.headers["authorization"]
+        val bearer = if (auth != null && auth.length > 7 && auth.regionMatches(0, "Bearer ", 0, 7, ignoreCase = true)) {
+            auth.substring(7).trim()
+        } else null
+        val given = bearer ?: req.query["t"] ?: return false
         return MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
     }
 
