@@ -119,10 +119,11 @@ fun PhoneProfileContent(
     onKeepAwake: (samsung: Boolean) -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
     val ink = if (dark) Color.White else Color.Black
     val muted = ink.copy(alpha = 0.6f)
     val card = if (dark) Color(0xFF1C1C1E) else Color.White
-    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val top = if (m3e) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
     val phone = tuning.phone
     var index = 0
@@ -204,16 +205,15 @@ fun PhoneProfileContent(
 }
 
 /**
- * The phone's top edge, drawn: its frame, the camera and the Dynamic Island stretched as far
- * as pro lets it on this phone, with the distance it keeps from each side marked. Changing the
- * phone eases the curve and the margin across on a spring.
+ * The phone's top edge, drawn: its frame, camera hole, and the safe side margin temporary pop-ups
+ * keep clear of each edge. Changing the phone eases the curve and the margin across on a spring.
  */
 @Composable
 private fun PhoneEdgeDiagram(tuning: PhoneProfile.Tuning, ink: Color, dark: Boolean, card: Color) {
     val curve by animateFloatAsState(if (tuning.phone == PhoneProfile.Phone.Pixel6Pro) 1f else 0f, spring(0.85f, 260f), label = "curve")
     val edge by animateFloatAsState(tuning.edgeDp, spring(0.8f, 260f), label = "edge")
     val measurer = rememberTextMeasurer()
-    val label = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = ink.copy(alpha = 0.6f))
+    val label = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.72f))
     Canvas(
         Modifier
             .fillMaxWidth()
@@ -255,9 +255,33 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPhoneTop(
             drawRect(Brush.horizontalGradient(listOf(lit, Color.Transparent), sx, sx + roll), Offset(sx, sy + corner * 0.6f), Size(roll, size.height))
             drawRect(Brush.horizontalGradient(listOf(Color.Transparent, lit), sx + sw - roll, sx + sw), Offset(sx + sw - roll, sy + corner * 0.6f), Size(roll, size.height))
         }
-        // Physical camera only. The former persistent island preview has been removed.
+        // Physical camera cutout only (no persistent island around it).
         drawCircle(Color.Black, 8f * scale, Offset(sx + sw / 2f, sy + 20f * scale))
 
+        // Subtle safe-area guides showing the horizontal margin temporary pop-ups keep clear of each side.
+        val insetPx = (edge * scale).coerceAtLeast(4.dp.toPx())
+        val guideTop = sy + 42f * scale
+        val guideBottom = (size.height * 0.72f).coerceAtLeast(guideTop + 20.dp.toPx())
+        val guideColor = Color.White.copy(alpha = 0.28f)
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+        val leftX = sx + insetPx
+        val rightX = sx + sw - insetPx
+        drawLine(guideColor, Offset(leftX, guideTop), Offset(leftX, guideBottom), strokeWidth = 1.dp.toPx(), pathEffect = dash)
+        drawLine(guideColor, Offset(rightX, guideTop), Offset(rightX, guideBottom), strokeWidth = 1.dp.toPx(), pathEffect = dash)
+        val tickY = (guideTop + guideBottom) * 0.5f
+        val accent = Color(0xFF0A84FF).copy(alpha = 0.85f)
+        drawLine(accent, Offset(sx + 2.dp.toPx(), tickY), Offset(leftX - 1.dp.toPx(), tickY), strokeWidth = 1.5.dp.toPx())
+        drawLine(accent, Offset(rightX + 1.dp.toPx(), tickY), Offset(sx + sw - 2.dp.toPx(), tickY), strokeWidth = 1.5.dp.toPx())
+
+        val tag = "${kotlin.math.round(edge).toInt()} dp"
+        val measured = measurer.measure(tag, label)
+        val textY = tickY - measured.size.height / 2f
+        val leftTextX = leftX + 6.dp.toPx()
+        val rightTextX = rightX - 6.dp.toPx() - measured.size.width
+        if (leftTextX + measured.size.width + 12.dp.toPx() < rightTextX) {
+            drawText(measured, topLeft = Offset(leftTextX, textY))
+            drawText(measured, topLeft = Offset(rightTextX, textY))
+        }
 }
 
 private fun specLine(phone: PhoneProfile.Phone): String = when (phone) {
@@ -270,19 +294,19 @@ private fun specLine(phone: PhoneProfile.Phone): String = when (phone) {
 internal fun notes(phone: PhoneProfile.Phone): List<Pair<String, String>> = when (phone) {
     PhoneProfile.Phone.GalaxyS26FE -> listOf(
         "Pop-up spacing" to "Temporary pop-ups keep 10 dp clear of the flat screen’s sides.",
-        "120 Hz when it moves" to "pro asks for 120 Hz while you touch it and for 2.5 seconds after, then hands back to One UI's adaptive rate so a still page costs less.",
+        "120 Hz Adaptive Refresh Rate" to "pro uses Android 15+ and One UI 9 Adaptive Refresh Rate so scrolling, touches and pop-ups smoothly boost to 120 Hz and relax automatically when still.",
         "Kept awake" to "Samsung puts apps it thinks are unused to sleep, which can stop the AirPods link. Below: Android's battery setting and Samsung's Never sleeping apps (both are needed).",
         "Saves when warm" to "Lighter glass, calmer sound bars and heart spot checks from Android's \"moderate\" heat level, the same as before.",
     )
     PhoneProfile.Phone.Pixel6Pro -> listOf(
         "Off the curved edges" to "Pop-ups stay 18 dp clear of the curved sides.",
-        "LTPO screen, 10 to 120 Hz" to "pro asks for 120 Hz while you touch it and for 2.5 seconds after; when the page is still, the phone can drop as low as 10 Hz.",
+        "LTPO screen, 10 to 120 Hz" to "pro uses Adaptive Refresh Rate while you touch or scroll; when the page is still, the phone can drop as low as 10 Hz.",
         "Tensor runs warm" to "pro starts saving (lighter glass, calmer sound bars, heart spot checks) at Android's first heat level, \"light\", instead of waiting for \"moderate\".",
         "Kept awake" to "Set pro's battery use to Unrestricted below, so headphone controls and heart readings carry on with the screen off.",
     )
     PhoneProfile.Phone.Other -> listOf(
         "Pop-up spacing" to "Pop-ups keep 10 dp clear of the screen’s sides.",
-        "120 Hz when it moves" to "pro asks for the screen's fastest rate while you touch it and for 2.5 seconds after, then hands back to the phone.",
+        "120 Hz Adaptive Refresh Rate" to "pro boosts smoothly to the screen's fastest rate during touches and pop-ups, then hands back to the phone when still.",
         "Saves when warm" to "Lighter glass and calmer animations from Android's \"moderate\" heat level.",
     )
 }

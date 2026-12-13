@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -92,15 +93,17 @@ fun BatteryRing(
     showLabel: Boolean = true,
     /** Draw a bolt in the middle while charging (off when something else sits in the middle). */
     centerBolt: Boolean = true,
+    /** Pause infinite shimmer when hidden or leaving so off-screen rings don't wake frames. */
+    active: Boolean = true,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val reduce = androidx.compose.runtime.remember { GlintComfort.reduceMotion(context) }
+    val reduce = rememberReduceMotion()
+    val plan by me.kavishdevar.librepods.services.PowerPlan.level.collectAsState()
     val target = ((level ?: 0) / 100f).coerceIn(0f, 1f)
     // Fills from empty when it first appears, then follows changes on a spring.
     val fill = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(if (reduce) target else 0f) }
     androidx.compose.runtime.LaunchedEffect(target) { if (reduce) fill.snapTo(target) else fill.animateTo(target, spring(dampingRatio = 0.8f, stiffness = 120f)) }
-    // While charging, a soft light travels round the filled part of the ring.
-    val shimmer = if (charging && level != null && !reduce) {
+    // While charging, a soft light travels round the filled part of the ring (paused when hidden or on Saver).
+    val shimmer = if (active && charging && level != null && !reduce && plan != me.kavishdevar.librepods.services.PowerPlan.Level.Saver) {
         androidx.compose.animation.core.rememberInfiniteTransition(label = "charge").animateFloat(
             0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(2_200, easing = androidx.compose.animation.core.LinearEasing)), label = "charge"
         )
@@ -196,7 +199,14 @@ fun androidx.compose.ui.graphics.drawscope.DrawScope.drawListeningMode(mode: Int
  * shadow and its spring in. [color] is kept for the tiny sizes, where a drawing reads better.
  */
 @Composable
-fun HeadphonesArt(width: Dp, color: Color, modifier: Modifier = Modifier, draggable: Boolean = false, finish: Finish? = null) {
+fun HeadphonesArt(
+    width: Dp,
+    color: Color,
+    modifier: Modifier = Modifier,
+    draggable: Boolean = false,
+    finish: Finish? = null,
+    spin: Boolean = true,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val saved = remember { BeatsFinish.read(context) }
     val finish = finish ?: saved
@@ -208,7 +218,7 @@ fun HeadphonesArt(width: Dp, color: Color, modifier: Modifier = Modifier, dragga
     DeviceStage(modifier, enter = true, draggable = false, shadow = width >= 64.dp, sheen = false, turn = false,
         shadowStrength = if (color.luminance() > 0.5f) 0.6f else 1f) {
         // A light content colour means a dark background behind it.
-        Headphones3D(width, finish, draggable = draggable, onDark = color.luminance() > 0.5f)
+        Headphones3D(width, finish, draggable = draggable, spin = spin, onDark = color.luminance() > 0.5f)
     }
 }
 

@@ -40,7 +40,7 @@ object BreathRules {
                     val words = o.optString("words", "").let(BreathOptions::cleanCustom).takeIf { it.isNotEmpty() }
                     val rule = AppRule(
                         mode = PauseMode.from(o.optString("mode", "")),
-                        durationMs = if (o.has("ms")) BreathOptions.clampAppDuration(o.optLong("ms")) else null,
+                        durationMs = o.optLong("ms", -1L).takeIf { it > 0L }?.let(BreathOptions::clampAppDuration),
                         customWords = words,
                     )
                     if (!rule.isDefault) put(pkg, rule)

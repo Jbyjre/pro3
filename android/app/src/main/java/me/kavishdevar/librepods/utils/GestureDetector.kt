@@ -21,18 +21,18 @@
 package me.kavishdevar.librepods.utils
 
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.services.AirPodsService
-import me.kavishdevar.librepods.services.ServiceManager
-import java.util.Collections
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.abs
 import kotlin.math.max
@@ -53,28 +53,34 @@ class GestureDetector(
         private const val MAX_REQUIRED_EXTREMES = 4
 
         private const val MAX_VALID_ORIENTATION_VALUE = 6000
+        private const val EXTREME_WINDOW_MS = 4_000L
     }
 
-    val audio = GestureFeedback(ServiceManager.getService()?.baseContext!!)
+    val audio = GestureFeedback(airPodsService.applicationContext)
 
-    private val horizontalBuffer = Collections.synchronizedList(ArrayList<Double>())
-    private val verticalBuffer = Collections.synchronizedList(ArrayList<Double>())
+    private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val detectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val horizontalAvgBuffer = Collections.synchronizedList(ArrayList<Double>())
-    private val verticalAvgBuffer = Collections.synchronizedList(ArrayList<Double>())
+    private val horizontalBuffer = ArrayList<Double>(104)
+    private val verticalBuffer = ArrayList<Double>(104)
 
+    private val horizontalAvgBuffer = ArrayList<Double>(4)
+    private val verticalAvgBuffer = ArrayList<Double>(4)
+
+    private var hasSeedFrame = false
     private var prevHorizontal: Double = 0.0
     private var prevVertical: Double = 0.0
+    private var sampleIndex: Int = 0
 
-    private val horizontalPeaks = CopyOnWriteArrayList<Triple<Int, Double, Long>>()
-    private val horizontalTroughs = CopyOnWriteArrayList<Triple<Int, Double, Long>>()
-    private val verticalPeaks = CopyOnWriteArrayList<Triple<Int, Double, Long>>()
-    private val verticalTroughs = CopyOnWriteArrayList<Triple<Int, Double, Long>>()
+    private val horizontalPeaks = ArrayList<Triple<Int, Double, Long>>()
+    private val horizontalTroughs = ArrayList<Triple<Int, Double, Long>>()
+    private val verticalPeaks = ArrayList<Triple<Int, Double, Long>>()
+    private val verticalTroughs = ArrayList<Triple<Int, Double, Long>>()
 
     private var lastPeakTime: Long = 0
-    private val peakIntervals = Collections.synchronizedList(ArrayList<Double>())
-
-    private val movementSpeedIntervals = Collections.synchronizedList(ArrayList<Long>())
+    private val peakIntervals = ArrayList<Double>(6)
+    private val movementSpeedIntervals = ArrayList<Long>(6)
 
     private val peakThreshold = 400
     private val directionChangeThreshold = DIRECTION_CHANGE_SENSITIVITY
@@ -85,9 +91,9 @@ class GestureDetector(
 
     private val minConfidenceThreshold = 0.7
 
-    private var isRunning = false
+    @Volatile private var isRunning = false
     private var detectionJob: Job? = null
-    private var gestureDetectedCallback: ((Boolean) -> Unit)? = null
+    @Volatile private var gestureDetectedCallback: ((Boolean) -> Unit)? = null
 
     private var significantMotion = false
     private var lastSignificantMotionTime = 0L
@@ -97,7 +103,7 @@ class GestureDetector(
         while (verticalAvgBuffer.size < 3) verticalAvgBuffer.add(0.0)
     }
 
-fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> Unit) {
+    fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> Unit) {
         if (isRunning) return
 
         Log.d(TAG, "Starting gesture detection...")
@@ -106,28 +112,33 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
 
         Log.d(TAG, "started: ${airPodsService.startHeadTracking()}")
 
-        clearData()
+        synchronized(lock) {
+            clearDataLocked()
+            hasSeedFrame = false
+            prevHorizontal = 0.0
+            prevVertical = 0.0
+        }
 
-        prevHorizontal = 0.0
-        prevVertical = 0.0
-
-        detectionJob = CoroutineScope(Dispatchers.Default).launch {
+        detectionJob?.cancel()
+        detectionJob = detectorScope.launch {
             while (isRunning) {
                 delay(50)
 
                 val gesture = detectGestures()
-                if (gesture != null) {
+                if (gesture != null && isRunning) {
                     withContext(Dispatchers.Main) {
+                        if (!isRunning) return@withContext
                         audio.playConfirmation(gesture)
-
-                        gestureDetectedCallback?.invoke(gesture)
+                        val cb = gestureDetectedCallback
                         stopDetection(doNotStop)
+                        cb?.invoke(gesture)
                     }
                     break
                 }
             }
         }
     }
+
     fun stopDetection(doNotStop: Boolean = false) {
         if (!isRunning) return
 
@@ -141,6 +152,11 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
         gestureDetectedCallback = null
     }
 
+    fun release() {
+        stopDetection(doNotStop = true)
+        audio.release()
+    }
+
     @RequiresApi(Build.VERSION_CODES.R)
     fun processHeadOrientation(horizontal: Int, vertical: Int) {
         if (!isRunning) return
@@ -150,92 +166,115 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
             return
         }
 
-        val horizontalDelta = horizontal - prevHorizontal
-        val verticalDelta = vertical - prevVertical
+        var cueVertical: Boolean? = null
+        var cueDelta = 0.0
 
-        val significantHorizontal = abs(horizontalDelta) > IMMEDIATE_FEEDBACK_THRESHOLD
-        val significantVertical = abs(verticalDelta) > IMMEDIATE_FEEDBACK_THRESHOLD
-
-        if (significantHorizontal && (!significantVertical || abs(horizontalDelta) > abs(verticalDelta))) {
-            CoroutineScope(Dispatchers.Main).launch {
-                audio.playDirectional(isVertical = false, value = horizontalDelta)
+        synchronized(lock) {
+            if (!hasSeedFrame) {
+                hasSeedFrame = true
+                prevHorizontal = horizontal.toDouble()
+                prevVertical = vertical.toDouble()
+                horizontalAvgBuffer.clear()
+                verticalAvgBuffer.clear()
+                repeat(3) {
+                    horizontalAvgBuffer.add(prevHorizontal)
+                    verticalAvgBuffer.add(prevVertical)
+                }
+                return
             }
-            significantMotion = true
-            lastSignificantMotionTime = System.currentTimeMillis()
-            Log.d(TAG, "Significant HORIZONTAL movement: $horizontalDelta")
-        }
-        else if (significantVertical) {
-            CoroutineScope(Dispatchers.Main).launch {
-                audio.playDirectional(isVertical = true, value = verticalDelta)
+
+            val horizontalDelta = horizontal - prevHorizontal
+            val verticalDelta = vertical - prevVertical
+            val now = System.currentTimeMillis()
+
+            val significantHorizontal = abs(horizontalDelta) > IMMEDIATE_FEEDBACK_THRESHOLD
+            val significantVertical = abs(verticalDelta) > IMMEDIATE_FEEDBACK_THRESHOLD
+
+            if (significantHorizontal && (!significantVertical || abs(horizontalDelta) > abs(verticalDelta))) {
+                cueVertical = false
+                cueDelta = horizontalDelta
+                significantMotion = true
+                lastSignificantMotionTime = now
+            } else if (significantVertical) {
+                cueVertical = true
+                cueDelta = verticalDelta
+                significantMotion = true
+                lastSignificantMotionTime = now
+            } else if (significantMotion && (now - lastSignificantMotionTime) > 300) {
+                significantMotion = false
             }
-            significantMotion = true
-            lastSignificantMotionTime = System.currentTimeMillis()
-            Log.d(TAG, "Significant VERTICAL movement: $verticalDelta")
-        }
-        else if (significantMotion &&
-                 (System.currentTimeMillis() - lastSignificantMotionTime) > 300) {
-            significantMotion = false
-        }
 
-        prevHorizontal = horizontal.toDouble()
-        prevVertical = vertical.toDouble()
+            prevHorizontal = horizontal.toDouble()
+            prevVertical = vertical.toDouble()
 
-        val smoothHorizontal = applySmoothing(horizontal.toDouble(), horizontalAvgBuffer)
-        val smoothVertical = applySmoothing(vertical.toDouble(), verticalAvgBuffer)
+            val smoothHorizontal = applySmoothingLocked(horizontal.toDouble(), horizontalAvgBuffer)
+            val smoothVertical = applySmoothingLocked(vertical.toDouble(), verticalAvgBuffer)
 
-        synchronized(horizontalBuffer) {
             horizontalBuffer.add(smoothHorizontal)
             if (horizontalBuffer.size > 100) horizontalBuffer.removeAt(0)
-        }
 
-        synchronized(verticalBuffer) {
             verticalBuffer.add(smoothVertical)
             if (verticalBuffer.size > 100) verticalBuffer.removeAt(0)
+
+            sampleIndex++
+            detectPeaksAndTroughsLocked(now)
         }
 
-        detectPeaksAndTroughs()
-    }
-
-    private fun applySmoothing(newValue: Double, buffer: MutableList<Double>): Double {
-        synchronized(buffer) {
-            buffer.add(newValue)
-            if (buffer.size > 3) buffer.removeAt(0)
-            return buffer.average()
+        cueVertical?.let { vert ->
+            mainHandler.post {
+                if (isRunning) audio.playDirectional(isVertical = vert, value = cueDelta)
+            }
         }
     }
 
+    private fun applySmoothingLocked(newValue: Double, buffer: MutableList<Double>): Double {
+        buffer.add(newValue)
+        if (buffer.size > 3) buffer.removeAt(0)
+        return buffer.average()
+    }
 
-    private fun detectPeaksAndTroughs() {
+    private fun detectPeaksAndTroughsLocked(now: Long) {
         if (horizontalBuffer.size < 4 || verticalBuffer.size < 4) return
 
-        val hValues = horizontalBuffer.takeLast(4)
-        val vValues = verticalBuffer.takeLast(4)
-        val hVariance = calculateVariance(hValues)
-        val vVariance = calculateVariance(vValues)
+        val hVariance = calculateVariance(horizontalBuffer.takeLast(4))
+        val vVariance = calculateVariance(verticalBuffer.takeLast(4))
 
-        processDirectionChanges(
+        processDirectionChangesLocked(
             horizontalBuffer,
             horizontalIncreasing,
             hVariance,
             horizontalPeaks,
-            horizontalTroughs
+            horizontalTroughs,
+            now,
         )?.let { horizontalIncreasing = it }
 
-        processDirectionChanges(
+        processDirectionChangesLocked(
             verticalBuffer,
             verticalIncreasing,
             vVariance,
             verticalPeaks,
-            verticalTroughs
+            verticalTroughs,
+            now,
         )?.let { verticalIncreasing = it }
+
+        pruneOldExtremesLocked(now)
     }
 
-    private fun processDirectionChanges(
+    private fun pruneOldExtremesLocked(now: Long) {
+        val cutoff = now - EXTREME_WINDOW_MS
+        horizontalPeaks.removeAll { it.third < cutoff }
+        horizontalTroughs.removeAll { it.third < cutoff }
+        verticalPeaks.removeAll { it.third < cutoff }
+        verticalTroughs.removeAll { it.third < cutoff }
+    }
+
+    private fun processDirectionChangesLocked(
         buffer: List<Double>,
         isIncreasing: Boolean?,
         variance: Double,
         peaks: MutableList<Triple<Int, Double, Long>>,
-        troughs: MutableList<Triple<Int, Double, Long>>
+        troughs: MutableList<Triple<Int, Double, Long>>,
+        now: Long,
     ): Boolean? {
         if (buffer.size < 2) return isIncreasing
 
@@ -245,47 +284,16 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
 
         val dynamicThreshold = max(50.0, min(directionChangeThreshold.toDouble(), variance / 3))
 
-        val now = System.currentTimeMillis()
-
         if (increasing && current < prev - dynamicThreshold) {
             if (abs(prev) > peakThreshold) {
-                peaks.add(Triple(buffer.size - 1, prev, now))
-                if (lastPeakTime > 0) {
-                    val interval = (now - lastPeakTime) / 1000.0
-                    val timeDiff = now - lastPeakTime
-
-                    synchronized(peakIntervals) {
-                        peakIntervals.add(interval)
-                        if (peakIntervals.size > 5) peakIntervals.removeAt(0)
-                    }
-
-                    synchronized(movementSpeedIntervals) {
-                        movementSpeedIntervals.add(timeDiff)
-                        if (movementSpeedIntervals.size > 5) movementSpeedIntervals.removeAt(0)
-                    }
-                }
-                lastPeakTime = now
+                peaks.add(Triple(sampleIndex, prev, now))
+                recordPeakTimingLocked(now)
             }
             increasing = false
         } else if (!increasing && current > prev + dynamicThreshold) {
             if (abs(prev) > peakThreshold) {
-                troughs.add(Triple(buffer.size - 1, prev, now))
-
-                if (lastPeakTime > 0) {
-                    val interval = (now - lastPeakTime) / 1000.0
-                    val timeDiff = now - lastPeakTime
-
-                    synchronized(peakIntervals) {
-                        peakIntervals.add(interval)
-                        if (peakIntervals.size > 5) peakIntervals.removeAt(0)
-                    }
-
-                    synchronized(movementSpeedIntervals) {
-                        movementSpeedIntervals.add(timeDiff)
-                        if (movementSpeedIntervals.size > 5) movementSpeedIntervals.removeAt(0)
-                    }
-                }
-                lastPeakTime = now
+                troughs.add(Triple(sampleIndex, prev, now))
+                recordPeakTimingLocked(now)
             }
             increasing = true
         }
@@ -293,87 +301,81 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
         return increasing
     }
 
-    private fun calculateVariance(values: List<Double>): Double {
-        if (values.size <= 1) return 0.0
-
-        val mean = values.average()
-        val squaredDiffs = values.map { (it - mean) * (it - mean) }
-        return squaredDiffs.average()
+    private fun recordPeakTimingLocked(now: Long) {
+        if (lastPeakTime > 0) {
+            val timeDiff = now - lastPeakTime
+            val interval = timeDiff / 1000.0
+            peakIntervals.add(interval)
+            if (peakIntervals.size > 5) peakIntervals.removeAt(0)
+            movementSpeedIntervals.add(timeDiff)
+            if (movementSpeedIntervals.size > 5) movementSpeedIntervals.removeAt(0)
+        }
+        lastPeakTime = now
     }
 
+    private fun calculateVariance(values: List<Double>): Double {
+        if (values.size <= 1) return 0.0
+        val mean = values.average()
+        return values.sumOf { (it - mean) * (it - mean) } / values.size
+    }
 
-    private fun calculateRhythmConsistency(): Double {
+    private fun calculateRhythmConsistencyLocked(): Double {
         if (peakIntervals.size < 2) return 0.0
-
         val meanInterval = peakIntervals.average()
         if (meanInterval == 0.0) return 0.0
-
         val variances = peakIntervals.map { (it / meanInterval - 1.0).pow(2) }
         val consistency = 1.0 - min(1.0, variances.average() / rhythmConsistencyThreshold)
         return max(0.0, consistency)
     }
 
+    private fun calculateConfidenceScoreLocked(
+        extremes: List<Triple<Int, Double, Long>>,
+        isVertical: Boolean,
+        requiredExtremes: Int,
+    ): Double {
+        if (extremes.size < requiredExtremes) return 0.0
 
-    private fun calculateConfidenceScore(extremes: List<Triple<Int, Double, Long>>, isVertical: Boolean): Double {
-        if (extremes.size < getRequiredExtremes()) return 0.0
-
-        val sortedExtremes = extremes.sortedBy { it.first }
-
-        val recent = sortedExtremes.takeLast(getRequiredExtremes())
+        val recent = extremes.sortedBy { it.first }.takeLast(requiredExtremes)
 
         val avgAmplitude = recent.map { abs(it.second) }.average()
         val amplitudeFactor = min(1.0, avgAmplitude / 600)
-
-        val rhythmFactor = calculateRhythmConsistency()
+        val rhythmFactor = calculateRhythmConsistencyLocked()
 
         val signs = recent.map { if (it.second > 0) 1 else -1 }
         val alternating = (1 until signs.size).all { signs[it] != signs[it - 1] }
         val alternationFactor = if (alternating) 1.0 else 0.5
 
         val isolationFactor = if (isVertical) {
-            val vertAmplitude = recent.map { abs(it.second) }.average()
             val horizVals = horizontalBuffer.takeLast(recent.size * 2)
-            val horizAmplitude = horizVals.map { abs(it) }.average()
-            min(1.0, vertAmplitude / (horizAmplitude + 0.1) * 1.2)
+            val horizAmplitude = if (horizVals.isEmpty()) 0.0 else horizVals.map { abs(it) }.average()
+            min(1.0, avgAmplitude / (horizAmplitude + 0.1) * 1.2)
         } else {
-            val horizAmplitude = recent.map { abs(it.second) }.average()
             val vertVals = verticalBuffer.takeLast(recent.size * 2)
-            val vertAmplitude = vertVals.map { abs(it) }.average()
-            min(1.0, horizAmplitude / (vertAmplitude + 0.1) * 1.2)
+            val vertAmplitude = if (vertVals.isEmpty()) 0.0 else vertVals.map { abs(it) }.average()
+            min(1.0, avgAmplitude / (vertAmplitude + 0.1) * 1.2)
         }
 
         return (
             amplitudeFactor * 0.4 +
-            rhythmFactor * 0.2 +
-            alternationFactor * 0.2 +
-            isolationFactor * 0.2
-        )
+                rhythmFactor * 0.2 +
+                alternationFactor * 0.2 +
+                isolationFactor * 0.2
+            )
     }
 
-    private fun getRequiredExtremes(): Int {
+    private fun getRequiredExtremesLocked(): Int {
         if (movementSpeedIntervals.isEmpty()) return MIN_REQUIRED_EXTREMES
-
         val avgInterval = movementSpeedIntervals.average()
-        Log.d(TAG, "Average movement interval: $avgInterval ms")
-
-        return if (avgInterval < FAST_MOVEMENT_THRESHOLD) {
-            MAX_REQUIRED_EXTREMES
-        } else {
-            MIN_REQUIRED_EXTREMES
-        }
+        return if (avgInterval < FAST_MOVEMENT_THRESHOLD) MAX_REQUIRED_EXTREMES else MIN_REQUIRED_EXTREMES
     }
 
-    private fun detectGestures(): Boolean? {
-        val requiredExtremes = getRequiredExtremes()
-        Log.d(TAG, "Current required extremes: $requiredExtremes")
+    private fun detectGestures(): Boolean? = synchronized(lock) {
+        pruneOldExtremesLocked(System.currentTimeMillis())
+        val requiredExtremes = getRequiredExtremesLocked()
 
         if (verticalPeaks.size + verticalTroughs.size >= requiredExtremes) {
-            val allExtremes = (verticalPeaks + verticalTroughs).sortedBy { it.first }
-
-            val confidence = calculateConfidenceScore(allExtremes, isVertical = true)
-
-            Log.d(TAG, "Vertical motion confidence: $confidence (need $minConfidenceThreshold)")
-
+            val allExtremes = verticalPeaks + verticalTroughs
+            val confidence = calculateConfidenceScoreLocked(allExtremes, isVertical = true, requiredExtremes)
             if (confidence >= minConfidenceThreshold) {
                 Log.d(TAG, "\"Yes\" Gesture Detected (confidence: $confidence, extremes: ${allExtremes.size}/$requiredExtremes)")
                 return true
@@ -381,22 +383,18 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
         }
 
         if (horizontalPeaks.size + horizontalTroughs.size >= requiredExtremes) {
-            val allExtremes = (horizontalPeaks + horizontalTroughs).sortedBy { it.first }
-
-            val confidence = calculateConfidenceScore(allExtremes, isVertical = false)
-
-            Log.d(TAG, "Horizontal motion confidence: $confidence (need $minConfidenceThreshold)")
-
+            val allExtremes = horizontalPeaks + horizontalTroughs
+            val confidence = calculateConfidenceScoreLocked(allExtremes, isVertical = false, requiredExtremes)
             if (confidence >= minConfidenceThreshold) {
                 Log.d(TAG, "\"No\" Gesture Detected (confidence: $confidence, extremes: ${allExtremes.size}/$requiredExtremes)")
                 return false
             }
         }
 
-        return null
+        null
     }
 
-    private fun clearData() {
+    private fun clearDataLocked() {
         horizontalBuffer.clear()
         verticalBuffer.clear()
         horizontalPeaks.clear()
@@ -408,6 +406,7 @@ fun startDetection(doNotStop: Boolean = false, onGestureDetected: (Boolean) -> U
         horizontalIncreasing = null
         verticalIncreasing = null
         lastPeakTime = 0
+        sampleIndex = 0
         significantMotion = false
         lastSignificantMotionTime = 0L
     }

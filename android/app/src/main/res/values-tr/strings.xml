@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">Ofset bulundu, lütfen Bluetooth sürecini yeniden başlatın</string>
     <string name="digital_assistant">Dijital Asistan</string>
     <string name="on">Açık</string>
-    <string name="camera_remote">Kamera Uzaktan Kumandası</string>
-    <string name="camera_control">Kamera Kontrolü</string>
-    <string name="camera_control_description">Bir Kez Bas veya Basılı Tut kullanarak fotoğraf çekin, kaydı başlatın veya durdurun ve daha fazlasını yapın. Kamera işlemleri için AirPods kullanırken, Bir Kez Bas\'ı seçerseniz, medya kontrol hareketleri kullanılamaz ve Basılı Tut\'u seçerseniz, dinleme modu ve Dijital Asistan hareketleri kullanılamaz.</string>
-    <string name="camera_control_app_description">Kamera algılama için özel uygulama paketi ayarlayın</string>
-    <string name="set_custom_camera_package">Özel Kamera uygulama kimliğini ayarla</string>
-    <string name="enter_custom_camera_package">Kamera uygulamasının uygulama kimliğini girin:</string>
-    <string name="custom_camera_package">Özel Kamera uygulama kimliği</string>
-    <string name="custom_camera_package_set_success">Özel kamera uygulama kimliği başarıyla ayarlandı</string>
-    <string name="app_listener_service_label">Kamera dinleyicisi</string>
-    <string name="app_listener_service_description">Kamera aktif olduğunda algılamak ve AirPods\'ta kamera kontrolünü etkinleştirmek için pro dinleyici servisi.</string>
     <string name="open_source_licenses">Açık Kaynak Lisansları</string>
     <string name="hearing_test">İşitme Testini Güncelle</string>
     <string name="update_hearing_test">İşitme Testi Sonucunu Güncelle</string>

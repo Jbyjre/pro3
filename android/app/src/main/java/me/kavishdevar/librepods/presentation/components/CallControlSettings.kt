@@ -39,8 +39,8 @@ fun CallControlSettings(
     val pressOnceText = stringResource(R.string.press_once)
     val pressTwiceText = stringResource(R.string.press_twice)
 
-    var singlePressAction by remember { mutableStateOf(if (flipped) pressTwiceText else pressOnceText) }
-    var doublePressAction by remember { mutableStateOf(if (flipped) pressOnceText else pressTwiceText) }
+    val singlePressAction = if (flipped) pressTwiceText else pressOnceText
+    val doublePressAction = if (flipped) pressOnceText else pressTwiceText
 
     val muteUnmuteText = stringResource(R.string.mute_unmute)
     val hangUpText = stringResource(R.string.hang_up)

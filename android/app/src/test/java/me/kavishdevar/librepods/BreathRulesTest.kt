@@ -27,4 +27,12 @@ class BreathRulesTest {
         assertEquals(30_000L, BreathRules.decode(BreathRules.encode(mapOf("a" to AppRule(durationMs = 600_000)))).getValue("a").durationMs)
         assertEquals(2_000L, BreathRules.decode("""{"a":{"ms":5}}""").getValue("a").durationMs)
     }
+
+    @Test fun corruptOrNonPositiveDurationIsIgnoredInsteadOfForcedToTwoSeconds() {
+        assertTrue(BreathRules.decode("""{"a":{"ms":0}}""").isEmpty())
+        assertTrue(BreathRules.decode("""{"a":{"ms":-500}}""").isEmpty())
+        val decoded = BreathRules.decode("""{"a":{"ms":"bad","mode":"every"}}""")
+        assertEquals(PauseMode.EveryTime, decoded.getValue("a").mode)
+        assertNull(decoded.getValue("a").durationMs)
+    }
 }

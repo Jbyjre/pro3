@@ -33,24 +33,22 @@ fun DeviceInfoCard() {
             enabled = false
         )
 
-        StyledListItem(
-            name = stringResource(R.string.xposed_available),
-            description = if (XposedState.isAvailable) {
-                stringResource(R.string.yes)
-            } else {
-                stringResource(R.string.no)
-            },
-            enabled = false
-        )
+        if (XposedState.isAvailable) {
+            StyledListItem(
+                name = stringResource(R.string.xposed_available),
+                description = stringResource(R.string.yes),
+                enabled = false
+            )
 
-        StyledListItem(
-            name = stringResource(R.string.app_enabled_in_xposed),
-            description = if (XposedState.bluetoothScopeEnabled) {
-                stringResource(R.string.yes)
-            } else {
-                stringResource(R.string.no)
-            },
-            enabled = false
-        )
+            StyledListItem(
+                name = stringResource(R.string.app_enabled_in_xposed),
+                description = if (XposedState.bluetoothScopeEnabled) {
+                    stringResource(R.string.yes)
+                } else {
+                    stringResource(R.string.no)
+                },
+                enabled = false
+            )
+        }
     }
 }

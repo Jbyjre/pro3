@@ -23,7 +23,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.withFrameNanos
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,14 +101,13 @@ object PowerPlan {
         if (background && chosen == HeartPace.Continuous && (level == Level.Saver || !screenOn)) HeartPace.Smart else chosen
 
     /**
-     * Waits about [ms] and returns on the screen's next frame, so a paced animation still lands on
-     * the display's rhythm (no judder) while the phone sleeps in between.
+     * Waits about [ms] and returns on the screen's next vsync, so a paced animation lands evenly on
+     * 60 Hz and 120 Hz displays without waking every frame while sleeping in between.
      */
     suspend fun nextFrame(ms: Long) {
-        // A little less than the frame time: the wait for the next frame makes up the rest.
-        val sleep = ms - 10L
+        val sleep = ms - 4L
         if (sleep > 0L) delay(sleep)
-        withFrameMillis { }
+        withFrameNanos { }
     }
 
     // ---- Watching the phone ----
@@ -177,8 +176,8 @@ object PowerPlan {
             _level.value = next
             MusicPulse.replan(context)
         }
-        // The glass's lighter recipe follows the same signs, in the overlays too (not only in the app).
-        GlassBudget.set(saving, thermal)
+        // The glass's lighter recipe follows the same signs, including low-battery Saver, in overlays too.
+        GlassBudget.set(saving, thermal, next == Level.Saver)
     }
 
     /** Tests and screenshots. */

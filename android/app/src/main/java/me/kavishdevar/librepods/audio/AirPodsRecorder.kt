@@ -30,6 +30,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 
 /**
  * Records straight from the AirPods' microphones over their own link (AACP message 0x58),
@@ -39,6 +41,9 @@ import java.nio.ByteOrder
  */
 object AirPodsRecorder {
     const val OPCODE: Byte = 0x58
+
+    /** Default sample rate matching csd-0 (0xF8 0xE6 0x30 0x00 -> AAC-ELD 48 kHz mono). */
+    const val DEFAULT_SAMPLE_RATE = 48_000
 
     /** Body to start the microphone stream (after the 04 00 04 00 header). */
     val START = byteArrayOf(OPCODE, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x82.toByte(), 0x00, 0x00, 0x00, 0x04, 0x96.toByte(), 0x00)
@@ -55,47 +60,149 @@ object AirPodsRecorder {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "pro-recorder").apply { isDaemon = true } }
+    private val pendingPackets = LinkedBlockingQueue<ByteArray>(256)
+    private val lock = Any()
+    @Volatile private var active = false
     private var decoder: EldDecoder? = null
     private var writer: WavWriter? = null
+    private var currentFile: File? = null
+    private var wroteAudioBytes = 0L
 
     fun folder(context: Context): File = File(context.filesDir, "recordings").apply { mkdirs() }
 
     fun recordings(context: Context): List<File> =
-        folder(context).listFiles { f -> f.extension == "wav" }.orEmpty().sortedByDescending { it.lastModified() }
+        folder(context).listFiles { f -> f.extension == "wav" && f.length() > 44L }
+            .orEmpty()
+            .sortedByDescending { it.lastModified() }
 
-    @Synchronized
-    fun begin(context: Context): File? = try {
-        val file = File(folder(context), "Recording ${java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())}.wav")
-        decoder = EldDecoder()
-        writer = WavWriter(file)
-        _state.value = State(recording = true, startedAt = System.currentTimeMillis(), file = file)
-        file
-    } catch (e: Exception) {
-        Log.e("AirPodsRecorder", "Couldn't start", e)
-        end()
-        _state.value = State(error = "Couldn't start the recorder on this phone: ${e.message}")
-        null
+    /** Reads the actual WAV byte rate from the header (bytes 28..31) so duration matches any firmware sample rate. */
+    fun durationSeconds(file: File): Long {
+        val dataBytes = (file.length() - 44L).coerceAtLeast(0L)
+        if (dataBytes <= 0L) return 0L
+        val byteRate = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (raf.length() < 32L) return@use 0
+                raf.seek(28)
+                val buf = ByteArray(4)
+                raf.readFully(buf)
+                ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN).int
+            }
+        }.getOrDefault(0).takeIf { it in 16_000..768_000 } ?: (DEFAULT_SAMPLE_RATE * 2)
+        return dataBytes / byteRate
     }
 
-    @Synchronized
+    /** Starts a recording session; safe to call from IO (closes any previous active session first). */
+    fun begin(context: Context): File? = synchronized(lock) {
+        if (active || decoder != null || writer != null) {
+            closeSessionLocked(deleteIfEmpty = true)
+        }
+        pendingPackets.clear()
+        try {
+            val file = File(
+                folder(context),
+                "Recording ${java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())}.wav",
+            )
+            val d = EldDecoder()
+            val w = WavWriter(file, sampleRate = DEFAULT_SAMPLE_RATE, channels = 1)
+            decoder = d
+            writer = w
+            currentFile = file
+            wroteAudioBytes = 0L
+            active = true
+            _state.value = State(recording = true, startedAt = System.currentTimeMillis(), file = file)
+            file
+        } catch (e: Exception) {
+            Log.e("AirPodsRecorder", "Couldn't start", e)
+            closeSessionLocked(deleteIfEmpty = true)
+            _state.value = State(error = "Couldn't start the recorder on this phone: ${e.message}")
+            null
+        }
+    }
+
+    /** Stops recording cleanly off the caller's thread if needed, flushing queued audio frames first. */
     fun end() {
-        try { writer?.close() } catch (_: Exception) {}
-        try { decoder?.close() } catch (_: Exception) {}
-        writer = null
-        decoder = null
+        active = false
         _state.update { it.copy(recording = false) }
+        worker.execute {
+            synchronized(lock) {
+                drainQueueLocked()
+                closeSessionLocked(deleteIfEmpty = true)
+            }
+        }
     }
 
-    /** A 0x58 packet (with the 04 00 04 00 header) from the AirPods. */
-    @Synchronized
+    /** Synchronous stop for service teardown so headers are guaranteed finalized before exit. */
+    fun endBlocking() {
+        active = false
+        _state.update { it.copy(recording = false) }
+        synchronized(lock) {
+            drainQueueLocked()
+            closeSessionLocked(deleteIfEmpty = true)
+        }
+    }
+
+    /** A 0x58 packet (with the 04 00 04 00 header) from the AirPods. Never blocks the Bluetooth read loop. */
     fun onPacket(packet: ByteArray) {
+        if (!active) return
+        if (!pendingPackets.offer(packet)) {
+            pendingPackets.poll()
+            pendingPackets.offer(packet)
+        }
+        worker.execute {
+            synchronized(lock) {
+                drainQueueLocked()
+            }
+        }
+    }
+
+    private fun drainQueueLocked() {
         val d = decoder ?: return
         val w = writer ?: return
-        val frames = parseFrames(packet)
-        for (au in frames) {
-            try { d.decode(au) { pcm -> w.write(pcm) } } catch (e: Exception) { Log.w("AirPodsRecorder", "decode: ${e.message}") }
+        while (true) {
+            val pkt = pendingPackets.poll() ?: break
+            val frames = parseFrames(pkt)
+            for (au in frames) {
+                try {
+                    d.decode(au) { pcm, sampleRate, channels ->
+                        w.updateFormat(sampleRate, channels)
+                        w.write(pcm)
+                        wroteAudioBytes += pcm.size
+                    }
+                } catch (e: Exception) {
+                    Log.w("AirPodsRecorder", "decode: ${e.message}")
+                }
+            }
+            if (frames.isNotEmpty()) _state.update { it.copy(frames = it.frames + frames.size) }
         }
-        if (frames.isNotEmpty()) _state.update { it.copy(frames = it.frames + frames.size) }
+    }
+
+    private fun closeSessionLocked(deleteIfEmpty: Boolean) {
+        active = false
+        try {
+            val d = decoder
+            val w = writer
+            if (d != null && w != null) {
+                d.drainEos { pcm, sampleRate, channels ->
+                    w.updateFormat(sampleRate, channels)
+                    w.write(pcm)
+                    wroteAudioBytes += pcm.size
+                }
+            }
+        } catch (_: Exception) {}
+        try { writer?.close() } catch (_: Exception) {}
+        try { decoder?.close() } catch (_: Exception) {}
+        val file = currentFile
+        val empty = wroteAudioBytes <= 0L
+        writer = null
+        decoder = null
+        currentFile = null
+        wroteAudioBytes = 0L
+        pendingPackets.clear()
+        if (deleteIfEmpty && empty && file != null) {
+            runCatching { file.delete() }
+        }
+        _state.update { it.copy(recording = false, file = if (deleteIfEmpty && empty) null else it.file) }
     }
 
     /** Access units in a microphone packet: from byte 22, repeated (timestamp u32 LE, length u8, data). */
@@ -116,58 +223,93 @@ object AirPodsRecorder {
     }
 }
 
-/** AAC-ELD decoder configured the way the AirPods' microphone stream is encoded. */
+/** AAC-ELD decoder configured to match the AirPods' 48 kHz mono ELD stream, tracking real codec output format. */
 class EldDecoder : AutoCloseable {
     private val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val info = MediaCodec.BufferInfo()
+    var outputSampleRate: Int = AirPodsRecorder.DEFAULT_SAMPLE_RATE
+        private set
+    var outputChannels: Int = 1
+        private set
 
     init {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 64_000, 1)
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AirPodsRecorder.DEFAULT_SAMPLE_RATE, 1)
         format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectELD)
+        // ISO/IEC 14496-3 AudioSpecificConfig: objectType=39 (AAC-ELD), freqIndex=3 (48 kHz), channels=1.
         format.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf(0xF8.toByte(), 0xE6.toByte(), 0x30, 0x00)))
         codec.configure(format, null, null, 0)
         codec.start()
     }
 
-    fun decode(accessUnit: ByteArray, onPcm: (ByteArray) -> Unit) {
+    fun decode(accessUnit: ByteArray, onPcm: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit) {
         val input = codec.dequeueInputBuffer(10_000)
         if (input >= 0) {
             codec.getInputBuffer(input)?.apply { clear(); put(accessUnit) }
             codec.queueInputBuffer(input, 0, accessUnit.size, 0, 0)
         }
+        drainOutputs(onPcm, waitUs = 0)
+    }
+
+    fun drainEos(onPcm: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit) {
+        val input = codec.dequeueInputBuffer(5_000)
+        if (input >= 0) {
+            codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            drainOutputs(onPcm, waitUs = 5_000)
+        }
+    }
+
+    private fun drainOutputs(onPcm: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit, waitUs: Long) {
         while (true) {
-            val output = codec.dequeueOutputBuffer(info, 0)
+            val output = codec.dequeueOutputBuffer(info, waitUs)
             if (output < 0) {
-                if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+                if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        outputSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        outputChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                    }
+                    continue
+                }
                 break
             }
-            val buffer = codec.getOutputBuffer(output) ?: break
-            val pcm = ByteArray(info.size)
-            buffer.position(info.offset)
-            buffer.limit(info.offset + info.size)
-            buffer.get(pcm)
+            val buffer = codec.getOutputBuffer(output)
+            val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            if (buffer != null && info.size > 0) {
+                val pcm = ByteArray(info.size)
+                buffer.position(info.offset)
+                buffer.limit(info.offset + info.size)
+                buffer.get(pcm)
+                onPcm(pcm, outputSampleRate, outputChannels)
+            }
             codec.releaseOutputBuffer(output, false)
-            onPcm(pcm)
+            if (eos) break
         }
     }
 
     override fun close() {
-        codec.stop()
-        codec.release()
+        try { codec.stop() } catch (_: Exception) {}
+        try { codec.release() } catch (_: Exception) {}
     }
 }
 
-/** 16-bit mono PCM to a WAV file; the header sizes are filled in on close. */
-class WavWriter(file: File, private val sampleRate: Int = 64_000) : AutoCloseable {
+/** 16-bit PCM to a WAV file; final sample rate, channel count, and header sizes are filled in on close. */
+class WavWriter(
+    file: File,
+    private var sampleRate: Int = AirPodsRecorder.DEFAULT_SAMPLE_RATE,
+    private var channels: Int = 1,
+) : AutoCloseable {
     private val raf = RandomAccessFile(file, "rw")
     private var dataSize = 0L
 
     init {
-        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        h.put("RIFF".toByteArray()).putInt(0).put("WAVE".toByteArray())
-        h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
-        h.put("data".toByteArray()).putInt(0)
-        raf.write(h.array())
+        raf.write(buildHeader(sampleRate, channels, 0L))
+    }
+
+    fun updateFormat(newSampleRate: Int, newChannels: Int) {
+        if (newSampleRate in 8_000..192_000) sampleRate = newSampleRate
+        if (newChannels in 1..2) channels = newChannels
     }
 
     fun write(pcm: ByteArray) {
@@ -176,9 +318,27 @@ class WavWriter(file: File, private val sampleRate: Int = 64_000) : AutoCloseabl
     }
 
     override fun close() {
-        val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-        raf.seek(4); raf.write(b.putInt(0, (36 + dataSize).toInt()).array())
-        raf.seek(40); raf.write(b.putInt(0, dataSize.toInt()).array())
+        raf.seek(0)
+        raf.write(buildHeader(sampleRate, channels, dataSize))
         raf.close()
+    }
+
+    companion object {
+        fun buildHeader(sampleRate: Int, channels: Int, dataSize: Long): ByteArray {
+            val blockAlign = (channels * 2).toShort()
+            val byteRate = sampleRate * channels * 2
+            val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            h.put("RIFF".toByteArray()).putInt((36 + dataSize).toInt()).put("WAVE".toByteArray())
+            h.put("fmt ".toByteArray())
+                .putInt(16)
+                .putShort(1) // PCM
+                .putShort(channels.toShort())
+                .putInt(sampleRate)
+                .putInt(byteRate)
+                .putShort(blockAlign)
+                .putShort(16)
+            h.put("data".toByteArray()).putInt(dataSize.toInt())
+            return h.array()
+        }
     }
 }

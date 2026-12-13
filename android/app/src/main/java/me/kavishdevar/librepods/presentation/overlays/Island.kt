@@ -204,6 +204,7 @@ internal class IslandController(private val context: Context) {
         if (window.isShowing) {
             // Measured from the latest event, so a busy island isn't mistaken for a stuck one.
             shownAt = android.os.SystemClock.elapsedRealtime()
+            window.setTouchable(true)
             phase.value = if (wantsExpanded) IslandPhase.Expanded else
                 if (phase.value == IslandPhase.Leaving) IslandPhase.Compact else phase.value
             return
@@ -241,11 +242,15 @@ internal class IslandController(private val context: Context) {
      */
     private fun setPhase(p: IslandPhase) {
         phase.value = p
-        if (p != IslandPhase.Leaving) return
-        val gen = generation.intValue
-        main.postDelayed({
-            if (window.isShowing && phase.value == IslandPhase.Leaving && generation.intValue == gen) window.dismiss()
-        }, LEAVE_TIMEOUT_MS)
+        if (p == IslandPhase.Leaving) {
+            window.setTouchable(false)
+            val gen = generation.intValue
+            main.postDelayed({
+                if (window.isShowing && phase.value == IslandPhase.Leaving && generation.intValue == gen) window.dismiss()
+            }, LEAVE_TIMEOUT_MS)
+        } else {
+            window.setTouchable(true)
+        }
     }
 }
 
@@ -278,8 +283,8 @@ internal class IslandGeometry(
     private val screen = GlintOverlays.screenSize(context)
     /** Distance kept from the screen's sides: more on a curved screen (the Pixel 6 Pro; PhoneProfile). */
     private val edge = me.kavishdevar.librepods.services.PhoneProfile.edgeDp
-    val margin = dp(22f)
-    val shadowDrop = dp(16f)
+    val margin = if (iphone) dp(10f) else dp(22f)
+    val shadowDrop = if (iphone) dp(4f) else dp(16f)
     val tiny = dp(34f)
     /**
      * Around the camera, the top of the island is the camera's own band (the Dynamic Island's
@@ -346,8 +351,9 @@ internal class IslandGeometry(
     val seedTop = restTop
     val seedDx = 0f
     private val below = margin + shadowDrop
+    // In iPhone style there is no external bubble or wide drop shadow, so keep the compact window tight.
     val compactWindow = IntSize(
-        (compactMainW + satGap + satD + margin * 2).roundToInt(),
+        (compactMainW + (if (iphone) 0f else satGap + satD) + margin * 2).roundToInt(),
         (restTop + compactH + below).roundToInt()
     )
     val expandedWindow = IntSize(
@@ -394,23 +400,25 @@ private fun IslandHostContent(
     val playingNow by NowPlaying.state.collectAsState()
     // Every touch inside the island restarts its stay timer, so it never leaves mid-use.
     var touches by remember { mutableIntStateOf(0) }
-    val reduceMotion = remember { GlintComfort.reduceMotion(context) }
-    val reduceTransparency = remember { GlintComfort.reduceTransparency(context) }
-    val light by rememberTiltLight(GlintComfort.tiltLight(context))
-    // The same lighter glass as the app on Battery Saver or a hot phone (checked as it appears).
-    LaunchedEffect(Unit) { me.kavishdevar.librepods.services.PowerPlan.recheck(context) }
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+    val reduceTransparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     // The iPhone's island is black in light and dark alike, so its words are always light.
     val iphone = geometry.iphone
+    // Only acquire the gravity sensor for glass islands; opaque black iPhone islands don't draw tilt sheen.
+    val tiltEnabled = !iphone && me.kavishdevar.librepods.presentation.glint.rememberTiltLightEnabled()
+    val lightState = rememberTiltLight(tiltEnabled)
+    // The same lighter glass as the app on Battery Saver or a hot phone (checked as it appears).
+    LaunchedEffect(Unit) { me.kavishdevar.librepods.services.PowerPlan.recheck(context) }
     val look = remember(dark, iphone) { GlassLooks.island(density, dark || iphone) }
-    // Apple's key line: only on a dark background, as strong as the Dynamic Island's own (its Glow choice).
+    // Apple's key line: visible on dark backgrounds so the black pill separates cleanly from dark apps.
     val glassEdge = remember { IslandPrefs.edge(prefs) == me.kavishdevar.librepods.services.IslandSpec.Edge.Glass }
     val keyline = remember(dark, iphone) {
-        val glow = 0.25f
+        val glow = if (dark) 1.0f else 0.25f
         if (!iphone) 0f else if (glassEdge) me.kavishdevar.librepods.services.IslandSpec.glassRimAlpha(dark, glow)
         else me.kavishdevar.librepods.services.IslandSpec.keylineAlpha(dark, glow)
     }
-    val ringTrack = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
+    val ringTrack = if (look.dark) Color(0x33FFFFFF) else Color(0x1F000000)
 
     // The iPhone's island is opaque: no blur behind it (also lighter work for the phone).
     val useBlur = blurAllowed && !reduceTransparency && !iphone
@@ -452,6 +460,7 @@ private fun IslandHostContent(
     val soft = if (reduceMotion) tween<Float>(160) else spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
 
     LaunchedEffect(phase, generation) {
+        me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
         when (phase) {
             IslandPhase.Compact -> {
                 coroutineScope {
@@ -462,6 +471,7 @@ private fun IslandHostContent(
                     launch { delay(if (reduceMotion) 0 else 110); split.animateTo(geometry.restSplit, soft) }
                 }
                 onWindowSize(geometry.compactWindow)
+                me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
             }
             IslandPhase.Expanded -> {
                 onWindowSize(geometry.expandedWindow)
@@ -474,14 +484,17 @@ private fun IslandHostContent(
                     launch { expand.animateTo(1f, morph) }
                     launch { delay(if (reduceMotion) 0 else 40); expandH.animateTo(1f, morphH) }
                 }
+                me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
             }
             IslandPhase.Leaving -> {
+                val leaveDelay = if (reduceMotion || expand.value < 0.05f) 0L else 60L
                 coroutineScope {
                     launch { split.animateTo(0f, soft) }
                     launch { expand.animateTo(0f, close) }
                     launch { expandH.animateTo(0f, close) }
-                    launch { delay(if (reduceMotion) 0 else 60); appear.animateTo(0f, close) }
+                    launch { if (leaveDelay > 0L) delay(leaveDelay); appear.animateTo(0f, close) }
                 }
+                me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
                 onGone()
             }
         }
@@ -494,9 +507,13 @@ private fun IslandHostContent(
         if (heartOpen) {
             onWindowSize(geometry.detailWindow)
             awaitWindow(geometry.detailWindow.height)
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
             grow.animateTo(1f, morphH)
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
         } else if (grow.value > 0f) {
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
             grow.animateTo(0f, morphH)
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
             if (currentPhase == IslandPhase.Expanded) onWindowSize(geometry.expandedWindow)
         }
     }
@@ -526,6 +543,7 @@ private fun IslandHostContent(
         LaunchedEffect(ringing?.ringing) { if (ringing?.ringing != true && phase != IslandPhase.Leaving) { delay(250); onPhase(IslandPhase.Leaving) } }
     }
 
+    val compactActive = phase == IslandPhase.Compact
     val satelliteContent: @Composable () -> Unit = {
         when (event) {
             is IslandEvent.ListeningMode -> ListeningModeGlyph(event.mode, look.content, size = 22.dp)
@@ -533,10 +551,10 @@ private fun IslandHostContent(
             is IslandEvent.Problem -> Text("!", style = TextStyle(color = GlintColors.Amber, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = glintFontFamily))
             IslandEvent.TimerDone -> {
                 val phoneNow by me.kavishdevar.librepods.services.PhoneStatus.state.collectAsState()
-                BatteryRing(phoneNow.level.takeIf { phoneNow.known }, phoneNow.charging, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp)
+                BatteryRing(phoneNow.level.takeIf { phoneNow.known }, phoneNow.charging, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp, active = compactActive)
             }
-            is IslandEvent.Charging -> BatteryRing(if (snapshot.budsCharging) snapshot.budsLevel else snapshot.case, true, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp)
-            is IslandEvent.LowBattery -> BatteryRing(event.level, false, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp)
+            is IslandEvent.Charging -> BatteryRing(if (snapshot.budsCharging) snapshot.budsLevel else snapshot.case, true, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp, active = compactActive)
+            is IslandEvent.LowBattery -> BatteryRing(event.level, false, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp, active = compactActive)
             is IslandEvent.Heart -> {
                 val hr by HeartRate.state.collectAsState()
                 HeartGlyph(hr.bpm, look.content, size = 20.dp, reduceMotion = reduceMotion)
@@ -545,10 +563,10 @@ private fun IslandHostContent(
             // the listening-mode symbol and must not catch taps there.
             is IslandEvent.Music, is IslandEvent.BudOut, IslandEvent.BothIn -> PlayPauseButton(
                 playing = playingNow.playing, color = look.content, size = 36.dp, glyph = 17.dp, reduceMotion = reduceMotion,
-                enabled = phase == IslandPhase.Compact,
+                enabled = compactActive,
                 onClick = { touches++; haptics.tick(); NowPlaying.playPause(context) },
             )
-            else -> BatteryRing(snapshot.budsLevel, snapshot.budsCharging, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp)
+            else -> BatteryRing(snapshot.budsLevel, snapshot.budsCharging, size = 30.dp, stroke = 3.dp, track = ringTrack, label = look.content, labelSize = 10.sp, active = compactActive)
         }
     }
     val heartNow by HeartRate.state.collectAsState()
@@ -615,6 +633,7 @@ private fun IslandHostContent(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if (currentPhase == IslandPhase.Leaving) return@awaitEachGesture
                     // Only the island itself counts: a touch in the see-through margin around it
                     // (room for its shadow and springy overshoot) does nothing.
                     val f = frame(size.width.toFloat())
@@ -627,6 +646,7 @@ private fun IslandHostContent(
                     touches++
                     touch = down.position
                     press = 1f
+                    me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
                     if (!reduceMotion) touchScope.launch { squish.animateTo(0.965f, spring(0.8f, 900f)) }
                     var totalY = 0f
                     var totalX = 0f
@@ -650,7 +670,7 @@ private fun IslandHostContent(
                     // Hold (half a second, without moving) opens Glint.
                     val lifted = withTimeoutOrNull(LONG_PRESS_MS) { track(); true } ?: false
                     var opened = false
-                    if (!lifted && !moved) {
+                    if (!lifted && !moved && currentPhase != IslandPhase.Leaving) {
                         opened = true
                         haptics.expand()
                         GlintOverlays.openApp(context)
@@ -659,8 +679,8 @@ private fun IslandHostContent(
                     if (!lifted) track()
                     press = 0f
                     touch = null
-                    if (opened) {
-                        // Already handled.
+                    if (opened || currentPhase == IslandPhase.Leaving) {
+                        // Already handled or dismissing.
                     } else if (dragY < -28f * density) {
                         haptics.dismiss()
                         onPhase(IslandPhase.Leaving)
@@ -671,12 +691,19 @@ private fun IslandHostContent(
                         // The glance has nothing to shrink to: a tap beside its controls tucks it away.
                         haptics.dismiss()
                         onPhase(IslandPhase.Leaving)
-                    } else if (!moved && currentPhase != IslandPhase.Leaving) {
+                    } else if (!moved) {
                         onPhase(if (currentPhase == IslandPhase.Expanded) IslandPhase.Compact else IslandPhase.Expanded)
                     }
                     dragY = 0f
-                    touchScope.launch { squish.animateTo(1f, if (reduceMotion) tween(120) else spring(0.42f, 420f)) }
-                    touchScope.launch { pull.animateTo(0f, if (reduceMotion) tween(120) else spring(0.5f, 380f)) }
+                    touchScope.launch {
+                        coroutineScope {
+                            launch { squish.animateTo(1f, if (reduceMotion) tween(120) else spring(0.42f, 420f)) }
+                            launch { pull.animateTo(0f, if (reduceMotion) tween(120) else spring(0.5f, 380f)) }
+                        }
+                        if (currentPhase != IslandPhase.Leaving) {
+                            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
+                        }
+                    }
                 }
             }
             .semantics {
@@ -728,7 +755,7 @@ private fun IslandHostContent(
                     bounds = if (satVisible) Rect(f.main.left, f.main.top, satRect.right, f.main.bottom) else f.main,
                     cornerRadius = f.radius,
                     look = look,
-                    light = light,
+                    light = lightState.value,
                     blur = null,
                     touch = touch,
                     touchStrength = press,
@@ -740,7 +767,9 @@ private fun IslandHostContent(
             }
     ) {
         // Compact content: tiny buds on the left, title/subtitle; satellite glyph on the right.
+        val compactMaxW = (geometry.compactMainW - geometry.compactH * 1.9f).roundToInt().coerceAtLeast(0)
         IslandLayout(
+            compactMaxWidth = compactMaxW,
             expandedWidth = geometry.expandedW.roundToInt(),
             expandedHeight = { expandedHeight().roundToInt() },
             frameProvider = { frame(it) },
@@ -840,6 +869,7 @@ internal data class IslandFrame(
 /** Places the three content groups exactly where the current frame's shapes are. */
 @Composable
 private fun IslandLayout(
+    compactMaxWidth: Int,
     expandedWidth: Int,
     expandedHeight: () -> Int,
     frameProvider: (Float) -> IslandFrame,
@@ -853,10 +883,14 @@ private fun IslandLayout(
     /** Where opened content starts: below the camera's band, or at the top (music wraps round the camera). */
     expandedBand: Float = cameraBand,
 ) {
-    /** A blur for content that's [gone] (0 = sharp, 1 = fully out of focus), or none when it's sharp. */
-    fun androidx.compose.ui.graphics.GraphicsLayerScope.focus(gone: Float) {
+    /** A blur for content that's [gone] (0 = sharp, 1 = fully out of focus), skipped when invisible. */
+    fun androidx.compose.ui.graphics.GraphicsLayerScope.focus(gone: Float, visibleAlpha: Float) {
+        if (!blurMorph || visibleAlpha <= 0.001f) {
+            renderEffect = null
+            return
+        }
         val r = gone.coerceIn(0f, 1f) * 9f * density
-        renderEffect = if (blurMorph && r > 0.5f) androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Decal) else null
+        renderEffect = if (r > 0.5f) androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Decal) else null
     }
     Layout(
         contents = listOf(compact, satellite, expanded),
@@ -864,21 +898,22 @@ private fun IslandLayout(
     ) { (compactM, satM, expM), constraints ->
         val w = constraints.maxWidth
         val h = constraints.maxHeight
-        val f = frameProvider(w.toFloat())
         val loose = Constraints(maxWidth = w, maxHeight = h)
-        val band = minOf(cameraBand, f.main.height)
-        val rowH = f.main.height - band
-        val c = compactM.map { it.measure(Constraints(maxWidth = (f.main.width - rowH * 0.9f - rowH).roundToInt().coerceAtLeast(0), maxHeight = h)) }
+        val c = compactM.map { it.measure(Constraints(maxWidth = compactMaxWidth.coerceAtMost(w), maxHeight = h)) }
         val s = satM.map { it.measure(loose) }
         val fullH = (expandedHeight() - expandedBand.roundToInt()).coerceAtLeast(1)
         val e = expM.map { it.measure(Constraints.fixed(expandedWidth, fullH)) }
         layout(w, h) {
-            val compactAlpha = (f.appear - 0.55f).coerceAtLeast(0f) / 0.45f * (1f - f.expand * 2.5f).coerceAtLeast(0f)
+            // Read animated frame in placement phase only so spring ticks never trigger re-measure.
+            val f = frameProvider(w.toFloat())
+            val band = minOf(cameraBand, f.main.height)
+            val rowH = f.main.height - band
+            val compactAlpha = ((f.appear - 0.55f).coerceAtLeast(0f) / 0.45f * (1f - f.expand * 2.5f).coerceAtLeast(0f)).coerceIn(0f, 1f)
             c.forEach {
                 it.placeWithLayer(
                     (f.main.left + rowH * 0.32f).roundToInt(),
                     (f.main.top + band + rowH / 2f - it.height / 2f).roundToInt()
-                ) { alpha = compactAlpha; focus(f.expand * 2.5f) }
+                ) { alpha = compactAlpha; focus(f.expand * 2.5f, compactAlpha) }
             }
             s.forEach {
                 it.placeWithLayer(
@@ -905,7 +940,7 @@ private fun IslandLayout(
                 it.placeWithLayer(x0.roundToInt(), y0.roundToInt()) {
                     val t = ((f.expand - 0.25f) / 0.65f).coerceIn(0f, 1f).let { x -> x * x * (3f - 2f * x) }
                     alpha = t
-                    focus(1f - t)
+                    focus(1f - t, t)
                     scaleX = fit; scaleY = fit
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                     // Clipped to the shape (the blur may not spill past it), in the content's own
@@ -964,9 +999,13 @@ private fun ExpandedIslandContent(
     val context = LocalContext.current
     val link by GlintStatus.link.collectAsState()
     val heart by HeartRate.state.collectAsState()
-    // Readings go stale with time even when nothing else changes: look again every few seconds.
+    // Readings go stale with time even when nothing else changes: look again every few seconds while expanded.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(5_000); now = System.currentTimeMillis() } }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        now = System.currentTimeMillis()
+        while (true) { delay(5_000); now = System.currentTimeMillis() }
+    }
     val heartView = remember(heart, link, now) { HeartView.of(heart, link, GlintOverlays.airPodsAudio(context), maxOf(now, System.currentTimeMillis())) }
     val heartBpm = heartView.bpm
     val islandPrefs = remember { IslandPrefs.prefs(context) }
@@ -1032,6 +1071,8 @@ private fun ExpandedIslandContent(
     // from the heart page doesn't replay it.
     val chipBud = remember { androidx.compose.animation.core.Animatable(0f) }
     val chipIn = remember { androidx.compose.animation.core.Animatable(0f) }
+    val chipReady by remember(active) { androidx.compose.runtime.derivedStateOf { active && chipIn.value > 0.9f } }
+    val controlsReady by remember(active, note) { androidx.compose.runtime.derivedStateOf { active && chipIn.value > 0.9f && !note } }
     val view = androidx.compose.ui.platform.LocalView.current
     val hapticsOn = remember { IslandPrefs.haptics(IslandPrefs.prefs(context)) }
     LaunchedEffect(active) {
@@ -1097,7 +1138,7 @@ private fun ExpandedIslandContent(
                 }
             }
             Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (snapshot.headphones) me.kavishdevar.librepods.presentation.glint.HeadphonesArt(104.dp, content)
+                if (snapshot.headphones) me.kavishdevar.librepods.presentation.glint.HeadphonesArt(104.dp, content, spin = active)
                 else IslandPods(budsWidth = 104.dp, play = podsVideo)
                 Spacer(Modifier.weight(1f))
                 // Left, right and case as three rings marked L, R and a case symbol; % under each.
@@ -1105,11 +1146,11 @@ private fun ExpandedIslandContent(
                 val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360
                 if (snapshot.headphones) {
                     // Headphones: one battery, one ring.
-                    PartRing(PartMark.Headphones, snapshot.budsLevel, snapshot.budsCharging, content, secondary, track2)
+                    PartRing(PartMark.Headphones, snapshot.budsLevel, snapshot.budsCharging, content, secondary, track2, active = active)
                 } else Row(horizontalArrangement = Arrangement.spacedBy(if (narrow) 9.dp else 14.dp)) {
-                    PartRing(PartMark.Left, snapshot.left, snapshot.leftCharging, content, secondary, track2)
-                    PartRing(PartMark.Right, snapshot.right, snapshot.rightCharging, content, secondary, track2)
-                    PartRing(PartMark.Case, snapshot.case, snapshot.caseCharging, content, secondary, track2)
+                    PartRing(PartMark.Left, snapshot.left, snapshot.leftCharging, content, secondary, track2, active = active)
+                    PartRing(PartMark.Right, snapshot.right, snapshot.rightCharging, content, secondary, track2, active = active)
+                    PartRing(PartMark.Case, snapshot.case, snapshot.caseCharging, content, secondary, track2, active = active)
                 }
             }
             Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1134,9 +1175,10 @@ private fun ExpandedIslandContent(
                         if (showNote) HeartNote(heartView, content, secondary, dark, reduceMotion, onFix = { heartFix() }, onClose = { onTouch(); note = false })
                         else HeartChip(
                             view = heartView, content = content, secondary = secondary, dark = dark, reduceMotion = reduceMotion,
-                            enabled = active && chipIn.value > 0.9f,
-                            morph = chipIn.value,
-                            bud = chipBud.value,
+                            active = active,
+                            enabled = chipReady,
+                            morph = { chipIn.value },
+                            bud = { chipBud.value },
                             fromX = slotW + with(androidx.compose.ui.platform.LocalDensity.current) { 80.dp.toPx() },
                             onClick = { heartTap() },
                         )
@@ -1150,9 +1192,6 @@ private fun ExpandedIslandContent(
                 // only play/pause, at the right edge; with the heart chip, back and skip bud out
                 // from under it and spread apart as play/pause glides into the middle. While the
                 // heart's note is open they step aside to give it the row.
-                val m = chipIn.value
-                val bud = chipBud.value
-                val ready = active && m > 0.9f && !note
                 Box(
                     Modifier
                         .width(CONTROLS_W * (1f - noteK))
@@ -1183,24 +1222,26 @@ private fun ExpandedIslandContent(
                 ) {
                     val travel = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.toPx() }
                     SkipButton(
-                        next = false, color = content, dark = dark, enabled = ready,
+                        next = false, color = content, dark = dark, enabled = controlsReady,
                         modifier = Modifier.graphicsLayer {
-                            translationX = (1f - m) * (travel * 2f + 3.dp.toPx())
-                            val sc = 0.55f + 0.45f * bud; scaleX = sc; scaleY = sc; alpha = bud
+                            val mm = chipIn.value; val bb = chipBud.value
+                            translationX = (1f - mm) * (travel * 2f + 3.dp.toPx())
+                            val sc = 0.55f + 0.45f * bb; scaleX = sc; scaleY = sc; alpha = bb
                         },
                         glyphAlpha = { ((chipIn.value - 0.3f) / 0.4f).coerceIn(0f, 1f) },
                         onClick = { onTouch(); NowPlaying.skip(context, next = false) },
                     )
                     SkipButton(
-                        next = true, color = content, dark = dark, enabled = ready,
+                        next = true, color = content, dark = dark, enabled = controlsReady,
                         modifier = Modifier.offset(x = 86.dp).graphicsLayer {
-                            translationX = -(1f - m) * 3.dp.toPx()
-                            val sc = 0.55f + 0.45f * bud; scaleX = sc; scaleY = sc; alpha = bud
+                            val mm = chipIn.value; val bb = chipBud.value
+                            translationX = -(1f - mm) * 3.dp.toPx()
+                            val sc = 0.55f + 0.45f * bb; scaleX = sc; scaleY = sc; alpha = bb
                         },
                         glyphAlpha = { ((chipIn.value - 0.3f) / 0.4f).coerceIn(0f, 1f) },
                         onClick = { onTouch(); NowPlaying.skip(context, next = true) },
                     )
-                    Box(Modifier.offset(x = 40.dp).graphicsLayer { translationX = (1f - m) * travel }) {
+                    Box(Modifier.offset(x = 40.dp).graphicsLayer { translationX = (1f - chipIn.value) * travel }) {
                         PlayPauseButton(
                             playing = track.playing, color = content, size = 40.dp, glyph = 16.dp, reduceMotion = reduceMotion,
                             enabled = active, glass = true, dark = dark,
@@ -1262,32 +1303,36 @@ internal fun PlayPauseButton(
 /**
  * A tap target for the island's own buttons: consumes its touch (so the island behind doesn't
  * also treat it as a tap or a hold), reports [onPressed] for the squish, and fires [onClick]
- * when the finger lifts inside.
+ * when the finger lifts inside. Uses [rememberUpdatedState] so callbacks are never stale.
  */
+@Composable
 internal fun Modifier.islandPress(enabled: Boolean, description: String, onClick: () -> Unit, onPressed: (Boolean) -> Unit, onAt: (Offset) -> Unit = {}): Modifier {
+    val latestClick by rememberUpdatedState(onClick)
+    val latestPressed by rememberUpdatedState(onPressed)
+    val latestAt by rememberUpdatedState(onAt)
     if (!enabled) return this
     return this
         .semantics {
             role = Role.Button
             contentDescription = description
-            onClick { onClick(); true }
+            onClick { latestClick(); true }
         }
         .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
-                onAt(down.position)
-                onPressed(true)
+                latestAt(down.position)
+                latestPressed(true)
                 var inside = true
                 while (true) {
                     val ch = awaitPointerEvent().changes.firstOrNull() ?: break
-                    onAt(ch.position)
+                    latestAt(ch.position)
                     inside = ch.position.x in 0f..size.width.toFloat() && ch.position.y in 0f..size.height.toFloat()
                     ch.consume()
                     if (!ch.pressed) break
                 }
-                onPressed(false)
-                if (inside) onClick()
+                latestPressed(false)
+                if (inside) latestClick()
             }
         }
 }
@@ -1450,12 +1495,17 @@ internal fun HeartDetail(bpm: Int, age: Int, content: Color, secondary: Color, d
     }
     val meaning = HeartInsights.meaning(bpm, age, usual)
     val bandColor = me.kavishdevar.librepods.presentation.screens.HeartColors.band(meaning.band, dark)
-    Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 12.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .islandPress(true, "Close heart rate details", onBack, {})
+            .padding(start = 12.dp, end = 20.dp, top = 8.dp, bottom = 12.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PressableGlyph(size = 34.dp, description = "Back", onClick = onBack) {
+            PressableGlyph(size = 48.dp, description = "Back", onClick = onBack, dark = dark) {
                 val w = this.size.width
-                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
-                drawPath(Path().apply { moveTo(w * 0.58f, w * 0.30f); lineTo(w * 0.40f, w * 0.50f); lineTo(w * 0.58f, w * 0.70f) }, content, style = stroke)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.055f, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                drawPath(Path().apply { moveTo(w * 0.56f, w * 0.35f); lineTo(w * 0.42f, w * 0.50f); lineTo(w * 0.56f, w * 0.65f) }, content, style = stroke)
             }
             Text("Heart rate", style = TextStyle(fontFamily = glintFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = content))
             Spacer(Modifier.weight(1f))
@@ -1465,8 +1515,8 @@ internal fun HeartDetail(bpm: Int, age: Int, content: Color, secondary: Color, d
                 style = TextStyle(fontFamily = glintFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = secondary)
             )
         }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             HeartBadge(bpm = bpm, size = 96.dp, dark = dark, reduceMotion = reduceMotion, onClick = onBack)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
@@ -1487,7 +1537,7 @@ internal fun HeartDetail(bpm: Int, age: Int, content: Color, secondary: Color, d
         val avg = session.average
         val hi = session.max
         if (lo != null && avg != null && hi != null && session.samples.size >= 2) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 listOf("Lowest" to lo, "Average" to avg, "Highest" to hi).forEach { (label, v) ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("$v", style = TextStyle(fontFamily = glintFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = content))
@@ -1497,12 +1547,14 @@ internal fun HeartDetail(bpm: Int, age: Int, content: Color, secondary: Color, d
             }
             Spacer(Modifier.weight(1f))
         }
-        me.kavishdevar.librepods.presentation.screens.HeartScale(bpm = bpm, usual = usual, age = age, dark = dark, ink = content)
+        Box(Modifier.padding(start = 8.dp)) {
+            me.kavishdevar.librepods.presentation.screens.HeartScale(bpm = bpm, usual = usual, age = age, dark = dark, ink = content)
+        }
         Text(
             "Typical adult resting: 60–100 BPM · For fitness, not medical use",
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = TextStyle(fontFamily = glintFontFamily, fontSize = 11.sp, color = secondary, textAlign = TextAlign.Center),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
         )
     }
 }
@@ -1585,7 +1637,7 @@ internal enum class PartMark(val spoken: String) { Left("Left"), Right("Right"),
  * small bolt before the level.
  */
 @Composable
-private fun PartRing(mark: PartMark, level: Int?, charging: Boolean, content: Color, secondary: Color, track: Color) {
+private fun PartRing(mark: PartMark, level: Int?, charging: Boolean, content: Color, secondary: Color, track: Color, active: Boolean = true) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.semantics(mergeDescendants = true) {
@@ -1593,7 +1645,7 @@ private fun PartRing(mark: PartMark, level: Int?, charging: Boolean, content: Co
         },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            BatteryRing(level, charging, size = 38.dp, stroke = 3.5.dp, track = track, showLabel = false, centerBolt = false)
+            BatteryRing(level, charging, size = 38.dp, stroke = 3.5.dp, track = track, showLabel = false, centerBolt = false, active = active)
             when (mark) {
                 PartMark.Case, PartMark.Headphones -> androidx.compose.foundation.Image(
                     if (mark == PartMark.Case) me.kavishdevar.librepods.presentation.glint.GlintSymbols.CaseFill
@@ -1635,25 +1687,27 @@ internal fun HeartChip(
     dark: Boolean,
     reduceMotion: Boolean,
     enabled: Boolean,
+    active: Boolean = true,
     /** 0 = a round bubble hidden under the play/pause button, 1 = the chip in its place. */
-    morph: Float = 1f,
+    morph: () -> Float = { 1f },
     /** How far right the play/pause button is from the chip's place, in pixels. */
     fromX: Float = 0f,
     /** 0..1 before [morph]: the bubble peeking out from under the play/pause button. */
-    bud: Float = 1f,
+    bud: () -> Float = { 1f },
     onClick: () -> Unit,
 ) {
-    val live = view.kind == HeartView.Kind.Live
+    val live = view.kind == HeartView.Kind.Live && active
     val beat = rememberHeartBeat(view.bpm.takeIf { live }, reduceMotion, peak = 1.16f)
+    val plan by me.kavishdevar.librepods.services.PowerPlan.level.collectAsState()
     val currentOnClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     var at by remember { mutableStateOf<Offset?>(null) }
     val press by androidx.compose.animation.core.animateFloatAsState(if (pressed) 1f else 0f, me.kavishdevar.librepods.presentation.glint.GlassPress.spec(pressed), label = "chipPress")
-    val m = morph.coerceAtLeast(0f)
-    // Words show once the bubble has mostly become a chip.
-    val inside = ((m - 0.45f) / 0.55f).coerceIn(0f, 1f)
-    // Only "starting" and "linking" move on their own: something is really happening then.
-    val busy = (view.kind == HeartView.Kind.Starting || (view.kind == HeartView.Kind.Blocked && view.tap == HeartView.Tap.None)) && !reduceMotion
+    // Only "starting" and "linking" move on their own while visible and not on Saver.
+    val busy = active &&
+        (view.kind == HeartView.Kind.Starting || (view.kind == HeartView.Kind.Blocked && view.tap == HeartView.Tap.None)) &&
+        !reduceMotion &&
+        plan != me.kavishdevar.librepods.services.PowerPlan.Level.Saver
     val spin = if (busy) {
         androidx.compose.animation.core.rememberInfiniteTransition(label = "heartBusy")
             .animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(1100, easing = androidx.compose.animation.core.LinearEasing)), label = "orbit")
@@ -1669,11 +1723,13 @@ internal fun HeartChip(
             .graphicsLayer {
                 // Glides from the button (its left edge at fromX) to the start of the row; the
                 // spring's small overshoot is kept, so it settles like it has weight.
+                val m = morph().coerceAtLeast(0f)
+                val b = bud()
                 val far = 1f - m
-                translationX = far * (fromX - bud * 14.dp.toPx())
-                val sc = (1f + 0.04f * press) * (0.55f + 0.45f * bud)
+                translationX = far * (fromX - b * 14.dp.toPx())
+                val sc = (1f + 0.04f * press) * (0.55f + 0.45f * b)
                 scaleX = sc; scaleY = sc
-                alpha = bud
+                alpha = b
                 clip = true
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50)
             }
@@ -1687,14 +1743,15 @@ internal fun HeartChip(
                 // Measured at its full size, shown at a width growing from a circle the size of
                 // the play/pause button (40) to the full chip, and a height easing from 40 to 34.
                 val full = measurable.measure(constraints.copy(minWidth = 0))
+                val m = morph().coerceIn(0f, 1f)
                 val ball = 40.dp.roundToPx()
-                val w = lerp(ball.toFloat(), full.width.toFloat(), m.coerceIn(0f, 1f)).roundToInt()
-                val h = lerp(ball.toFloat(), 34.dp.toPx(), m.coerceIn(0f, 1f)).roundToInt()
+                val w = lerp(ball.toFloat(), full.width.toFloat(), m).roundToInt()
+                val h = lerp(ball.toFloat(), 34.dp.toPx(), m).roundToInt()
                 layout(w, h) { full.placeRelative(0, (h - full.height) / 2) }
             }
             .height(34.dp)
             .padding(start = 11.dp, end = 13.dp)
-            .graphicsLayer { alpha = inside }
+            .graphicsLayer { alpha = ((morph().coerceAtLeast(0f) - 0.45f) / 0.55f).coerceIn(0f, 1f) }
             .animateContentSize(if (reduceMotion) tween(0) else spring(dampingRatio = 0.85f, stiffness = 500f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1869,13 +1926,10 @@ internal fun islandText(event: IslandEvent, s: PodsSnapshot): Pair<String, Strin
 /** The opened Dynamic Island's glance and the ringing timer share one taller layout. */
 internal fun IslandEvent.isGlance() = this == IslandEvent.TimerDone
 
-/** The glance's words while it's a small pill: where you are on the phone. */
-
-
-/** How tall the opened glance is, in dp (header, two live rows and the controls). */
-internal const val GLANCE_H_DP = 252f
-/** The glance in an app or on the lock screen: no quick-button row, so 28 dp shorter. */
-internal const val GLANCE_AWAY_H_DP = 224f
+/** How tall the opened timer island is, in dp (header + Stop / Add 1 min buttons). */
+internal const val GLANCE_H_DP = 148f
+/** Compact height when away from home screen. */
+internal const val GLANCE_AWAY_H_DP = 148f
 /** The opened music island's cover: its size, corner and place (see [IslandGeometry.musicPage]). */
 internal const val ART_SIZE_DP = 52f
 internal const val ART_INSET_DP = 18f

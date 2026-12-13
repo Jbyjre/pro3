@@ -61,7 +61,8 @@ import me.kavishdevar.librepods.presentation.screens.onboarding.StayConnectedSte
 fun StayConnectedScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
+    val topPadding = if (m3e) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
 
     Column(
@@ -76,28 +77,28 @@ fun StayConnectedScreen() {
         SectionHeader("Keep pro running")
         StayConnectedSteps()
         Spacer(Modifier.height(8.dp))
-        var tilt by remember { mutableStateOf(prefs.getBoolean(GlintComfort.PREF_TILT_LIGHT, true)) }
-        var motion by remember { mutableStateOf(prefs.getBoolean(GlintComfort.PREF_REDUCE_MOTION, false)) }
-        var transparency by remember { mutableStateOf(prefs.getBoolean(GlintComfort.PREF_REDUCE_TRANSPARENCY, false)) }
+        val tilt = me.kavishdevar.librepods.presentation.glint.rememberTiltLightEnabled()
+        val motion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+        val transparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
         // The app's own list and green switches, so this page matches the rest of Settings.
         StyledList(title = "Glass & motion") {
             StyledToggle(
                 label = "Light follows tilt",
                 description = "Highlights move as you tilt the phone",
                 checked = tilt,
-                onCheckedChange = { tilt = it; prefs.edit { putBoolean(GlintComfort.PREF_TILT_LIGHT, it) } },
+                onCheckedChange = { GlintComfort.setTiltLight(context, it) },
             )
             StyledToggle(
                 label = "Reduce motion",
                 description = "Simple fades and still pictures",
                 checked = motion,
-                onCheckedChange = { motion = it; prefs.edit { putBoolean(GlintComfort.PREF_REDUCE_MOTION, it) } },
+                onCheckedChange = { GlintComfort.setReduceMotion(context, it) },
             )
             StyledToggle(
                 label = "Reduce transparency",
                 description = "Solid surfaces instead of see-through glass",
                 checked = transparency,
-                onCheckedChange = { transparency = it; prefs.edit { putBoolean(GlintComfort.PREF_REDUCE_TRANSPARENCY, it) } },
+                onCheckedChange = { GlintComfort.setReduceTransparency(context, it) },
             )
         }
         var statusNotification by remember { mutableStateOf(prefs.getBoolean(PREF_STATUS_NOTIFICATION, false)) }

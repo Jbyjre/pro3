@@ -16,11 +16,21 @@ import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.services.NowPlaying
 
 /** Exact platform access, refreshed on resume rather than polled or assumed granted. */
-data class PermissionHealth(val overlays: Boolean,val music: Boolean,val install: Boolean,val notifications: Boolean) {
+data class PermissionHealth(
+    val overlays: Boolean,
+    val music: Boolean,
+    val install: Boolean,
+    val notifications: Boolean,
+    val liveUpdates: Boolean = true,
+) {
     companion object {
-        fun read(c: Context)=PermissionHealth(Settings.canDrawOverlays(c),NowPlaying.hasAccess(c),
-            c.packageManager.canRequestPackageInstalls(),
-            c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+        fun read(c: Context) = PermissionHealth(
+            overlays = Settings.canDrawOverlays(c),
+            music = NowPlaying.hasAccess(c),
+            install = c.packageManager.canRequestPackageInstalls(),
+            notifications = c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+            liveUpdates = canPostLiveUpdates(c),
+        )
 
         /** True when Android allows promoted Live Update chips (status bar + One UI 9 Now Bar). */
         fun canPostLiveUpdates(c: Context): Boolean {

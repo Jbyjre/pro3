@@ -47,28 +47,51 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved) {
         constexpr auto c9 = ENC("Landroid/view/ViewRootImpl;");
         constexpr auto c10 = ENC("Lcom/android/internal/graphics/drawable/BackgroundBlurDrawable;");
 
-        JNIEnv* env;
-        getVm()->AttachCurrentThread(&env, nullptr);
+        JNIEnv* env = nullptr;
+        if (getVm() == nullptr || getVm()->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
+            return nullptr;
+        }
+        auto clearAndDetach = [&]() -> void* {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            getVm()->DetachCurrentThread();
+            return nullptr;
+        };
 
         jclass vmRuntime = env->FindClass(DEC(c1));
+        if (env->ExceptionCheck() || vmRuntime == nullptr) return clearAndDetach();
         jmethodID getRuntime = env->GetStaticMethodID(vmRuntime, DEC(c2), DEC(c3));
+        if (env->ExceptionCheck() || getRuntime == nullptr) return clearAndDetach();
         jmethodID setExemptions = env->GetMethodID(vmRuntime, DEC(c4), DEC(c5));
+        if (env->ExceptionCheck() || setExemptions == nullptr) return clearAndDetach();
 
         jobject runtime = env->CallStaticObjectMethod(vmRuntime, getRuntime);
-        jobjectArray prefixes = env->NewObjectArray(
-                4, env->FindClass(DEC(c6)), nullptr);
-        env->SetObjectArrayElement(prefixes, 0, env->NewStringUTF(DEC(c7)));
-        env->SetObjectArrayElement(prefixes, 1, env->NewStringUTF(DEC(c8)));
-        env->SetObjectArrayElement(prefixes, 2, env->NewStringUTF(DEC(c9)));
-        env->SetObjectArrayElement(prefixes, 3, env->NewStringUTF(DEC(c10)));
+        if (env->ExceptionCheck() || runtime == nullptr) return clearAndDetach();
+        jclass stringClass = env->FindClass(DEC(c6));
+        if (env->ExceptionCheck() || stringClass == nullptr) return clearAndDetach();
+        jobjectArray prefixes = env->NewObjectArray(4, stringClass, nullptr);
+        if (env->ExceptionCheck() || prefixes == nullptr) return clearAndDetach();
+
+        auto setStr = [&](jsize index, const std::string& value) -> bool {
+            jstring s = env->NewStringUTF(value.c_str());
+            if (env->ExceptionCheck() || s == nullptr) return false;
+            env->SetObjectArrayElement(prefixes, index, s);
+            env->DeleteLocalRef(s);
+            return !env->ExceptionCheck();
+        };
+        if (!setStr(0, decryptString(c7, 0x47)) ||
+            !setStr(1, decryptString(c8, 0x47)) ||
+            !setStr(2, decryptString(c9, 0x47)) ||
+            !setStr(3, decryptString(c10, 0x47))) {
+            return clearAndDetach();
+        }
 
         env->CallVoidMethod(runtime, setExemptions, prefixes);
-        getVm()->DetachCurrentThread();
-        return nullptr;
+        return clearAndDetach();
     };
 
     pthread_t t;
-    pthread_create(&t, nullptr, fn, nullptr);
-    pthread_join(t, nullptr);
+    if (pthread_create(&t, nullptr, fn, nullptr) == 0) {
+        pthread_join(t, nullptr);
+    }
     return JNI_VERSION_1_6;
 }

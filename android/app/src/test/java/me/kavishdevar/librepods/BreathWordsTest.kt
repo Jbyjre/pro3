@@ -43,4 +43,10 @@ class BreathWordsTest {
         assertEquals(listOf("RESET."), BreathWords.split("Reset."))
         assertEquals(listOf("PSALM", "51:10"), BreathWords.split("Psalm 51:10"))
     }
+
+    @Test fun multiWordCustomPhrasesSplitIntoBalancedTwoLines() {
+        assertEquals(listOf("TAKE A", "DEEP BREATH"), BreathWords.split("Take a deep breath"))
+        assertEquals(listOf("BE STILL", "AND KNOW"), BreathWords.split("Be still and know"))
+        assertEquals(listOf("PAUSE", "RIGHT NOW"), BreathWords.split("Pause right now"))
+    }
 }

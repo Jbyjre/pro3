@@ -169,7 +169,7 @@ fun AirPodsSettingsRoute(
     val timeLeft by BatteryTimeLeftFlow.estimate.collectAsState()
 
     val m3eEnabled = LocalDesignSystem.current == DesignSystem.Material
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + if (m3eEnabled) 0.dp else 84.dp
+    val topPadding = if (m3eEnabled) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     // Room under the page for the tab bar floating along the bottom.
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp +
         me.kavishdevar.librepods.presentation.navigation.LocalTabBarSpace.current
@@ -179,7 +179,7 @@ fun AirPodsSettingsRoute(
     val context = LocalContext.current
     val chosen by me.kavishdevar.librepods.services.DeviceChoice.chosen.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) { me.kavishdevar.librepods.services.DeviceChoice.load(context) }
-    val reduceMotion = remember { me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(context) }
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     androidx.compose.animation.AnimatedContent(
         targetState = chosen.isAirPods,
         transitionSpec = {
@@ -419,11 +419,10 @@ fun AirPodsSettingsScreen(
             if (capabilities.contains(Capability.LOUD_SOUND_REDUCTION)) {
                 item(key = "spacer_off_listening") { Spacer(modifier = Modifier.height(16.dp)) }
                 item(key = "off_listening") {
-                    val id = AACPManager.Companion.ControlCommandIdentifiers.ALLOW_OFF_OPTION
                     StyledToggle(
                         label = stringResource(R.string.off_listening_mode),
                         description = stringResource(R.string.off_listening_mode_description),
-                        checked = state.controlStates[id]?.getOrNull(0) == 0x01.toByte(),
+                        checked = state.offListeningMode,
                         onCheckedChange = setOffListeningMode
                     )
                 }
@@ -679,38 +678,6 @@ fun AirPodsSettingsScreen(
                     version = state.version3,
                     navigateToVersion = navigateToVersion
                 )
-            }
-
-            if (!state.vendorIdHook) {
-                item(key = "spacer_root_only") { Spacer(modifier = Modifier.height(28.dp)) }
-                item(key = "root_only") {
-                    // These exist in LibrePods but need a rooted phone with Xposed. Listing them
-                    // plainly beats hiding them and leaving people wondering where they went.
-                    StyledList(
-                        title = "Needs a rooted phone",
-                    ) {
-                        StyledListItem(
-                            name = stringResource(R.string.hearing_aid),
-                            description = "Hearing aid mode and hearing test",
-                            enabled = false
-                        )
-                        StyledListItem(
-                            name = stringResource(R.string.loud_sound_reduction),
-                            description = "Softens loud noise",
-                            enabled = false
-                        )
-                        StyledListItem(
-                            name = "Transparency customization",
-                            description = "Amplification, tone and balance",
-                            enabled = false
-                        )
-                        StyledListItem(
-                            name = "System battery display",
-                            description = "Battery in Android's Bluetooth settings",
-                            enabled = false
-                        )
-                    }
-                }
             }
 
             item(key = "spacer_disconnect") { Spacer(modifier = Modifier.height(28.dp)) }

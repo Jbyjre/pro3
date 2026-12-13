@@ -34,11 +34,33 @@ import java.util.concurrent.Executors
  */
 class OffMain(
     private val onMainThread: () -> Boolean = { Looper.myLooper() === Looper.getMainLooper() },
-    private val background: Executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pro-offmain").apply { isDaemon = true } },
+    private val background: Executor? = null,
 ) {
-    fun <T> run(whenQueued: T, task: () -> T): T =
+    private val ownedExecutor: java.util.concurrent.ExecutorService? =
+        if (background == null) {
+            Executors.newSingleThreadExecutor { r -> Thread(r, "pro-offmain").apply { isDaemon = true } }
+        } else null
+
+    private val executor: Executor get() = background ?: ownedExecutor!!
+
+    fun <T> run(whenQueued: T, onResult: ((T) -> Unit)? = null, task: () -> T): T =
         if (onMainThread()) {
-            background.execute { runCatching { task() } }
-            whenQueued
-        } else task()
+            try {
+                executor.execute {
+                    val result = runCatching { task() }
+                    if (result.isSuccess) {
+                        onResult?.invoke(result.getOrThrow())
+                    }
+                }
+                whenQueued
+            } catch (_: Exception) {
+                whenQueued
+            }
+        } else {
+            task()
+        }
+
+    fun close() {
+        ownedExecutor?.shutdownNow()
+    }
 }

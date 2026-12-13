@@ -53,6 +53,16 @@ internal fun accentOfPixels(pixels: IntArray): Color {
 }
 
 internal fun accentOf(art: ImageBitmap): Color = try {
-    val small: Bitmap = art.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false).scale(12, 12)
-    accentOfPixels(IntArray(144).also { small.getPixels(it, 0, 12, 0, 0, 12, 12) })
+    val src = art.asAndroidBitmap()
+    val copied = if (src.config == Bitmap.Config.HARDWARE || src.config != Bitmap.Config.ARGB_8888) {
+        src.copy(Bitmap.Config.ARGB_8888, false)
+    } else null
+    val readable = copied ?: src
+    val small: Bitmap = readable.scale(12, 12)
+    try {
+        accentOfPixels(IntArray(144).also { small.getPixels(it, 0, 12, 0, 0, 12, 12) })
+    } finally {
+        if (small !== readable && small !== src) small.recycle()
+        copied?.recycle()
+    }
 } catch (_: Exception) { Color.White }

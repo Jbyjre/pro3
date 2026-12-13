@@ -55,10 +55,29 @@ fun AudioSettings(
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = androidx.compose.runtime.remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     var adaptiveOnly by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getBoolean(PREF_CA_ADAPTIVE_ONLY, false)) }
+    var smartSpeech by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+            prefs.getBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_CA_SMART_SPEECH, true)
+        )
+    }
+    var callTransparency by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+            prefs.getBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_CALL_TRANSPARENCY, true)
+        )
+    }
+    var oneBudTransparency by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+            prefs.getBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_ONE_BUD_TRANSPARENCY, false)
+        )
+    }
     fun setAdaptiveOnly(on: Boolean) {
         adaptiveOnly = on
         prefs.edit().putBoolean(PREF_CA_ADAPTIVE_ONLY, on).apply()
-        if (on) ServiceManager.getService()?.applyConversationAwarenessRule()
+        if (on) {
+            ServiceManager.getService()?.applyConversationAwarenessRule()
+        } else if (!conversationalAwarenessChecked && prefs.getBoolean("conversational_awareness", true)) {
+            onConversationalAwarenessCheckedChange(true)
+        }
     }
     if (adaptiveVolumeCapability || conversationalAwarenessCapability || loudSoundReductionCapability || adaptiveAudioCapability) {
         StyledList(title = stringResource(R.string.audio)) {
@@ -92,7 +111,36 @@ fun AudioSettings(
                     onCheckedChange = { setAdaptiveOnly(it) },
                     enabled = isPremium,
                 )
+                StyledToggle(
+                    label = "Smart pause for speech",
+                    description = "Pauses podcasts and audiobooks when you speak, lowers volume for music",
+                    checked = smartSpeech,
+                    onCheckedChange = {
+                        smartSpeech = it
+                        prefs.edit().putBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_CA_SMART_SPEECH, it).apply()
+                    },
+                    enabled = isPremium,
+                )
             }
+
+            StyledToggle(
+                label = "Transparency on calls",
+                description = "Switches from Noise Cancellation to Transparency during phone and VoIP calls, then restores afterward",
+                checked = callTransparency,
+                onCheckedChange = {
+                    callTransparency = it
+                    prefs.edit().putBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_CALL_TRANSPARENCY, it).apply()
+                },
+            )
+            StyledToggle(
+                label = "Transparency with one bud out",
+                description = "Switches the remaining bud from Noise Cancellation to Transparency when you take one out to talk",
+                checked = oneBudTransparency,
+                onCheckedChange = {
+                    oneBudTransparency = it
+                    prefs.edit().putBoolean(me.kavishdevar.librepods.services.SmartAudioRules.PREF_ONE_BUD_TRANSPARENCY, it).apply()
+                },
+            )
 
             if (loudSoundReductionCapability && vendorIdHook) {
                 StyledToggle(

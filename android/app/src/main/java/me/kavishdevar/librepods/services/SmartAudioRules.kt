@@ -14,6 +14,35 @@ object SmartAudioRules {
     /** Persisted flag so auto-paused music resumes even after the AirPods sit in the case for 15+ minutes or hours. */
     const val PREF_AUTO_PAUSED_MEDIA = "auto_paused_media"
 
+    /** Switch AirPods from ANC/Off to Transparency during phone or VoIP calls, then restore afterward. */
+    const val PREF_CALL_TRANSPARENCY = "call_auto_transparency"
+
+    /** Switch the remaining AirPod from ANC to Transparency when one bud is removed to chat, then restore ANC when put back. */
+    const val PREF_ONE_BUD_TRANSPARENCY = "one_bud_auto_transparency"
+
+    /** Smart Conversation Awareness: pause speech/podcasts so you don't miss words, smoothly lower music. */
+    const val PREF_CA_SMART_SPEECH = "conversational_awareness_smart_speech"
+
+    /** Listening mode numeric IDs reported by AirPods. */
+    const val MODE_OFF = 1
+    const val MODE_ANC = 2
+    const val MODE_TRANSPARENCY = 3
+    const val MODE_ADAPTIVE = 4
+
+    /** Packages that primarily play spoken word (podcasts, audiobooks, talk radio) even if they report CONTENT_TYPE_MUSIC. */
+    private val SPOKEN_WORD_PACKAGES = setOf(
+        "au.com.shiftyjelly.pocketcasts",
+        "com.audible.application",
+        "com.bambuna.podcastaddict",
+        "fm.castbox.audiobook.radio.podcast",
+        "com.google.android.apps.podcasts",
+        "com.overdrive.mobile.android.libby",
+        "com.spotify.audiobooks",
+        "de.danoeh.antennapod",
+        "com.snippd.android",
+        "com.stitcher.app",
+    )
+
     /**
      * How long to wait before announcing an unexpected Bluetooth disconnect while the AirPods
      * were worn or active. Short profile handovers (such as switching between A2DP and HFP/SCO
@@ -126,6 +155,68 @@ object SmartAudioRules {
     ): Boolean {
         if (voiceOrCallActive) return false
         return leftInEar || rightInEar
+    }
+
+    /**
+     * Whether Conversation Awareness should pause playback instead of only lowering volume.
+     * - If [pauseAll] is on: always pause.
+     * - If [smartSpeech] is on: pause when playing speech/podcasts/audiobooks so you don't miss words,
+     *   and smoothly duck volume for music.
+     */
+    fun shouldPauseForConversation(
+        pauseAll: Boolean,
+        smartSpeech: Boolean,
+        contentTypes: Set<Int>,
+        activeAppPkg: String?,
+    ): Boolean {
+        if (pauseAll) return true
+        if (!smartSpeech) return false
+        if (android.media.AudioAttributes.CONTENT_TYPE_SPEECH in contentTypes) return true
+        if (!activeAppPkg.isNullOrBlank() && activeAppPkg in SPOKEN_WORD_PACKAGES) return true
+        return false
+    }
+
+    /**
+     * Whether starting a phone or VoIP call should temporarily switch worn AirPods to Transparency
+     * so your own voice sounds natural without ear occlusion. Only switches from Off or ANC.
+     */
+    fun shouldSwitchToCallTransparency(
+        enabled: Boolean,
+        currentMode: Int?,
+        leftInEar: Boolean,
+        rightInEar: Boolean,
+    ): Boolean {
+        if (!enabled || (!leftInEar && !rightInEar)) return false
+        return currentMode == MODE_ANC || currentMode == MODE_OFF
+    }
+
+    /**
+     * Whether taking one AirPod out (going from both worn -> one worn) while in ANC should switch
+     * the remaining bud to Transparency for easy conversation.
+     */
+    fun shouldSwitchToSingleBudTransparency(
+        enabled: Boolean,
+        currentMode: Int?,
+        prevBothInEar: Boolean,
+        nowLeftInEar: Boolean,
+        nowRightInEar: Boolean,
+    ): Boolean {
+        if (!enabled || !prevBothInEar) return false
+        val exactlyOneWorn = nowLeftInEar xor nowRightInEar
+        return exactlyOneWorn && currentMode == MODE_ANC
+    }
+
+    /**
+     * Whether a temporary Transparency switch (from a call or removing one bud) should restore
+     * [savedMode] afterward. Respects any manual listening-mode change the user made in the meantime.
+     */
+    fun shouldRestoreTemporaryMode(
+        savedMode: Int?,
+        currentMode: Int?,
+        manuallyChanged: Boolean,
+    ): Boolean {
+        if (savedMode == null || manuallyChanged) return false
+        return currentMode == null || currentMode == MODE_TRANSPARENCY
     }
 
     /**

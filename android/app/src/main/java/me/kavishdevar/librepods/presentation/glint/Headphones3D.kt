@@ -74,8 +74,7 @@ fun Headphones3D(
     /** On a dark background (the black island): a brighter rim, so a black pair still stands out. */
     onDark: Boolean = true,
 ) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = rememberReduceMotion()
     val mesh = remember { HeadphoneModel.mesh }
     val renderer = remember(mesh) { HeadphoneRenderer(mesh) }
     var yaw by remember { mutableFloatStateOf(startYaw) }
@@ -89,10 +88,10 @@ fun Headphones3D(
     // Only turn while the page is actually in front: a plain LaunchedEffect keeps waking on every
     // frame after you leave pro for another app.
     WhileShown(turning, frameMs) {
-        if (!turning || frameMs == null) return@WhileShown
+        val stepMs = frameMs ?: return@WhileShown
         var last = 0L
         while (true) {
-            if (frameMs > 16L) me.kavishdevar.librepods.services.PowerPlan.nextFrame(frameMs)
+            if (stepMs > 16L) kotlinx.coroutines.delay((stepMs - 4L).coerceAtLeast(1L))
             withFrameNanos { t ->
                 if (last != 0L) yaw += HeadphoneModel.SPIN_RAD_PER_S * ((t - last) / 1e9f).coerceAtMost(0.1f)
                 last = t
@@ -279,10 +278,14 @@ internal class HeadphoneRenderer(private val m: HeadphoneModel.Mesh) {
     private val screen = FloatArray(v * 2)
     private val depth = FloatArray(v)
     private val colors = IntArray(v)
-    private val order = Array(m.triangles) { it }
+    private val order = IntArray(m.triangles) { it }
     private val triDepth = FloatArray(m.triangles)
     private val indices = ShortArray(m.tri.size)
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    // Lights in view space: key (upper left, in front), fill (right), rim (behind).
+    private val keyLight = n3(-0.55f, 0.65f, 0.55f)
+    private val fillLight = n3(0.7f, 0.05f, 0.45f)
+    private val rimDir = n3(0.25f, 0.45f, -0.85f)
 
     init { require(v < Short.MAX_VALUE) { "too many vertices for one batch" } }
 
@@ -298,8 +301,7 @@ internal class HeadphoneRenderer(private val m: HeadphoneModel.Mesh) {
         val metal = Color(0xFFD9DCE1)
         val cushion = androidx.compose.ui.graphics.lerp(shell, Color(0xFF0E0E10), 0.55f)
         val cap = androidx.compose.ui.graphics.lerp(shell, Color.White, 0.08f)
-        // Lights in view space: key (upper left, in front), fill (right), rim (behind).
-        val k = n3(-0.55f, 0.65f, 0.55f); val fl = n3(0.7f, 0.05f, 0.45f); val rim = n3(0.25f, 0.45f, -0.85f)
+        val k = keyLight; val fl = fillLight; val rim = rimDir
         for (i in 0 until v) {
             val x = m.pos[i * 3]; val y = m.pos[i * 3 + 1]; val z = m.pos[i * 3 + 2]
             // Turn round y, then tip toward you round x.
@@ -346,13 +348,25 @@ internal class HeadphoneRenderer(private val m: HeadphoneModel.Mesh) {
             fun ch(c: Float) = (c * light + spec + rimLight).coerceIn(0f, 1f)
             colors[i] = Color(ch(base.red), ch(base.green), ch(base.blue), 1f).toArgb()
         }
-        // Back to front (the farthest triangles first), so nearer parts cover farther ones.
-        for (t in 0 until m.triangles) {
+        // Back to front (the farthest triangles first), exploiting frame-to-frame order coherence
+        // with a zero-allocation primitive insertion sort on IntArray.
+        val triCount = m.triangles
+        for (t in 0 until triCount) {
             triDepth[t] = depth[m.tri[t * 3]] + depth[m.tri[t * 3 + 1]] + depth[m.tri[t * 3 + 2]]
         }
-        order.sortWith { a, b -> triDepth[a].compareTo(triDepth[b]) }
+        for (i in 1 until triCount) {
+            val key = order[i]
+            val keyDepth = triDepth[key]
+            var kIdx = i - 1
+            while (kIdx >= 0 && triDepth[order[kIdx]] > keyDepth) {
+                order[kIdx + 1] = order[kIdx]
+                kIdx--
+            }
+            order[kIdx + 1] = key
+        }
         var j = 0
-        for (t in order) {
+        for (idx in 0 until triCount) {
+            val t = order[idx]
             indices[j++] = m.tri[t * 3].toShort(); indices[j++] = m.tri[t * 3 + 1].toShort(); indices[j++] = m.tri[t * 3 + 2].toShort()
         }
         canvas.drawVertices(

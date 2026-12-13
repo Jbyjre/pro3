@@ -54,8 +54,13 @@ fun WhileShown(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
 fun rememberNow(everyMs: Long): MutableLongState {
     val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
     WhileShown(everyMs) {
+        var first = true
         while (true) {
-            now.longValue = System.currentTimeMillis()
+            val current = System.currentTimeMillis()
+            if (!first || kotlin.math.abs(current - now.longValue) > 250L) {
+                now.longValue = current
+            }
+            first = false
             delay(everyMs)
         }
     }

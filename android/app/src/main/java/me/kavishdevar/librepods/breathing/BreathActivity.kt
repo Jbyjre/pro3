@@ -75,20 +75,26 @@ class BreathActivity : ComponentActivity() {
         lifecycleScope.launch {
             // Read appearance off main before package lookup; the first neutral frame appears immediately.
             val appearance = withContext(Dispatchers.IO) {
-                // The pinned-shortcut route picks one of the chosen colours too.
+                // The pinned-shortcut route picks one of the chosen colours and honors per-app rules too.
                 val saved = BreathPrefs.options(this@BreathActivity)
+                val rule = chosenPackage?.let { BreathPrefs.appRules(this@BreathActivity)[it] }
+                val duration = BreathOptions.clampAppDuration(rule?.durationMs ?: saved.durationMs)
                 val palette = if (BreathGray.active(this@BreathActivity, saved.gray)) BreathPalette.Mono
                     else BreathPalette.pick(saved.chosenPalettes, saved.paletteOrder, BreathHistory.lastPalette(this@BreathActivity))
                 BreathPalette.entries.forEach { it.gradientColors; it.deep }
                 if (palette != BreathPalette.Mono) BreathHistory.savePalette(this@BreathActivity, palette)
-                saved.copy(palettes = setOf(palette)) to
-                    me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(this@BreathActivity)
+                Triple(
+                    saved.copy(durationMs = duration, palettes = setOf(palette)),
+                    rule?.normalizedWords,
+                    me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(this@BreathActivity),
+                )
             }
             if (isFinishing || session.cancelled || generation != requestGeneration) return@launch
             session.durationMs = appearance.first.durationMs
-            view.saying = appearance.first.saying
+            val appWords = appearance.second
+            view.saying = if (appWords != null) BreathWords.sayingFor(BreathWords.Custom, appWords) else appearance.first.saying
             view.options = appearance.first
-            view.systemReduced = appearance.second
+            view.systemReduced = appearance.third
             // Package queries and preference loading happen while the first frame is being drawn.
             val result = withContext(Dispatchers.IO) {
                 val chosen = chosenPackage
@@ -110,7 +116,18 @@ class BreathActivity : ComponentActivity() {
     private fun openTarget() {
         if (launched || isFinishing || getSystemService(KeyguardManager::class.java).isKeyguardLocked) { finish(); return }
         launched = true
-        pkg?.let { BreathAccess.gate.shortcutCompleted(it, SystemClock.elapsedRealtime()) }
+        pkg?.let { chosen ->
+            val wall = BreathAccess.wallClock()
+            val hasServiceRecorder = BreathAccess.gate.onPause != null
+            BreathAccess.gate.shortcutCompleted(chosen, SystemClock.elapsedRealtime(), wall)
+            if (!hasServiceRecorder) {
+                val appCtx = applicationContext
+                val dur = session.durationMs
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    BreathHistory.record(appCtx, chosen, wall, dur)
+                }
+            }
+        }
         runCatching {
             startActivity(target, android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle())
         }.onFailure { Toast.makeText(this, "Couldn't open this app. Try its original icon.", Toast.LENGTH_SHORT).show() }

@@ -60,7 +60,24 @@ class BLEManager(private val context: Context) {
         val lidOpen: Boolean = false,
         val color: String = "Unknown",
         val connectionState: String = "Unknown"
-    )
+    ) {
+        /** Compares all semantic state fields, ignoring [lastSeen] so repeated identical adverts don't trigger IPC storms. */
+        fun sameStateAs(other: AirPodsStatus): Boolean =
+            address == other.address &&
+                paired == other.paired &&
+                model == other.model &&
+                leftBattery == other.leftBattery &&
+                rightBattery == other.rightBattery &&
+                caseBattery == other.caseBattery &&
+                isLeftInEar == other.isLeftInEar &&
+                isRightInEar == other.isRightInEar &&
+                isLeftCharging == other.isLeftCharging &&
+                isRightCharging == other.isRightCharging &&
+                isCaseCharging == other.isCaseCharging &&
+                lidOpen == other.lidOpen &&
+                color == other.color &&
+                connectionState == other.connectionState
+    }
 
     fun getMostRecentStatus(): AirPodsStatus? {
         return deviceStatusMap.values.maxByOrNull { it.lastSeen }
@@ -84,6 +101,11 @@ class BLEManager(private val context: Context) {
     private var currentGlobalLidState: Boolean? = null
     private var lastBroadcastTime: Long = 0
 
+    // Cached decoded keys to avoid Base64 decoding on every BLE advert packet.
+    private var cachedEncKeyB64: String? = null
+    private var cachedEncKeyBytes: ByteArray? = null
+    private var cachedIrkB64: String? = null
+    private var cachedIrkBytes: ByteArray? = null
 
     private val lastValidCaseBatteryMap = mutableMapOf<String, Int>()
     private val modelNames = mapOf(
@@ -126,7 +148,7 @@ class BLEManager(private val context: Context) {
     }
 
     private fun ensureCleanup() {
-        if (mScanCallback == null || cleanupQueued ||
+        if (mScanCallback == null || cleanupQueued || !airPodsActive ||
             (deviceStatusMap.isEmpty() && currentGlobalLidState != true)) return
         cleanupQueued = true
         cleanupHandler.postDelayed(cleanupRunnable, CLEANUP_INTERVAL_MS)
@@ -145,6 +167,8 @@ class BLEManager(private val context: Context) {
     // Android recommends low latency only for foreground interaction, not all-day scanning.
     @Volatile private var screenOn = true
     @Volatile private var controlLinkConnected = false
+    @Volatile private var airPodsActive = true
+    @Volatile private var beatsLowPower = false
     @Volatile private var currentMode = -1
     private var boostUntilMs = 0L
     private var screenOffAtMs = 0L
@@ -160,7 +184,11 @@ class BLEManager(private val context: Context) {
     @Volatile private var retryScanPending = false
 
     private fun desiredMode(): Int =
-        modeFor(screenOn, screenOn && SystemClock.elapsedRealtime() < boostUntilMs, controlLinkConnected)
+        modeFor(
+            screenOn = screenOn,
+            quickResponse = screenOn && SystemClock.elapsedRealtime() < boostUntilMs,
+            controlLinkConnected = controlLinkConnected || beatsLowPower,
+        )
 
     /** Lower BLE scan duty cycle while L2CAP already delivers 1% battery, ear, and case updates. */
     fun setControlChannelConnected(connected: Boolean) {
@@ -169,12 +197,30 @@ class BLEManager(private val context: Context) {
         planScanMode()
     }
 
+    /**
+     * When Beats Solo 4 (or other non-AirPods headphones) are manually chosen, skip AirPods
+     * RPA/AES decryption and AirPods state tracking; when Beats also reports native Android
+     * battery, stay in low-power scan mode instead of 12 s high-duty screen-unlock boosts.
+     */
+    fun setDevicePowerMode(airPodsChosen: Boolean, beatsBatteryReady: Boolean = false) {
+        val changed = airPodsActive != airPodsChosen || beatsLowPower != beatsBatteryReady
+        airPodsActive = airPodsChosen
+        beatsLowPower = !airPodsChosen && beatsBatteryReady
+        if (!airPodsActive) {
+            deviceStatusMap.clear()
+            currentGlobalLidState = null
+            cleanupHandler.removeCallbacks(cleanupRunnable)
+            cleanupQueued = false
+        }
+        if (changed) planScanMode()
+    }
+
     /** Plan one scan-mode transition; respect both screen-off settling and Android's start limit. */
     private fun planScanMode() {
         cleanupHandler.removeCallbacks(applyMode)
         if (mScanCallback == null) return
         val now = SystemClock.elapsedRealtime()
-        val boosted = screenOn && !controlLinkConnected && now < boostUntilMs
+        val boosted = screenOn && !controlLinkConnected && !beatsLowPower && now < boostUntilMs
         val desired = desiredMode()
         val wait = when {
             desired != currentMode -> maxOf(
@@ -337,14 +383,15 @@ class BLEManager(private val context: Context) {
     @OptIn(ExperimentalEncodingApi::class)
     private fun getEncryptionKeyFromPreferences(): ByteArray? {
         val keyBase64 = sharedPreferences.getString(AACPManager.Companion.ProximityKeyType.ENC_KEY.name, null)
-        return if (keyBase64 != null) {
-            try {
-                Base64.decode(keyBase64)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to decode encryption key", e)
-                null
-            }
-        } else {
+            ?: return null
+        if (keyBase64 == cachedEncKeyB64 && cachedEncKeyBytes != null) return cachedEncKeyBytes
+        return try {
+            val decoded = Base64.decode(keyBase64)
+            cachedEncKeyB64 = keyBase64
+            cachedEncKeyBytes = decoded
+            decoded
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decode encryption key", e)
             null
         }
     }
@@ -389,6 +436,9 @@ class BLEManager(private val context: Context) {
                     ?.let(listener)
             }
 
+            // When Beats Solo 4 or another non-AirPods headphone is chosen, skip AirPods RPA/AES work.
+            if (!airPodsActive) return
+
             if (!verifiedAddresses.contains(address)) {
                 val irk = getIrkFromPreferences()
                 val verified = irk != null && BluetoothCryptography.verifyRPA(address, irk)
@@ -429,7 +479,7 @@ class BLEManager(private val context: Context) {
                         Log.d(TAG, "Lid state ${if (parsedStatus.lidOpen) "opened" else "closed"} (detected from new device)")
                     }
                 } else {
-                    if (parsedStatus != previousStatus) {
+                    if (!parsedStatus.sameStateAs(previousStatus)) {
                         listener.onDeviceStatusChanged(parsedStatus, previousStatus)
                     }
 
@@ -541,6 +591,9 @@ class BLEManager(private val context: Context) {
     }
 
     private fun checkLidStateTimeout() {
+        // In LOW_POWER mode while L2CAP is connected, Samsung batches adverts well past 2.5s;
+        // forcing lid-closed on advert gaps would falsely re-arm CardGate while wearing a bud.
+        if (controlLinkConnected) return
         val currentTime = System.currentTimeMillis()
         if (currentTime - lastBroadcastTime > LID_CLOSE_TIMEOUT_MS && currentGlobalLidState == true) {
             Log.d(TAG, "No broadcasts for ${LID_CLOSE_TIMEOUT_MS}ms, forcing lid state to closed")
@@ -552,14 +605,15 @@ class BLEManager(private val context: Context) {
     @OptIn(ExperimentalEncodingApi::class)
     private fun getIrkFromPreferences(): ByteArray? {
         val irkBase64 = sharedPreferences.getString(AACPManager.Companion.ProximityKeyType.IRK.name, null)
-        return if (irkBase64 != null) {
-            try {
-                Base64.decode(irkBase64)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to decode IRK", e)
-                null
-            }
-        } else {
+            ?: return null
+        if (irkBase64 == cachedIrkB64 && cachedIrkBytes != null) return cachedIrkBytes
+        return try {
+            val decoded = Base64.decode(irkBase64)
+            cachedIrkB64 = irkBase64
+            cachedIrkBytes = decoded
+            decoded
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decode IRK", e)
             null
         }
     }

@@ -41,9 +41,24 @@ fun NavigationRoot(
     /** The tab the app opens on (the AirPods tab, [AppTab.Home]; tests pick others). */
     initialTab: AppTab = AppTab.Home,
 ) {
-    // Which main page is showing: the headphones (first, home), Phone, or Island.
+    // Which main page is showing: the headphones (first, home), Phone, or Breathe.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(initialTab) }
-    val backStack = remember {
+    val backStackSaver = remember {
+        androidx.compose.runtime.saveable.Saver<androidx.compose.runtime.snapshots.SnapshotStateList<Screen>, List<String>>(
+            save = { list -> list.map(::encodeScreenKey) },
+            restore = { saved ->
+                val decoded = saved.mapNotNull(::decodeScreenKey)
+                mutableStateListOf<Screen>().apply {
+                    if (decoded.isNotEmpty()) addAll(decoded)
+                    else {
+                        add(if (showOnboarding) Screen.Onboarding else Screen.AirPodsSettings)
+                        addAll(initialStack)
+                    }
+                }
+            }
+        )
+    }
+    val backStack = androidx.compose.runtime.saveable.rememberSaveable(saver = backStackSaver) {
         mutableStateListOf(
             when {
                 showOnboarding -> Screen.Onboarding
@@ -52,19 +67,13 @@ fun NavigationRoot(
         ).apply { addAll(initialStack) }
     }
 
-    // A pop-up asked for a page (for example "turn on taps" opens Settings > Islands).
+    // A pop-up asked for a page (for example an update or pop-up setting opens the Phone tab).
     androidx.compose.runtime.LaunchedEffect(Unit) {
         AppLinks.pending.collect { target ->
             if (target == null) return@collect
             AppLinks.pending.value = null
             if (backStack.firstOrNull() == Screen.Onboarding) return@collect
-            // The Dynamic Island's page is its own tab: back to the top, on that tab.
-            if (target == AppLinks.ISLAND_TAB || target == AppLinks.ISLANDS) {
-                while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                tab = AppTab.Breathe
-                return@collect
-            }
-            if (target == AppLinks.PHONE_TAB) {
+            if (target == AppLinks.ISLAND_TAB || target == AppLinks.ISLANDS || target == AppLinks.PHONE_TAB) {
                 while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                 tab = AppTab.Phone
                 return@collect
@@ -283,3 +292,75 @@ fun NavigationRoot(
         }
     }
 }
+
+internal fun encodeScreenKey(screen: Screen): String = when (screen) {
+    Screen.Onboarding -> "Onboarding"
+    Screen.AirPodsSettings -> "AirPodsSettings"
+    Screen.Rename -> "Rename"
+    Screen.AppSettings -> "AppSettings"
+    Screen.Troubleshooting -> "Troubleshooting"
+    Screen.HeadTracking -> "HeadTracking"
+    Screen.Accessibility -> "Accessibility"
+    Screen.TransparencyCustomization -> "TransparencyCustomization"
+    Screen.HearingAid -> "HearingAid"
+    Screen.HearingAidAdjustments -> "HearingAidAdjustments"
+    Screen.AdaptiveStrength -> "AdaptiveStrength"
+    Screen.OpenSourceLicenses -> "OpenSourceLicenses"
+    Screen.UpdateHearingTest -> "UpdateHearingTest"
+    Screen.VersionInfo -> "VersionInfo"
+    Screen.HearingProtection -> "HearingProtection"
+    Screen.Purchase -> "Purchase"
+    Screen.Equalizer -> "Equalizer"
+    is Screen.LongPress -> "LongPress:${screen.bud}"
+    is Screen.CallControl -> "CallControl:${screen.action}"
+    Screen.MicrophoneSettings -> "MicrophoneSettings"
+    Screen.StayConnected -> "StayConnected"
+    Screen.GlintLab -> "GlintLab"
+    Screen.HeartRate -> "HeartRate"
+    Screen.Recorder -> "Recorder"
+    Screen.HeartShare -> "HeartShare"
+    Screen.HeartHistory -> "HeartHistory"
+    is Screen.HeartSession -> "HeartSession:${screen.startMs}"
+    Screen.IslandSettings -> "IslandSettings"
+    Screen.Devices -> "Devices"
+    Screen.Phone -> "Phone"
+    Screen.Apps -> "Apps"
+    Screen.PhoneProfile -> "PhoneProfile"
+}
+
+internal fun decodeScreenKey(raw: String): Screen? = when {
+    raw == "Onboarding" -> Screen.Onboarding
+    raw == "AirPodsSettings" -> Screen.AirPodsSettings
+    raw == "Rename" -> Screen.Rename
+    raw == "AppSettings" -> Screen.AppSettings
+    raw == "Troubleshooting" -> Screen.Troubleshooting
+    raw == "HeadTracking" -> Screen.HeadTracking
+    raw == "Accessibility" -> Screen.Accessibility
+    raw == "TransparencyCustomization" -> Screen.TransparencyCustomization
+    raw == "HearingAid" -> Screen.HearingAid
+    raw == "HearingAidAdjustments" -> Screen.HearingAidAdjustments
+    raw == "AdaptiveStrength" -> Screen.AdaptiveStrength
+    raw == "OpenSourceLicenses" -> Screen.OpenSourceLicenses
+    raw == "UpdateHearingTest" -> Screen.UpdateHearingTest
+    raw == "VersionInfo" -> Screen.VersionInfo
+    raw == "HearingProtection" -> Screen.HearingProtection
+    raw == "Purchase" -> Screen.Purchase
+    raw == "Equalizer" -> Screen.Equalizer
+    raw.startsWith("LongPress:") -> Screen.LongPress(raw.removePrefix("LongPress:"))
+    raw.startsWith("CallControl:") -> Screen.CallControl(raw.removePrefix("CallControl:"))
+    raw == "MicrophoneSettings" -> Screen.MicrophoneSettings
+    raw == "StayConnected" -> Screen.StayConnected
+    raw == "GlintLab" -> Screen.GlintLab
+    raw == "HeartRate" -> Screen.HeartRate
+    raw == "Recorder" -> Screen.Recorder
+    raw == "HeartShare" -> Screen.HeartShare
+    raw == "HeartHistory" -> Screen.HeartHistory
+    raw.startsWith("HeartSession:") -> raw.removePrefix("HeartSession:").toLongOrNull()?.let { Screen.HeartSession(it) }
+    raw == "IslandSettings" -> Screen.IslandSettings
+    raw == "Devices" -> Screen.Devices
+    raw == "Phone" -> Screen.Phone
+    raw == "Apps" -> Screen.Apps
+    raw == "PhoneProfile" -> Screen.PhoneProfile
+    else -> null
+}
+

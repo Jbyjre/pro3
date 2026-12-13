@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">Por favor, reinicie el proceso Bluetooth</string>
     <string name="digital_assistant">Asistente Digital</string>
     <string name="on">Activado</string>
-    <string name="camera_remote">Control Remoto de Cámara</string>
-    <string name="camera_control">Control de Cámara</string>
-    <string name="camera_control_description">Toma fotos o inicia grabación usando Pulsar una vez o Pulsación Prolongada. Los AirPods para acciones de la cámara: si selecciona Pulsar una vez, los gestos de control multimedia no estarán disponibles, y si selecciona Pulsación Prolongada, el modo de escucha y los gestos del Asistente Digital no estarán disponibles.</string>
-    <string name="camera_control_app_description">Configurar un paquete de aplicaciones personalizado para la detección de la cámara</string>
-    <string name="set_custom_camera_package">Establecer Appid de cámara personalizada</string>
-    <string name="enter_custom_camera_package">Introduzca el ID de la aplicación de la cámara:</string>
-    <string name="custom_camera_package">Aplicación de cámara personalizada Appid</string>
-    <string name="custom_camera_package_set_success">Appid de cámara establecido correctamente</string>
-    <string name="app_listener_service_label">Escucha de cámara</string>
-    <string name="app_listener_service_description">Servicio de escucha para pro que detecta cuándo la cámara está activa para activar el control de la cámara en los AirPods.</string>
     <string name="open_source_licenses">Licencias de Código Abierto</string>
     <string name="hearing_test">Actualizar Prueba Auditiva</string>
     <string name="update_hearing_test">Actualizar el Resultado de la Prueba Auditiva</string>

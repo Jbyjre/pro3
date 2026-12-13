@@ -172,16 +172,6 @@
         <string name="found_offset_restart_bluetooth">Offset trovato, riavviare il processo Bluetooth</string>
         <string name="digital_assistant">Assistente Digitale</string>
         <string name="on">Attivo</string>
-        <string name="camera_remote">Telecomando Fotocamera</string>
-        <string name="camera_control">Controllo Fotocamera</string>
-        <string name="camera_control_description">Scatta una foto, avvia o interrompi la registrazione e altro utilizzando Premere una Volta o Premere e Tenere Premuto. Quando si utilizzano gli AirPods per le azioni della fotocamera, se si seleziona Premere una Volta, i gesti di controllo dei media non saranno disponibili e, se si seleziona Premere e Tenere Premuto, la modalità di ascolto e i gesti dell'Assistente Digitale non saranno disponibili.</string>
-        <string name="camera_control_app_description">Imposta un pacchetto app personalizzato per il rilevamento della fotocamera</string>
-        <string name="set_custom_camera_package">Imposta Appid Fotocamera Personalizzata</string>
-        <string name="enter_custom_camera_package">Inserisci l'id dell'applicazione della fotocamera:</string>
-        <string name="custom_camera_package">Appid Fotocamera Personalizzata</string>
-        <string name="custom_camera_package_set_success">Appid fotocamera personalizzata impostata correttamente</string>
-        <string name="app_listener_service_label">Ascoltatore fotocamera</string>
-        <string name="app_listener_service_description">Servizio di ascolto per LibrePods per rilevare quando la fotocamera è attiva per attivare il controllo della fotocamera sugli AirPods.</string>
         <string name="open_source_licenses">Licenze Open Source</string>
         <string name="hearing_test">Aggiorna Test Uditivo</string>
         <string name="update_hearing_test">Aggiorna Risultato Test Uditivo</string>

@@ -112,7 +112,7 @@ fun AppNavGraph(
                         NavEntry(screen) {
                             // The three main pages, one per tab: they cross-fade and settle on a
                             // spring rather than slide (sliding means going deeper, a tab is a peer).
-                            val reduce = androidx.compose.runtime.remember(Unit) { me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(context) }
+                            val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
                             androidx.compose.animation.AnimatedContent(
                                 targetState = tab(),
                                 transitionSpec = {
@@ -182,9 +182,15 @@ fun AppNavGraph(
                                 navigateToTroubleshooting = { navigate(Screen.Troubleshooting) },
                                 navigateToOpenSourceLicenses = { navigate(Screen.OpenSourceLicenses) },
                                 navigateToStayConnected = { navigate(Screen.StayConnected) },
-                                navigateToIsland = { navigate(Screen.IslandSettings) },
+                                navigateToIsland = {
+                                    while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                    onTab(AppTab.Breathe)
+                                },
                                 navigateToDevices = { navigate(Screen.Devices) },
-                                navigateToPhone = { navigate(Screen.Phone) },
+                                navigateToPhone = {
+                                    while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                    onTab(AppTab.Phone)
+                                },
                                 navigateToPhoneProfile = { navigate(Screen.PhoneProfile) },
                                 navigateToGlintLab = { navigate(Screen.GlintLab) },
                                 navigateToRename = { navigate(Screen.Rename) },
@@ -246,14 +252,14 @@ fun AppNavGraph(
 
                     Screen.HeadTracking ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            HeadTrackingScreen(airPodsViewModel, ::navigateToPurchase)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else HeadTrackingScreen(airPodsViewModel, ::navigateToPurchase)
                         }
 
                     Screen.Accessibility ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            AccessibilitySettingsScreen(
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else AccessibilitySettingsScreen(
                                 viewModel = airPodsViewModel,
                                 navigateToPurchase = ::navigateToPurchase,
                                 navigateToTransparencyCustomization = { navigate(Screen.TransparencyCustomization) }
@@ -262,14 +268,14 @@ fun AppNavGraph(
 
                     Screen.TransparencyCustomization ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            TransparencySettingsScreen(airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else TransparencySettingsScreen(airPodsViewModel)
                         }
 
                     Screen.HearingAid ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            HearingAidScreen(
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else HearingAidScreen(
                                 viewModel = airPodsViewModel,
                                 onNavigateHearingAidAdjustments = { navigate(Screen.HearingAidAdjustments) },
                                 onNavigateHearingTest = { navigate(Screen.UpdateHearingTest) },
@@ -278,20 +284,15 @@ fun AppNavGraph(
 
                     Screen.HearingAidAdjustments ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            HearingAidAdjustmentsScreen(airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else HearingAidAdjustmentsScreen(airPodsViewModel)
                         }
 
                     Screen.AdaptiveStrength ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            AdaptiveStrengthScreen(airPodsViewModel, ::navigateToPurchase)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else AdaptiveStrengthScreen(airPodsViewModel, ::navigateToPurchase)
                         }
-
-//                Screen.CameraControl ->
-//                    NavEntry(screen) {
-//                        CameraControlScreen(airPodsViewModel)
-//                    }
 
                     Screen.OpenSourceLicenses ->
                         NavEntry(screen) {
@@ -300,19 +301,20 @@ fun AppNavGraph(
 
                     Screen.UpdateHearingTest ->
                         NavEntry(screen) {
-                            UpdateHearingTestRoute(airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else UpdateHearingTestRoute(airPodsViewModel)
                         }
 
                     Screen.VersionInfo ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            VersionScreen(airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else VersionScreen(airPodsViewModel)
                         }
 
                     Screen.HearingProtection ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            HearingProtectionScreen(
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else HearingProtectionScreen(
                                 viewModel = airPodsViewModel,
                                 navigateToPurchase = ::navigateToPurchase
                             )
@@ -326,14 +328,14 @@ fun AppNavGraph(
 
                     Screen.Equalizer ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            EqualizerRoute(airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else EqualizerRoute(airPodsViewModel)
                         }
 
                     is Screen.LongPress ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            LongPress(
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else LongPress(
                                 viewModel = airPodsViewModel,
                                 name = screen.bud,
                                 navigateToPurchase = ::navigateToPurchase
@@ -342,8 +344,8 @@ fun AppNavGraph(
 
                     is Screen.CallControl ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            CallControlScreen(
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else CallControlScreen(
                                 viewModel = airPodsViewModel,
                                 action = screen.action,
                                 onCallControlValueChanged = { flipped ->
@@ -360,8 +362,8 @@ fun AppNavGraph(
 
                     is Screen.MicrophoneSettings ->
                         NavEntry(screen) {
-                            if (!airPodsViewModel.isReady) LoadingScreen()
-                            MicrophoneSettingsRoute(viewModel = airPodsViewModel)
+                            if (!airPodsViewModel.isUiReady) LoadingScreen()
+                            else MicrophoneSettingsRoute(viewModel = airPodsViewModel)
                         }
 
                 }

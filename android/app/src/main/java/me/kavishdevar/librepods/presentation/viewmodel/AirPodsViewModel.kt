@@ -230,8 +230,11 @@ class AirPodsViewModel(
 
     val uiState: StateFlow<AirPodsUiState> = _uiState
 
-    var isDemoMode = false
+    var isDemoMode by mutableStateOf(false)
         private set
+
+    /** True once bound to AirPodsService OR running in Demo Mode so sub-screens render cleanly in both. */
+    val isUiReady: Boolean get() = isReady || isDemoMode
 
     private val listeners =
         mutableMapOf<ControlCommandIdentifiers, AACPManager.ControlCommandListener>()
@@ -239,20 +242,8 @@ class AirPodsViewModel(
     private val xposedRemotePref = XposedRemotePrefProvider.create()
 
     private lateinit var broadcastReceiver: BroadcastReceiver
-
-//    private val _cameraAction = MutableStateFlow(
-//        sharedPreferences.getString("camera_action", null)
-//            ?.let { value -> AACPManager.Companion.StemPressType.entries.find { it.name == value } })
-//
-//    val cameraAction: StateFlow<AACPManager.Companion.StemPressType?> = _cameraAction
-//
-//    fun setCameraAction(action: AACPManager.Companion.StemPressType?) {
-//        sharedPreferences.edit {
-//            if (action == null) remove("camera_action")
-//            else putString("camera_action", action.name)
-//        }
-//        _cameraAction.value = action
-//    }
+    private var linkJob: kotlinx.coroutines.Job? = null
+    private var billingJob: kotlinx.coroutines.Job? = null
 
     fun setCustomEq(low: Int, mid: Int, high: Int) {
         require(low in 0..100)
@@ -287,11 +278,16 @@ class AirPodsViewModel(
 
     /** Undoes what [init] registered on the previous service. */
     private fun releaseBindings() {
+        linkJob?.cancel()
+        linkJob = null
+        billingJob?.cancel()
+        billingJob = null
         listeners.forEach { (id, listener) ->
             controlRepo.remove(id, listener)
         }
         listeners.clear()
         service.aacpManager.customEqCallback = null
+        service.attManager.setOnNotificationReceived(null)
         try { appContext.unregisterReceiver(broadcastReceiver) } catch (_: IllegalArgumentException) {}
         prefsListener?.let { sharedPreferences.unregisterOnSharedPreferenceChangeListener(it) }
         prefsListener = null
@@ -299,7 +295,8 @@ class AirPodsViewModel(
 
     /** Keeps "connected" in sync with the service even if a broadcast was missed. */
     private fun observeLink() {
-        viewModelScope.launch {
+        linkJob?.cancel()
+        linkJob = viewModelScope.launch {
             GlintStatus.link.collect { link ->
                 if (isDemoMode) return@collect
                 val connected = link is LinkState.Connected
@@ -319,8 +316,9 @@ class AirPodsViewModel(
     }
 
     private fun observeBilling() {
+        billingJob?.cancel()
         if (isDemoMode) return
-        viewModelScope.launch {
+        billingJob = viewModelScope.launch {
             BillingManager.provider.isPremium.collect { premium ->
                 if (premium) {
                     sharedPreferences.edit {
@@ -448,14 +446,23 @@ class AirPodsViewModel(
             _uiState.update { state ->
                 val current = state.controlStates[identifier]
                 if (current?.contentEquals(value) == true) return@update state
-
-                if (identifier == ControlCommandIdentifiers.DYNAMIC_END_OF_CHARGE) {
-                    state.copy(
-                        dynamicEndOfCharge = value[0] == 0x01.toByte(),
+                val firstByte = value.getOrNull(0)
+                when (identifier) {
+                    ControlCommandIdentifiers.DYNAMIC_END_OF_CHARGE -> state.copy(
+                        dynamicEndOfCharge = firstByte == 0x01.toByte(),
                         controlStates = state.controlStates + (identifier to value)
                     )
-                } else {
-                    state.copy(
+                    ControlCommandIdentifiers.ALLOW_OFF_OPTION -> {
+                        val allowOff = firstByte == 0x01.toByte()
+                        if (firstByte != null && ::sharedPreferences.isInitialized) {
+                            sharedPreferences.edit { putBoolean("off_listening_mode", allowOff) }
+                        }
+                        state.copy(
+                            offListeningMode = if (firstByte != null) allowOff else state.offListeningMode,
+                            controlStates = state.controlStates + (identifier to value)
+                        )
+                    }
+                    else -> state.copy(
                         controlStates = state.controlStates + (identifier to value)
                     )
                 }
@@ -507,12 +514,15 @@ class AirPodsViewModel(
     fun loadCurrentStatus() {
         if (isDemoMode || !::service.isInitialized || !::controlRepo.isInitialized) return
         service.let { service ->
+            val map = controlRepo.getMap()
+            val allowOffByte = map[ControlCommandIdentifiers.ALLOW_OFF_OPTION]?.getOrNull(0)
             _uiState.update {
                 it.copy(
                     isLocallyConnected = BluetoothConnectionManager.aacpSocket?.isConnected == true,
                     battery = service.getBattery(),
                     ancMode = controlRepo.getValue(ControlCommandIdentifiers.LISTENING_MODE)?.getOrNull(0)?.toInt() ?: 1,
-                    controlStates = controlRepo.getMap()
+                    offListeningMode = if (allowOffByte != null) allowOffByte == 0x01.toByte() else it.offListeningMode,
+                    controlStates = map
                 )
             }
         }
@@ -621,9 +631,7 @@ class AirPodsViewModel(
     }
 
     fun setDynamicEndOfCharge(enabled: Boolean) {
-        if (!isDemoMode && ::service.isInitialized) {
-            service.aacpManager.sendControlCommand(ControlCommandIdentifiers.DYNAMIC_END_OF_CHARGE.value, enabled)
-        }
+        setControlCommandBoolean(ControlCommandIdentifiers.DYNAMIC_END_OF_CHARGE, enabled)
         if (::sharedPreferences.isInitialized) {
             sharedPreferences.edit { putBoolean("dynamic_end_of_charge", enabled) }
         }
@@ -677,11 +685,15 @@ class AirPodsViewModel(
         }
     }
 
-    fun setName(name: String) {
-        if (!isDemoMode && ::service.isInitialized) {
+    fun setName(name: String, sendToDevice: Boolean = true) {
+        if (sendToDevice) sendNameToDevice(name)
+        _uiState.update { it.copy(deviceName = name) }
+    }
+
+    fun sendNameToDevice(name: String) {
+        if (!isDemoMode && ::service.isInitialized && name.isNotBlank()) {
             service.setName(name)
         }
-        _uiState.update { it.copy(deviceName = name) }
     }
 
     fun startHeadTracking() {
@@ -702,13 +714,13 @@ class AirPodsViewModel(
         when (handle) {
             // ideally should be using a different viewmodel for ATT based things because there are a lot of values, and I am not going to add all to this state, but there's loudsoundreduction.
             ATTHandles.LOUD_SOUND_REDUCTION -> {
-                _uiState.value = _uiState.value.copy(loudSoundReductionEnabled = value.firstOrNull()?.toInt() == 0x01)
+                _uiState.update { it.copy(loudSoundReductionEnabled = value.firstOrNull()?.toInt() == 0x01) }
             }
             ATTHandles.HEARING_AID -> {
-                _uiState.value = _uiState.value.copy(hearingAidData = value)
+                _uiState.update { it.copy(hearingAidData = value) }
             }
             ATTHandles.TRANSPARENCY -> {
-                _uiState.value = _uiState.value.copy(transparencyData = value)
+                _uiState.update { it.copy(transparencyData = value) }
             }
         }
         if (isDemoMode || !::service.isInitialized) return

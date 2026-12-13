@@ -42,8 +42,8 @@ object GlassBudget {
      * Kept current by [me.kavishdevar.librepods.services.PowerPlan], which follows Battery Saver
      * and the phone's heat for the app's whole life (in the app and in the overlays).
      */
-    internal fun set(powerSave: Boolean, thermalStatus: Int) {
-        val next = shouldLighten(powerSave, thermalStatus, me.kavishdevar.librepods.services.PhoneProfile.warmFrom)
+    internal fun set(powerSave: Boolean, thermalStatus: Int, lowBatterySaver: Boolean = false) {
+        val next = lowBatterySaver || shouldLighten(powerSave, thermalStatus, me.kavishdevar.librepods.services.PhoneProfile.warmFrom)
         if (light.value != next) light.value = next
     }
 }

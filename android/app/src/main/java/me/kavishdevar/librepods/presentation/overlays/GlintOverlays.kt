@@ -144,9 +144,12 @@ object GlintOverlays {
     @SuppressLint("StaticFieldLeak")
     private var card: CardController? = null
     private val popupGate = PopupGate()
+    @Volatile private var cachedAirPodsAudio = false
+    @Volatile private var cachedAirPodsAudioAt = 0L
 
     fun updateSnapshot(value: PodsSnapshot) {
         _snapshot.value = value
+        cachedAirPodsAudioAt = 0L
     }
 
     fun showIsland(context: Context, event: IslandEvent, expand: Boolean = false) = main.post {
@@ -158,7 +161,10 @@ object GlintOverlays {
         if (!android.provider.Settings.canDrawOverlays(context) ||
             context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
             !context.getSystemService(android.os.PowerManager::class.java).isInteractive) return@post
-        if (!expand && !popupGate.accept(event, android.os.SystemClock.elapsedRealtime())) return@post
+        val dedupKey = if (event == IslandEvent.Music) {
+            me.kavishdevar.librepods.services.NowPlaying.state.value.let { "${it.title}|${it.artist}|${it.pkg}" }
+        } else null
+        if (!expand && !popupGate.accept(event, android.os.SystemClock.elapsedRealtime(), dedupKey)) return@post
         val c = island ?: IslandController(context.applicationContext).also { island = it }
         c.show(event, expand)
     }
@@ -195,19 +201,26 @@ object GlintOverlays {
      * AirPods among Android's current audio outputs (by the saved address or the name): they're
      * there for sound even when the phone refuses pro's control link.
      */
-    fun airPodsAudio(context: Context): Boolean = runCatching {
-        // Other headphones chosen: the AirPods (and their heart chip) are out of the picture.
-        if (!me.kavishdevar.librepods.services.DeviceChoice.followsAirPods(context)) return false
-        val mac = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("mac_address", null)?.takeIf { it.isNotBlank() }
-        val audio = context.getSystemService(android.media.AudioManager::class.java)
-        audio?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).orEmpty().any { d ->
-            val bt = d.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                d.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                d.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-            bt && ((mac != null && d.address.equals(mac, ignoreCase = true)) ||
-                d.productName?.toString()?.contains("AirPods", ignoreCase = true) == true)
-        }
-    }.getOrDefault(false)
+    fun airPodsAudio(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (cachedAirPodsAudioAt > 0L && now - cachedAirPodsAudioAt in 0..1_500L) return cachedAirPodsAudio
+        val found = runCatching {
+            // Other headphones chosen: the AirPods (and their heart chip) are out of the picture.
+            if (!me.kavishdevar.librepods.services.DeviceChoice.followsAirPods(context)) return@runCatching false
+            val mac = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("mac_address", null)?.takeIf { it.isNotBlank() }
+            val audio = context.getSystemService(android.media.AudioManager::class.java)
+            audio?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).orEmpty().any { d ->
+                val bt = d.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    d.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    d.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                bt && ((mac != null && d.address.equals(mac, ignoreCase = true)) ||
+                    d.productName?.toString()?.contains("AirPods", ignoreCase = true) == true)
+            }
+        }.getOrDefault(false)
+        cachedAirPodsAudio = found
+        cachedAirPodsAudioAt = now
+        return found
+    }
 
     /**
      * The chosen device among Android's audio outputs: the AirPods check above, or for other
@@ -270,9 +283,15 @@ object GlintOverlays {
         }.getOrNull().orEmpty()
     }
 
+    @SuppressLint("DiscouragedApi", "InternalInsetResource")
     internal fun navigationBarHeight(context: Context): Int {
-        val wm = context.getSystemService(WindowManager::class.java)
-        return wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        val fromInsets = runCatching {
+            val wm = context.getSystemService(WindowManager::class.java)
+            wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        }.getOrDefault(0)
+        if (fromInsets > 0) return fromInsets
+        val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(0) else 0
     }
 
     internal fun screenSize(context: Context): IntSize {

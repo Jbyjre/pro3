@@ -95,6 +95,7 @@ internal class OverlayWindow(
     }
 
     private fun add(wm: WindowManager, initialSize: IntSize, offsetY: Int, offsetX: Int, content: @Composable () -> Unit): Boolean {
+        blurAllowed.value = SystemBlur.isEnabled(wm)
         // The pop-ups follow Glint's light/dark choice, pictures and clips included.
         val composeView = ComposeView(me.kavishdevar.librepods.presentation.theme.GlintAppearance.context(context)).apply {
             setViewTreeLifecycleOwner(this@OverlayWindow)

@@ -18,8 +18,10 @@
 
 package me.kavishdevar.librepods.presentation.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -34,8 +36,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,8 +49,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import me.kavishdevar.librepods.presentation.glint.rememberReduceMotion
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -73,18 +79,32 @@ fun VerticalVolumeSlider(
 ) {
     val trackColor = Color(0x593C3C3E)
     val progressColor = Color.White
+    val view = LocalView.current
+    val reduceMotion = rememberReduceMotion()
+    val safeMaxVolume = maxVolume.coerceAtLeast(1)
 
-    var dragFraction by remember { mutableFloatStateOf(initialFraction) }
+    var dragFraction by remember { mutableFloatStateOf(initialFraction.coerceIn(0f, 1f)) }
     var isDragging by remember { mutableStateOf(false) }
 
-    var rawDragPosition by remember { mutableFloatStateOf(initialFraction) }
+    var rawDragPosition by remember { mutableFloatStateOf(initialFraction.coerceIn(0f, 1f)) }
     var overscrollAmount by remember { mutableFloatStateOf(0f) }
+    var lastEmittedVolume by remember { mutableIntStateOf((initialFraction.coerceIn(0f, 1f) * safeMaxVolume).roundToInt()) }
 
-    val baseHeightPx = with(LocalDensity.current) { baseSliderHeight.toPx() }
+    // Keep slider visuals synced with hardware volume keys or external volume changes when idle.
+    LaunchedEffect(displayFraction, isDragging) {
+        if (!isDragging) {
+            val clamped = displayFraction.coerceIn(0f, 1f)
+            dragFraction = clamped
+            rawDragPosition = clamped
+            lastEmittedVolume = (clamped * safeMaxVolume).roundToInt()
+        }
+    }
+
+    val baseHeightPx = with(LocalDensity.current) { baseSliderHeight.toPx() }.coerceAtLeast(1f)
 
     val animatedProgress by animateFloatAsState(
-        targetValue = dragFraction.coerceIn(0f, 1f),
-        animationSpec = spring(
+        targetValue = (if (isDragging) dragFraction else displayFraction).coerceIn(0f, 1f),
+        animationSpec = if (reduceMotion) snap() else spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMedium
         ),
@@ -92,8 +112,8 @@ fun VerticalVolumeSlider(
     )
 
     val animatedOverscroll by animateFloatAsState(
-        targetValue = overscrollAmount,
-        animationSpec = spring(
+        targetValue = if (reduceMotion) 0f else overscrollAmount,
+        animationSpec = if (reduceMotion) snap() else spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
@@ -101,15 +121,14 @@ fun VerticalVolumeSlider(
     )
 
     val maxOverscrollEffect = (maxStretchFactor - 1f).coerceAtLeast(0f)
-
     val stretchMultiplier = stretchSensitivity
     val compressionMultiplier = compressionSensitivity
-
     val overscrollDirection = sign(animatedOverscroll)
+    val overscrollMag = abs(animatedOverscroll)
 
-    val totalStretchAmount = (min(maxOverscrollEffect, abs(animatedOverscroll) * stretchMultiplier) * baseSliderHeight.value).dp
+    val totalStretchAmount = (min(maxOverscrollEffect, overscrollMag * stretchMultiplier) * baseSliderHeight.value).dp
 
-    val offsetY = if (abs(animatedOverscroll) > 0.001f) {
+    val offsetY = if (overscrollMag > 0.001f) {
         val asymmetricOffset = totalStretchAmount * (directionalStretchRatio - 0.5f)
         (-overscrollDirection * asymmetricOffset.value).dp
     } else {
@@ -120,10 +139,22 @@ fun VerticalVolumeSlider(
 
     val widthCompression = baseSliderWidth * max(
         minCompressionFactor,
-        1f - min(1f - minCompressionFactor, abs(animatedOverscroll) * compressionMultiplier)
+        1f - min(1f - minCompressionFactor, overscrollMag * compressionMultiplier)
     )
 
-    val dynamicCornerRadius = baseCornerRadius * (1f - min(cornerRadiusChangeFactor, abs(animatedOverscroll) * cornerRadiusChangeFactor * 2f))
+    // Scale corner radius smoothly from 1.0 at rest regardless of cornerRadiusChangeFactor's sign.
+    val radiusMagnitude = min(abs(cornerRadiusChangeFactor), overscrollMag * abs(cornerRadiusChangeFactor) * 2f)
+    val radiusScale = (1f - sign(cornerRadiusChangeFactor) * radiusMagnitude).coerceIn(0.5f, 1.35f)
+    val dynamicCornerRadius = baseCornerRadius * radiusScale
+
+    fun emitVolume(fraction: Float) {
+        val newVolume = (fraction.coerceIn(0f, 1f) * safeMaxVolume).roundToInt()
+        if (newVolume != lastEmittedVolume) {
+            lastEmittedVolume = newVolume
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onVolumeChange(newVolume)
+        }
+    }
 
     Box(
         modifier = modifier,
@@ -136,15 +167,14 @@ fun VerticalVolumeSlider(
                 .offset(y = offsetY)
                 .clip(RoundedCornerShape(dynamicCornerRadius))
                 .background(trackColor)
-                .pointerInput(Unit) {
+                .pointerInput(safeMaxVolume) {
                     detectTapGestures { offset ->
+                        if (size.height <= 0) return@detectTapGestures
                         val newFraction = 1f - (offset.y / size.height).coerceIn(0f, 1f)
                         dragFraction = newFraction
                         rawDragPosition = newFraction
                         overscrollAmount = 0f
-
-                        val newVolume = (newFraction * maxVolume).roundToInt()
-                        onVolumeChange(newVolume)
+                        emitVolume(newFraction)
                     }
                 }
                 .draggable(
@@ -160,13 +190,12 @@ fun VerticalVolumeSlider(
                             else -> 0f
                         }
 
-                        val newVolume = (dragFraction * maxVolume).roundToInt()
-                        onVolumeChange(newVolume)
+                        emitVolume(dragFraction)
                     },
                     onDragStarted = {
                         isDragging = true
-                        dragFraction = displayFraction
-                        rawDragPosition = displayFraction
+                        dragFraction = displayFraction.coerceIn(0f, 1f)
+                        rawDragPosition = dragFraction
                         overscrollAmount = 0f
                         onDragStateChange(true)
                     },

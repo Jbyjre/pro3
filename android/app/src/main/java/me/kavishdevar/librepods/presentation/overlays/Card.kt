@@ -149,6 +149,7 @@ internal class CardController(private val context: Context) {
 
     private fun startLeaving() {
         if (!window.isShowing) return
+        window.setTouchable(false)
         leaving.value = true
         val gen = generation.intValue
         main.postDelayed({
@@ -159,7 +160,10 @@ internal class CardController(private val context: Context) {
     fun show() {
         generation.intValue++
         leaving.value = false
-        if (window.isShowing) return
+        if (window.isShowing) {
+            window.setTouchable(true)
+            return
+        }
         val geo = CardGeometry(context)
         window.show(geo.window, geo.windowBottom) {
             CardHost(
@@ -190,7 +194,7 @@ internal class CardGeometry(context: Context) {
     val margin = dp(26f)
     // 12 dp from each side; more on a curved screen (the Pixel 6 Pro), off the curve (PhoneProfile).
     val cardW = minOf(screen.width - dp(2f * maxOf(12f, me.kavishdevar.librepods.services.PhoneProfile.edgeDp)), dp(440f))
-    val cardH = dp(376f)
+    val cardH = minOf(dp(376f), (screen.height - dp(48f)).coerceAtLeast(dp(240f)))
     val cardRadius = dp(RADIUS_DP)
     val pillW = dp(156f)
     val pillH = dp(46f)
@@ -229,9 +233,9 @@ private fun CardHostContent(
     val snapshot by GlintOverlays.snapshot.collectAsState()
     val dark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     val look = remember(dark) { GlassLooks.card(dark, density) }
-    val reduceMotion = remember { GlintComfort.reduceMotion(context) }
-    val reduceTransparency = remember { GlintComfort.reduceTransparency(context) }
-    val light by rememberTiltLight(GlintComfort.tiltLight(context))
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+    val reduceTransparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
+    val lightState = rememberTiltLight(me.kavishdevar.librepods.presentation.glint.rememberTiltLightEnabled())
     val blur = remember(blurAllowed, reduceTransparency) { if (blurAllowed && !reduceTransparency) SystemBlur.create(view) else null }
     DisposableEffect(blur) { onDispose { blur?.hide() } }
 
@@ -241,9 +245,22 @@ private fun CardHostContent(
     var touch by remember { mutableStateOf<Offset?>(null) }
     var press by remember { mutableFloatStateOf(0f) }
     var lastTouch by remember { mutableIntStateOf(0) }
+    val isLeaving by rememberUpdatedState(leaving)
+    var cardVideo by remember { mutableStateOf(false) }
+
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            cardVideo = false
+        } else {
+            cardVideo = false
+            delay(if (reduceMotion) 0 else 320)
+            cardVideo = true
+        }
+    }
 
     LaunchedEffect(leaving, generation, lastTouch) {
         if (!leaving) {
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
             coroutineScope {
                 launch { appear.animateTo(1f, if (reduceMotion) tween(180) else spring(0.8f, 420f)) }
                 launch {
@@ -254,9 +271,11 @@ private fun CardHostContent(
                     morph.animateTo(1f, if (reduceMotion) tween(200) else spring(0.74f, 300f))
                 }
             }
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
             delay(9_000)
             onLeave()
         } else {
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
             coroutineScope {
                 launch { morph.animateTo(0f, if (reduceMotion) tween(160) else spring(0.9f, 520f)) }
                 launch {
@@ -264,6 +283,7 @@ private fun CardHostContent(
                     appear.animateTo(0f, if (reduceMotion) tween(160) else spring(1f, 420f))
                 }
             }
+            me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
             onGone()
         }
     }
@@ -291,12 +311,14 @@ private fun CardHostContent(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if (isLeaving) return@awaitEachGesture
                     val (cardBounds, _) = frame(size.width.toFloat(), size.height.toFloat())
                     val startedInside = cardBounds.contains(down.position)
                     if (startedInside) {
                         touch = down.position
                         press = 1f
                         lastTouch++
+                        me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, true)
                     }
                     var total = 0f
                     var handled = false
@@ -313,6 +335,11 @@ private fun CardHostContent(
                     }
                     press = 0f
                     touch = null
+                    me.kavishdevar.librepods.presentation.glint.FrameRate.requestHigh(view, false)
+                    if (isLeaving) {
+                        dragY = 0f
+                        return@awaitEachGesture
+                    }
                     if (!startedInside) {
                         if (!handled) onLeave()
                     } else if (total > 60f * density) {
@@ -335,11 +362,12 @@ private fun CardHostContent(
                     bounds = rect,
                     cornerRadius = r,
                     look = look,
-                    light = light,
+                    light = lightState.value,
                     blur = blur,
                     touch = touch,
                     touchStrength = press * 0.6f,
                     alpha = appear.value.coerceIn(0f, 1f),
+                    solid = reduceTransparency,
                 )
             }
     ) {
@@ -347,7 +375,7 @@ private fun CardHostContent(
             contents = listOf(
                 { PillLabel(look) },
                 {
-                    CardContent(title, subtitle, snapshot, look) {
+                    CardContent(title, subtitle, snapshot, look, playVideo = cardVideo, active = !leaving) {
                         haptics.expand()
                         onLeave()
                     }
@@ -357,10 +385,10 @@ private fun CardHostContent(
         ) { (pillM, cardM), constraints ->
             val w = constraints.maxWidth
             val h = constraints.maxHeight
-            val (rect, r) = frame(w.toFloat(), h.toFloat())
             val p = pillM.map { it.measure(Constraints()) }
             val c = cardM.map { it.measure(Constraints.fixed(geometry.cardW.roundToInt(), geometry.cardH.roundToInt())) }
             layout(w, h) {
+                val (rect, r) = frame(w.toFloat(), h.toFloat())
                 val m = morph.value
                 p.forEach {
                     it.placeWithLayer((rect.center.x - it.width / 2f).roundToInt(), (rect.center.y - it.height / 2f).roundToInt()) {
@@ -404,6 +432,8 @@ private fun CardContent(
     subtitle: String,
     s: PodsSnapshot,
     look: GlassLook,
+    playVideo: Boolean = true,
+    active: Boolean = true,
     onDone: () -> Unit,
 ) {
     Column(
@@ -421,6 +451,7 @@ private fun CardContent(
                 poster = R.drawable.connected_poster,
                 aspectRatio = PodsVideoConfig.CONNECTED_ASPECT,
                 loopFromMs = PodsVideoConfig.CONNECTED_LOOP_FROM_MS,
+                play = playVideo,
                 modifier = Modifier
                     .fillMaxWidth()
                     .featherEdges(),
@@ -438,9 +469,9 @@ private fun CardContent(
         )
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            RingLabel("Left", s.left, s.leftCharging, look)
-            RingLabel("Right", s.right, s.rightCharging, look)
-            RingLabel("Case", s.case, s.caseCharging, look)
+            RingLabel("Left", s.left, s.leftCharging, look, active)
+            RingLabel("Right", s.right, s.rightCharging, look, active)
+            RingLabel("Case", s.case, s.caseCharging, look, active)
         }
         Spacer(Modifier.weight(1f))
         GlassPillButton("Done", look.content, Modifier.fillMaxWidth().padding(horizontal = 20.dp), dark = look.dark, onClick = onDone)
@@ -469,12 +500,13 @@ private fun Modifier.featherEdges(): Modifier = this
     }
 
 @Composable
-private fun RingLabel(label: String, level: Int?, charging: Boolean, look: GlassLook) {
+private fun RingLabel(label: String, level: Int?, charging: Boolean, look: GlassLook, active: Boolean = true) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         BatteryRing(
             level, charging, size = 34.dp, stroke = 3.5.dp,
             track = if (look.dark) Color(0x33FFFFFF) else Color(0x1F000000),
-            label = look.content, labelSize = 11.sp
+            label = look.content, labelSize = 11.sp,
+            active = active,
         )
         Spacer(Modifier.height(4.dp))
         Text(

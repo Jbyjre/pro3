@@ -103,7 +103,7 @@ fun ConnectionStatusPanel(
         )
     }
     val look = remember(dark) { GlassLooks.card(dark, density) }
-    val light by rememberTiltLight(GlintComfort.tiltLight(context))
+    val lightState = rememberTiltLight(rememberTiltLightEnabled())
 
     fun retry() {
         try {
@@ -152,7 +152,7 @@ fun ConnectionStatusPanel(
             .drawBehind {
                 val r = 34.dp.toPx()
                 val rect = Rect(Offset.Zero, size)
-                drawGlass(roundRectPath(rect, r), rect, r, look, light, blur = null, blurredElsewhere = true)
+                drawGlass(roundRectPath(rect, r), rect, r, look, lightState.value, blur = null, blurredElsewhere = true)
             }
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

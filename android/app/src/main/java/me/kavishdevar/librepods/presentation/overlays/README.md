@@ -2,7 +2,7 @@
 
 `Island.kt` / `IslandController` / `IslandHost` and `MusicIsland.kt` implement retained, short-lived headphone and music pop-ups. They are separate from the removed persistent camera feature (`MiniIsland.kt`). No camera ring, accessibility overlay, invisible status-bar probe, screen reader or continuous sound-attribution listener remains.
 
-`GlintOverlays` posts show requests to main, checks screen/lock/overlay access, suppresses routine events during a breathing interaction and deduplicates repeated events through `PopupGate`. Urgent timer/problem/high-heart events cancel the pending controlled launch. Suppressed routine events are dropped, never queued to extend the pause. Music no longer depends on a camera pill or its song-name suppression.
+`GlintOverlays` posts show requests to main, checks screen/lock/overlay access, suppresses routine events during a breathing interaction and deduplicates repeated events through `PopupGate` (with per-track `dedupKey` support and bounded access-order LRU eviction). Urgent timer/problem/high-heart events cancel the pending controlled launch. Suppressed routine events are dropped, never queued to extend the pause. Music no longer depends on a camera pill or its song-name suppression.
 
 `OverlayWindow` owns one ordinary TYPE_APPLICATION_OVERLAY. Dismissal removes the actual window and composition. The test suite preserves permission loss/system-removal recovery and hidden-window transparency/touch checks. IslandController registers screen-off/configuration listeners only while showing. Popups rest below the reported status-bar/cutout; orientation or lock clears them. One UI shade ordering still needs the phone because normal overlays sit below system UI.
 

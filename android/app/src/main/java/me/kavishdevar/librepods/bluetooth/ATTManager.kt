@@ -39,13 +39,15 @@ enum class ATTCCCDHandles(val value: Int) {
 }
 
 class ATTManagerv2 {
-    val characteristicList = mutableMapOf<ATTHandles, ByteArray>()
+    val characteristicList = ConcurrentHashMap<ATTHandles, ByteArray>()
 
     private val responseQueues = ConcurrentHashMap<Byte, LinkedBlockingQueue<ByteArray>>()
+    private val ioLock = Any()
 
     private val readerRunning = AtomicBoolean(false)
     private var readerThread: Thread? = null
 
+    @Volatile
     private var onNotificationReceived: ((handle: Byte, value: ByteArray) -> Unit)? = null
 
     fun startReader() {
@@ -85,9 +87,11 @@ class ATTManagerv2 {
         } else storedValue
     }
 
-    fun readCharacteristic(handle: ATTHandles, timeoutMillis: Long = 2000): ByteArray? {
+    fun readCharacteristic(handle: ATTHandles, timeoutMillis: Long = 2000): ByteArray? = synchronized(ioLock) {
         val socket = BluetoothConnectionManager.attSocket ?: return null
         try {
+            responseQueues[0x0B.toByte()]?.clear()
+            responseQueues[0x01.toByte()]?.clear()
             val output = socket.outputStream
             val pdu = byteArrayOf(0x0A, handle.value.toByte(), 0x00)
             synchronized(output) {
@@ -96,12 +100,12 @@ class ATTManagerv2 {
             }
             Log.d(TAG, "sending read request: ${pdu.joinToString(" ") { String.format("%02X", it) }}")
 
-            val resp = waitForResponse(0x0B, timeoutMillis) ?: run {
-                Log.e(TAG, "Timeout waiting for Read Response (0x0B) for handle ${handle.value}")
+            val resp = waitForResponseOrError(0x0B, timeoutMillis) ?: run {
+                Log.e(TAG, "Timeout or ATT error waiting for Read Response (0x0B) for handle ${handle.value}")
                 return null
             }
 
-            Log.d(TAG, "read response: ${resp.joinToString(" ") { String.format("%02X", it) }}")
+            if (resp.size <= 1) return null
             val value = resp.copyOfRange(1, resp.size)
             characteristicList[handle] = value
             return value
@@ -117,35 +121,42 @@ class ATTManagerv2 {
     }
 
     fun writeCharacteristic(handle: Byte, data: ByteArray, timeoutMillis: Long = 2000) {
-        val socket = BluetoothConnectionManager.attSocket ?: return
-        try {
-            val output = socket.outputStream
-            val pdu = byteArrayOf(0x12, handle, 0x00) + data // 0x00 for LE
-            synchronized(output) {
-                output.write(pdu)
-                output.flush()
-            }
-            Log.d(TAG, "sending write request: ${pdu.joinToString(" ") { String.format("%02X", it) }}")
+        synchronized(ioLock) {
+            val socket = BluetoothConnectionManager.attSocket ?: return
+            try {
+                responseQueues[0x13.toByte()]?.clear()
+                responseQueues[0x01.toByte()]?.clear()
+                val output = socket.outputStream
+                val pdu = byteArrayOf(0x12, handle, 0x00) + data // 0x00 for LE
+                synchronized(output) {
+                    output.write(pdu)
+                    output.flush()
+                }
+                Log.d(TAG, "sending write request: ${pdu.joinToString(" ") { String.format("%02X", it) }}")
 
-            val resp = waitForResponse(0x13, timeoutMillis) ?: run {
-                Log.e(TAG, "timeout waiting for response (0x13) for handle ${String.format("%02X", handle)}")
-                return
+                val resp = waitForResponseOrError(0x13, timeoutMillis)
+                if (resp == null) {
+                    Log.e(TAG, "timeout or ATT error waiting for response (0x13) for handle ${String.format("%02X", handle)}")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "error writing characteristic: ${e.message}")
             }
-
-            Log.d(TAG, "write respose: ${resp.joinToString(" ") { String.format("%02X", it) }}")
-        } catch (e: Exception) {
-            Log.e(TAG, "error writing characteristic: ${e.message}")
         }
     }
 
     fun disconnected() {
         characteristicList.clear()
+        responseQueues.values.forEach { it.clear() }
+        responseQueues.clear()
         stopReader()
-        val socket = BluetoothConnectionManager.attSocket?: return
-        try {
-            socket.close()
-        } catch (e: Exception) {
-            Log.w(TAG, "error closing socket: ${e.message}")
+        val socket = BluetoothConnectionManager.attSocket
+        BluetoothConnectionManager.attSocket = null
+        if (socket != null) {
+            try {
+                socket.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "error closing socket: ${e.message}")
+            }
         }
         Log.d(TAG, "ATT disconnected")
     }
@@ -171,16 +182,10 @@ class ATTManagerv2 {
                 if (data.isEmpty()) continue
 
                 val opcode = data[0]
-                Log.d(TAG, "pdu received ${data.joinToString(" ") { String.format("%02X", it) }}")
-
-                val queue = responseQueues.computeIfAbsent(opcode) { LinkedBlockingQueue() }
-                queue.offer(data)
-
                 if (opcode == 0x1B.toByte()) {
                     if (data.size >= 3) {
                         val handle = data[1]
                         val value = if (data.size > 3) data.copyOfRange(3, data.size) else ByteArray(0)
-                        Log.d(TAG, "notification/indication handle=0x${String.format("%02X", handle)} value=${value.toHexString()}")
                         try {
                             onNotificationReceived?.invoke(handle, value)
                         } catch (t: Throwable) {
@@ -188,6 +193,12 @@ class ATTManagerv2 {
                         }
                     } else {
                         Log.w(TAG, "notification PDU too short: ${data.joinToString(" ") { String.format("%02X", it) }}")
+                    }
+                } else {
+                    val queue = responseQueues.computeIfAbsent(opcode) { LinkedBlockingQueue(16) }
+                    if (!queue.offer(data)) {
+                        queue.poll()
+                        queue.offer(data)
                     }
                 }
             } catch (e: Exception) {
@@ -199,12 +210,22 @@ class ATTManagerv2 {
         readerRunning.set(false)
     }
 
-    private fun waitForResponse(opcode: Byte, timeoutMillis: Long): ByteArray? {
-        val queue = responseQueues.computeIfAbsent(opcode) { LinkedBlockingQueue() }
+    private fun waitForResponseOrError(opcode: Byte, timeoutMillis: Long): ByteArray? {
+        val okQueue = responseQueues.computeIfAbsent(opcode) { LinkedBlockingQueue(16) }
+        val errQueue = responseQueues.computeIfAbsent(0x01.toByte()) { LinkedBlockingQueue(16) }
+        val deadline = System.currentTimeMillis() + timeoutMillis
         return try {
-            queue.poll(timeoutMillis, TimeUnit.MILLISECONDS)
-        } catch (e: Exception) {
-            e.printStackTrace()
+            while (System.currentTimeMillis() < deadline) {
+                val err = errQueue.poll()
+                if (err != null) {
+                    Log.w(TAG, "ATT error response for opcode 0x${String.format("%02X", opcode)}")
+                    return null
+                }
+                val ok = okQueue.poll(50, TimeUnit.MILLISECONDS)
+                if (ok != null) return ok
+            }
+            null
+        } catch (_: Exception) {
             null
         }
     }

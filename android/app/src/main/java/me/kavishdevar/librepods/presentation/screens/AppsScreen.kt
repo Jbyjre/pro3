@@ -59,12 +59,15 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.breathing.AppRule
+import me.kavishdevar.librepods.breathing.BreathAccessService
 import me.kavishdevar.librepods.breathing.BreathOptions
 import me.kavishdevar.librepods.breathing.BreathPrefs
 import me.kavishdevar.librepods.breathing.PauseMode
 import me.kavishdevar.librepods.breathing.BreathWebApps
 import kotlin.math.roundToInt
 import android.content.pm.ApplicationInfo
+import me.kavishdevar.librepods.presentation.theme.DesignSystem
+import me.kavishdevar.librepods.presentation.theme.LocalDesignSystem
 import me.kavishdevar.librepods.services.SoundSource
 
 /** Broad Play/Android category so distracting groups (Social, Video, News, Games) are one tap to filter. */
@@ -92,8 +95,8 @@ data class AppEntry(
 )
 
 /**
- * Every app on the phone that has an icon on the home screen, by name (not pro or the launcher
- * itself). Asks Android once, so call it off the main thread.
+ * Every app on the phone that has an icon on the home screen, by name (not pro, launchers, or
+ * system helpers). Asks Android once, so call it off the main thread.
  */
 internal fun launchableApps(context: Context): List<AppEntry> {
     val pm = context.packageManager
@@ -107,12 +110,20 @@ internal fun launchableApps(context: Context): List<AppEntry> {
     return found.asSequence()
         .map { info ->
             val pkg = info.activityInfo.packageName
-            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val label = runCatching {
+                info.activityInfo.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
+                    ?: info.loadLabel(pm).toString()
+            }.getOrDefault(pkg)
             val cat = appCategoryOf(info.activityInfo.applicationInfo?.category ?: ApplicationInfo.CATEGORY_UNDEFINED)
             AppEntry(pkg, label, cat)
         }
-        // Websites installed from Chrome and home launchers are never paused, so they are not offered.
-        .filter { it.pkg != context.packageName && it.pkg !in homeLaunchers && !BreathWebApps.isWebAppPackage(it.pkg) }
+        // Installed web apps, launchers, and system helpers are never paused, so they are not offered.
+        .filter {
+            it.pkg != context.packageName &&
+                it.pkg !in homeLaunchers &&
+                it.pkg !in BreathAccessService.NON_APP_PACKAGES &&
+                !BreathWebApps.isWebAppPackage(it.pkg)
+        }
         .distinctBy { it.pkg }
         .sortedBy { it.label.lowercase() }
         .toList()
@@ -126,7 +137,8 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
     val reduced = rememberBreatheReducedMotion()
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val m3e = LocalDesignSystem.current == DesignSystem.Material
+    val topPadding = if (m3e) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
 
     val loadedApps by produceState<List<AppEntry>?>(initialValue = preset, preset) {
         if (preset == null) value = withContext(Dispatchers.IO) { launchableApps(context) }
@@ -168,7 +180,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                     val seconds = options.seconds.roundToInt()
                     val cooldownText = if (options.graceMinutes == 60) "1-hour" else "${options.graceMinutes}-minute"
                     val cooldownNote = if (options.graceMinutes > 0 && options.mode != PauseMode.EveryTime) ", with a $cooldownText cooldown before it opens again" else ""
-                    Text("Keep your usual icons. Add a $seconds-second pause when you open a chosen app$cooldownNote. Websites you installed from Chrome never pause.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
+                    Text("Keep your usual icons. Add a $seconds-second pause when you open a chosen app$cooldownNote. Websites you installed from Chrome or Samsung Internet never pause.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
                 }
             }
             item(key = "search") {
@@ -213,6 +225,9 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
             }
             if (shown.isEmpty()) {
                 item(key = "empty") {
+                    val allMatches = remember(apps, text, filterKey) {
+                        if (text.isNotEmpty() && filterKey != "all") apps.count { it.label.contains(text, ignoreCase = true) } else 0
+                    }
                     Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             when {
@@ -223,7 +238,18 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                                 else -> "No apps in this group."
                             }, color = colors.secondary, style = MaterialTheme.typography.bodyMedium,
                         )
-                        if (text.isNotEmpty()) TextButton(onClick = { query.clearText() }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Reset search") }
+                        if (text.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (allMatches > 0) {
+                                    TextButton(onClick = { filterKey = "all" }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) {
+                                        Text("Search all apps ($allMatches)")
+                                    }
+                                }
+                                TextButton(onClick = { query.clearText() }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) {
+                                    Text("Reset search")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -382,7 +408,21 @@ private fun AppRuleDialog(label: String, rule: AppRule, general: BreathOptions, 
                         color = colors.secondary,
                     )
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (!current.isDefault) Arrangement.SpaceBetween else Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!current.isDefault) {
+                        TextButton(
+                            onClick = {
+                                useCustomWords = false
+                                wordsState.clearText()
+                                update(AppRule())
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary),
+                        ) { Text("Reset") }
+                    }
                     TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Done") }
                 }
             }

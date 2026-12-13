@@ -152,9 +152,9 @@ class BreathAppGate {
     @Synchronized
     fun notificationWindow(now: Long) { notificationAt = now }
 
-    /** The phone went to sleep. The app in front stays in front; waking later is judged by how long it was off. */
+    /** The phone went to sleep. Keep the earliest sleep timestamp if lock-screen glances toggle the display off again. */
     @Synchronized
-    fun screenOff(now: Long) { screenOffAt = now }
+    fun screenOff(now: Long) { if (screenOffAt < 0L) screenOffAt = now }
 
     /**
      * The phone unlocked. Evaluates how long the screen stayed off right at unlock and clears
@@ -208,6 +208,7 @@ class BreathAppGate {
         val prev = foreground
         if (prev != null && foregroundKind == Kind.App && prev != marker) left[prev] = Left(0L, true)
         foreground = marker; foregroundKind = Kind.App
+        notificationAt = -1L; screenOffAt = -1L
     }
 
     /** Forgets what is in front and who has been away. It deliberately keeps when each app last paused. */

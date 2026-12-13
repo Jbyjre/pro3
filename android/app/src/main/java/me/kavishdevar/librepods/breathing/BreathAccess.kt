@@ -24,12 +24,15 @@ object BreathAccess {
     /** The wall clock, replaceable so tests can move time without waiting. */
     internal var wallClock: () -> Long = { System.currentTimeMillis() }
 
-    fun enabled(context: Context): Boolean {
+    fun enabled(context: Context): Boolean = runCatching {
         val component = ComponentName(context, BreathAccessService::class.java)
-        return context.getSystemService(AccessibilityManager::class.java)
-            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .any { ComponentName(it.resolveInfo.serviceInfo.packageName, it.resolveInfo.serviceInfo.name) == component }
-    }
+        val manager = context.getSystemService(AccessibilityManager::class.java) ?: return@runCatching false
+        manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { info ->
+                val si = info.resolveInfo?.serviceInfo ?: return@any false
+                ComponentName(si.packageName, si.name) == component
+            }
+    }.getOrDefault(false)
 
     fun settings(context: Context): Intent = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
         .putExtra(Intent.EXTRA_COMPONENT_NAME, ComponentName(context, BreathAccessService::class.java).flattenToString())

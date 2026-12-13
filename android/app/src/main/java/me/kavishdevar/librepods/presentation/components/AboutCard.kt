@@ -37,20 +37,14 @@ fun AboutCard(
     version: String?,
     navigateToVersion: () -> Unit
 ) {
-    val serialNumbers = when (LocalDesignSystem.current) {
-        DesignSystem.Apple -> listOf(
-            serialNumbers[0],
-            // Was SF Symbols' circled L/R, which only rendered with Apple's font.
-            stringResource(R.string.left) + " " + serialNumbers[1],
-            stringResource(R.string.right) + " " + serialNumbers[2],
-        )
-
-        DesignSystem.Material -> listOf(
-            serialNumbers[0],
-            stringResource(R.string.left) + " " + serialNumbers[1],
-            stringResource(R.string.right) + " " + serialNumbers[2],
-        )
-    }
+    val caseSerial = serialNumbers.getOrNull(0).orEmpty().ifBlank { "—" }
+    val leftSerial = serialNumbers.getOrNull(1).orEmpty().ifBlank { "—" }
+    val rightSerial = serialNumbers.getOrNull(2).orEmpty().ifBlank { "—" }
+    val formattedSerials = listOf(
+        caseSerial,
+        stringResource(R.string.left) + " " + leftSerial,
+        stringResource(R.string.right) + " " + rightSerial,
+    )
 
     val serialNumber = remember { mutableIntStateOf(0) }
 
@@ -67,8 +61,8 @@ fun AboutCard(
 
         StyledListItem (
             name = stringResource(R.string.serial_number),
-            description = serialNumbers[serialNumber.intValue],
-            onClick = { serialNumber.intValue = (serialNumber.intValue + 1) % serialNumbers.size }
+            description = formattedSerials[serialNumber.intValue % formattedSerials.size],
+            onClick = { serialNumber.intValue = (serialNumber.intValue + 1) % formattedSerials.size }
         )
 
         StyledListItem(

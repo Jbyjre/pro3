@@ -248,4 +248,30 @@ class BreathAppGateTest {
         val back = gate.enter("chrome", Kind.App, browser, 5_000, wall, noCooldown)
         assertFalse(back.pause); assertEquals(Why.Switched, back.why)
     }
+
+    @Test fun lockScreenGlancesKeepEarliestScreenOffTimestampAndLeaveClearsTransientState() {
+        val gate = BreathAppGate()
+        gate.openAndPause("gmail", 0)
+
+        // Screen turns off at t=1_000; 10 minutes later user glances at lock screen without unlocking -> second screenOff.
+        gate.screenOff(1_000L)
+        gate.screenOff(1_000L + 10 * minute)
+
+        // Unlock at 15 minutes from the *first* screenOff: must still recognize the full 15-minute sleep!
+        wall += 15 * minute
+        val woke = gate.screenOn(chosen, 1_000L + 15 * minute, wall) { normal }
+        assertNotNull(woke)
+        assertEquals("gmail", woke!!.first)
+        assertTrue(woke.second.pause)
+        assertEquals(Why.AwayLong, woke.second.why)
+
+        // A transient notification window or sleep timestamp before leave() must not carry over after leave().
+        val g2 = BreathAppGate()
+        g2.openAndPause("gmail", 0, noCooldown)
+        g2.notificationWindow(2_000L)
+        g2.leave(BreathWebApps.marker("gmail"))
+        val returned = g2.enter("gmail", Kind.App, chosen, 3_000L, wall, noCooldown)
+        assertFalse("leave() must clear stale notificationWindow state", returned.pause)
+        assertEquals(Why.Switched, returned.why)
+    }
 }

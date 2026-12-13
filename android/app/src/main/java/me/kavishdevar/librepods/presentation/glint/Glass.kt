@@ -191,9 +191,11 @@ fun smoothRectPath(rect: Rect, radius: Float, smoothing: Float = me.kavishdevar.
  */
 fun DrawScope.drawSystemBlur(blur: SystemBlur, rect: Rect, cornerRadius: Float, look: GlassLook, alpha: Float = 1f) {
     if (rect.width < 1f || rect.height < 1f) return
+    val a = alpha.coerceIn(0f, 1f)
     // Battery Saver or a hot phone: a lighter blur (the same rule as the app's glass).
-    val radius = if (GlassBudget.light.value) (look.blurRadiusPx * 0.6f).roundToInt() else look.blurRadiusPx
-    blur.update(radius, cornerRadius, look.blurTint.copy(alpha = look.blurTint.alpha * alpha).toArgb())
+    val base = if (GlassBudget.light.value) look.blurRadiusPx * 0.6f else look.blurRadiusPx.toFloat()
+    val radius = (base * a).roundToInt()
+    blur.update(radius, cornerRadius, look.blurTint.copy(alpha = look.blurTint.alpha * a).toArgb())
     drawIntoCanvas {
         blur.draw(it.nativeCanvas, rect.left.roundToInt(), rect.top.roundToInt(), rect.width.roundToInt(), rect.height.roundToInt())
     }
@@ -350,9 +352,10 @@ fun rimAxis(bounds: Rect, swingDegrees: Float): Pair<Offset, Offset> {
  */
 fun DrawScope.drawFloatingShadow(rect: Rect, cornerRadius: Float, fill: Color, dark: Boolean, strength: Float) {
     if (strength <= 0.001f) return
-    val k = (if (dark) 1.35f else 1f) * strength.coerceIn(0f, 1f)
+    val a = strength.coerceIn(0f, 1f)
+    val k = (if (dark) 1.35f else 1f) * a
     drawIntoCanvas { canvas ->
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = fill.copy(alpha = 1f).toArgb() }
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = fill.copy(alpha = a).toArgb() }
         val native = canvas.nativeCanvas
         paint.setShadowLayer(30f * density, 0f, 12f * density, Color.Black.copy(alpha = 0.22f * k).toArgb())
         native.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, cornerRadius, cornerRadius, paint)

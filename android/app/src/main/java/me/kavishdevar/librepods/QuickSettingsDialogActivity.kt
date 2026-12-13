@@ -20,7 +20,6 @@
 
 package me.kavishdevar.librepods
 
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -28,20 +27,23 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.media.AudioManager
-import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -50,14 +52,17 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -65,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,63 +86,45 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import me.kavishdevar.librepods.bluetooth.AACPManager
+import me.kavishdevar.librepods.data.AirPodsNotifications
+import me.kavishdevar.librepods.data.NoiseControlMode
 import me.kavishdevar.librepods.presentation.components.AdaptiveRainbowBrush
 import me.kavishdevar.librepods.presentation.components.ControlCenterNoiseControlSegmentedButton
 import me.kavishdevar.librepods.presentation.components.IconAreaSize
 import me.kavishdevar.librepods.presentation.components.VerticalVolumeSlider
-import me.kavishdevar.librepods.data.AirPodsNotifications
-import me.kavishdevar.librepods.data.NoiseControlMode
-import me.kavishdevar.librepods.services.AirPodsService
+import me.kavishdevar.librepods.presentation.glint.FrameRate
+import me.kavishdevar.librepods.presentation.glint.GlassBudget
+import me.kavishdevar.librepods.presentation.glint.GlintComfort
+import me.kavishdevar.librepods.presentation.glint.rememberReduceMotion
 import me.kavishdevar.librepods.presentation.theme.LibrePodsTheme
-import me.kavishdevar.librepods.bluetooth.AACPManager
+import me.kavishdevar.librepods.services.AirPodsService
+import me.kavishdevar.librepods.services.CommandFeedback
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.abs
 
 class QuickSettingsDialogActivity : ComponentActivity() {
 
-    private var airPodsService: AirPodsService? = null
-    private var isBound = false
-
+    private var airPodsService by mutableStateOf<AirPodsService?>(null)
+    private var bindRequested = false
     private var isNoiseControlExpandedState by mutableStateOf(false)
+    private lateinit var frameRate: FrameRate.Booster
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(className: ComponentName, service: IBinder) {
-            val binder = service as AirPodsService.LocalBinder
+            val binder = service as? AirPodsService.LocalBinder ?: return
             airPodsService = binder.getService()
-            isBound = true
             Log.d("QSActivity", "Service bound")
-            setContent {
-                LibrePodsTheme {
-                    DraggableDismissBox(
-                        onDismiss = { finish() },
-                        onlyCollapseWhenClicked = {
-                            if (isNoiseControlExpandedState) {
-                                isNoiseControlExpandedState = false
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    ) {
-                        if (isBound && airPodsService != null) {
-                            NewControlCenterDialogContent(
-                                service = airPodsService,
-                                isNoiseControlExpanded = isNoiseControlExpandedState,
-                                onNoiseControlExpandedChange = { isNoiseControlExpandedState = it }
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         override fun onServiceDisconnected(arg0: ComponentName) {
-            isBound = false
             airPodsService = null
             Log.d("QSActivity", "Service unbound")
             finish()
@@ -145,17 +133,24 @@ class QuickSettingsDialogActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        frameRate = FrameRate.Booster(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
         window.addFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        if (!GlintComfort.reduceTransparency(this) && !GlassBudget.light.value) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        }
         window.setGravity(Gravity.BOTTOM)
 
         Intent(this, AirPodsService::class.java).also { intent ->
-            bindService(intent, connection, BIND_AUTO_CREATE)
+            bindRequested = runCatching { bindService(intent, connection, BIND_AUTO_CREATE) }.getOrDefault(false)
         }
 
         setContent {
             LibrePodsTheme {
+                BackHandler(enabled = isNoiseControlExpandedState) {
+                    isNoiseControlExpandedState = false
+                }
                 DraggableDismissBox(
                     onDismiss = { finish() },
                     onlyCollapseWhenClicked = {
@@ -167,24 +162,39 @@ class QuickSettingsDialogActivity : ComponentActivity() {
                         }
                     }
                 ) {
-                    if (isBound && airPodsService != null) {
-                        NewControlCenterDialogContent(
-                            service = airPodsService,
-                            isNoiseControlExpanded = isNoiseControlExpandedState,
-                            onNoiseControlExpandedChange = { isNoiseControlExpandedState = it }
-                        )
-                    }
+                    NewControlCenterDialogContent(
+                        service = airPodsService,
+                        isNoiseControlExpanded = isNoiseControlExpandedState,
+                        onNoiseControlExpandedChange = { isNoiseControlExpandedState = it }
+                    )
                 }
             }
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        frameRate.onTouch(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        frameRate.boost()
+    }
+
+    override fun onPause() {
+        frameRate.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
-        super.onDestroy()
-        if (isBound) {
-            unbindService(connection)
-            isBound = false
+        if (::frameRate.isInitialized) frameRate.stop()
+        if (bindRequested) {
+            runCatching { unbindService(connection) }
+            bindRequested = false
         }
+        airPodsService = null
+        super.onDestroy()
     }
 }
 
@@ -195,34 +205,48 @@ fun DraggableDismissBox(
     content: @Composable () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val reduceMotion = rememberReduceMotion()
 
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
-    val dismissThreshold = 400f
+    var isDismissing by remember { mutableStateOf(false) }
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+    val fadeRangePx = with(density) { 260.dp.toPx() }.coerceAtLeast(1f)
+    val scaleRangePx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
+    val exitOffsetPx = with(density) { 520.dp.toPx() }
 
     val animatedOffset = remember { Animatable(0f) }
     val animatedScale = remember { Animatable(1f) }
     val animatedAlpha = remember { Animatable(1f) }
 
     val backgroundAlpha by animateFloatAsState(
-        targetValue = if (isDragging) {
-            val dragProgress = (abs(dragOffset) / 800f).coerceIn(0f, 0.8f)
-            1f - dragProgress
-        } else 1f,
+        targetValue = when {
+            isDismissing -> 0f
+            isDragging -> 1f - (abs(dragOffset) / fadeRangePx).coerceIn(0f, 0.8f)
+            else -> 1f
+        },
+        animationSpec = if (reduceMotion) snap() else spring(),
         label = "BackgroundFade"
     )
 
-    LaunchedEffect(isDragging) {
-        if (!isDragging) {
-            if (abs(dragOffset) < dismissThreshold) {
-                val springSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessHigh,
-                    visibilityThreshold = 0.1f
-                )
-                launch { animatedOffset.animateTo(0f, springSpec) }
-                launch { animatedScale.animateTo(1f, springSpec) }
-                launch { animatedAlpha.animateTo(1f, tween(100)) }
+    LaunchedEffect(isDragging, isDismissing) {
+        if (!isDragging && !isDismissing) {
+            if (abs(dragOffset) < dismissThresholdPx) {
+                if (reduceMotion) {
+                    animatedOffset.snapTo(0f)
+                    animatedScale.snapTo(1f)
+                    animatedAlpha.snapTo(1f)
+                } else {
+                    val springSpec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessHigh,
+                        visibilityThreshold = 0.1f
+                    )
+                    launch { animatedOffset.animateTo(0f, springSpec) }
+                    launch { animatedScale.animateTo(1f, springSpec) }
+                    launch { animatedAlpha.animateTo(1f, tween(100)) }
+                }
                 dragOffset = 0f
             }
         }
@@ -230,10 +254,9 @@ fun DraggableDismissBox(
 
     LaunchedEffect(dragOffset, isDragging) {
         if (isDragging) {
-            val dragProgress = (abs(dragOffset) / 1000f).coerceIn(0f, 0.5f)
-
+            val dragProgress = (abs(dragOffset) / scaleRangePx).coerceIn(0f, 0.5f)
             animatedOffset.snapTo(dragOffset)
-            animatedScale.snapTo(1f - dragProgress * 0.3f)
+            animatedScale.snapTo(if (reduceMotion) 1f else 1f - dragProgress * 0.3f)
             animatedAlpha.snapTo(1f - dragProgress * 0.7f)
         }
     }
@@ -242,33 +265,40 @@ fun DraggableDismissBox(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f * backgroundAlpha))
-            .pointerInput(Unit) {
+            .pointerInput(dismissThresholdPx, exitOffsetPx, reduceMotion) {
                 detectVerticalDragGestures(
-                    onDragStart = { isDragging = true },
+                    onDragStart = { if (!isDismissing) isDragging = true },
                     onDragEnd = {
                         isDragging = false
-                        if (abs(dragOffset) > dismissThreshold) {
-                            coroutineScope.launch {
-                                val direction = if (dragOffset > 0) 1f else -1f
-
-                                launch {
-                                    animatedOffset.animateTo(
-                                        direction * 1500f,
-                                        tween(350, easing = FastOutSlowInEasing)
-                                    )
-                                }
-                                launch { animatedScale.animateTo(0.7f, tween(350)) }
-                                launch { animatedAlpha.animateTo(0f, tween(250)) }
-
-                                kotlinx.coroutines.delay(350)
+                        if (!isDismissing && abs(dragOffset) >= dismissThresholdPx) {
+                            isDismissing = true
+                            if (reduceMotion) {
                                 onDismiss()
+                            } else {
+                                coroutineScope.launch {
+                                    val direction = if (dragOffset >= 0f) 1f else -1f
+                                    val offsetJob = launch {
+                                        animatedOffset.animateTo(
+                                            direction * exitOffsetPx,
+                                            tween(260, easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                    val scaleJob = launch { animatedScale.animateTo(0.78f, tween(260)) }
+                                    val alphaJob = launch { animatedAlpha.animateTo(0f, tween(200)) }
+                                    offsetJob.join()
+                                    scaleJob.join()
+                                    alphaJob.join()
+                                    onDismiss()
+                                }
                             }
                         }
                     },
                     onDragCancel = { isDragging = false },
                     onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        dragOffset += dragAmount
+                        if (!isDismissing) {
+                            change.consume()
+                            dragOffset += dragAmount
+                        }
                     }
                 )
             }
@@ -276,7 +306,9 @@ fun DraggableDismissBox(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                onlyCollapseWhenClicked()
+                if (!isDismissing && !onlyCollapseWhenClicked()) {
+                    onDismiss()
+                }
             },
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -296,7 +328,6 @@ fun DraggableDismissBox(
     }
 }
 
-@SuppressLint("UnspecifiedRegisterReceiverFlag")
 @Composable
 fun NewControlCenterDialogContent(
     service: AirPodsService?,
@@ -304,41 +335,49 @@ fun NewControlCenterDialogContent(
     onNoiseControlExpandedChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val sharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    val sharedPreferences = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val reduceMotion = rememberReduceMotion()
     val textColor = Color.White
 
     var currentAncMode by remember { mutableStateOf(NoiseControlMode.TRANSPARENCY) }
-    var isConvAwarenessEnabled by remember { mutableStateOf(false) }
+    var isConvAwarenessEnabled by remember { mutableStateOf(sharedPreferences.getBoolean("conversational_awareness", true)) }
+    val commandNotice by CommandFeedback.notice.collectAsState()
 
     val isOffModeEnabled = remember { sharedPreferences.getBoolean("off_listening_mode", true) }
-    val availableModes = remember(isOffModeEnabled) {
-        mutableListOf(
-            NoiseControlMode.TRANSPARENCY,
-            NoiseControlMode.ADAPTIVE,
-            NoiseControlMode.NOISE_CANCELLATION
-        ).apply {
-            if (isOffModeEnabled) {
-                add(0, NoiseControlMode.OFF)
-            }
+    val supportsAdaptive = remember(service) { service?.supportsAdaptiveAudio() ?: true }
+    val availableModes = remember(isOffModeEnabled, supportsAdaptive) {
+        buildList {
+            if (isOffModeEnabled) add(NoiseControlMode.OFF)
+            add(NoiseControlMode.TRANSPARENCY)
+            if (supportsAdaptive) add(NoiseControlMode.ADAPTIVE)
+            add(NoiseControlMode.NOISE_CANCELLATION)
         }
     }
 
-    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var currentVolumeInt by remember { mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    val targetFraction = (currentVolumeInt.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
     val animatedVolumeFraction by animateFloatAsState(
-        targetValue = currentVolumeInt.toFloat() / maxVolume.toFloat(),
-        animationSpec = spring(
+        targetValue = targetFraction,
+        animationSpec = if (reduceMotion) snap() else spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "VolumeAnimation"
     )
-    var liveDragFraction by remember { mutableFloatStateOf(animatedVolumeFraction) }
     var isDraggingVolume by remember { mutableStateOf(false) }
-    LaunchedEffect(animatedVolumeFraction, isDraggingVolume) {
-        if (!isDraggingVolume) {
-            liveDragFraction = animatedVolumeFraction
+
+    fun modeFromWire(wire: Int): NoiseControlMode {
+        val candidate = NoiseControlMode.entries.getOrElse(wire - 1) { NoiseControlMode.TRANSPARENCY }
+        return if (candidate in availableModes) candidate else NoiseControlMode.TRANSPARENCY
+    }
+
+    // Keep displayed ANC mode synced with optimistic CommandFeedback transitions or restores.
+    LaunchedEffect(commandNotice, service, availableModes) {
+        if (service != null) {
+            val live = CommandFeedback.pending ?: service.getANC()
+            currentAncMode = modeFromWire(live)
         }
     }
 
@@ -346,37 +385,27 @@ fun NewControlCenterDialogContent(
         val ancReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == AirPodsNotifications.ANC_DATA && service != null) {
-                    val newModeOrdinal = intent.getIntExtra("data", NoiseControlMode.TRANSPARENCY.ordinal + 1) - 1
-                    val newMode = NoiseControlMode.entries.getOrElse(newModeOrdinal) { NoiseControlMode.TRANSPARENCY }
-                    if (availableModes.contains(newMode)) {
-                         currentAncMode = newMode
-                    } else if (newMode == NoiseControlMode.OFF && !isOffModeEnabled) {
-                        currentAncMode = NoiseControlMode.TRANSPARENCY
-                    }
-                    Log.d("QSActivity", "ANC Receiver updated mode to: $currentAncMode (available: ${availableModes.joinToString()})")
+                    val wire = CommandFeedback.pending
+                        ?: intent.getIntExtra("data", NoiseControlMode.TRANSPARENCY.ordinal + 1)
+                    currentAncMode = modeFromWire(wire)
+                    Log.d("QSActivity", "ANC Receiver updated mode to: $currentAncMode")
                 }
             }
         }
         val filter = IntentFilter(AirPodsNotifications.ANC_DATA)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(ancReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            context.registerReceiver(ancReceiver, filter)
-        }
+        ContextCompat.registerReceiver(context, ancReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         service?.let {
-            val initialModeOrdinal = it.getANC().minus(1)
-            var initialMode = NoiseControlMode.entries.getOrElse(initialModeOrdinal) { NoiseControlMode.TRANSPARENCY }
-            if (!availableModes.contains(initialMode)) {
-                initialMode = NoiseControlMode.TRANSPARENCY
-            }
-            currentAncMode = initialMode
-            isConvAwarenessEnabled = sharedPreferences.getBoolean("conversational_awareness", true)
+            currentAncMode = modeFromWire(CommandFeedback.pending ?: it.getANC())
+            val liveCa = it.aacpManager
+                .getControlCommandStatus(AACPManager.Companion.ControlCommandIdentifiers.CONVERSATION_DETECT_CONFIG)
+                ?.value?.firstOrNull()?.let { b -> b.toInt() == 0x01 }
+            isConvAwarenessEnabled = liveCa ?: sharedPreferences.getBoolean("conversational_awareness", true)
             Log.d("QSActivity", "Initial ANC: $currentAncMode, ConvAware: $isConvAwarenessEnabled")
         }
 
         onDispose {
-            context.unregisterReceiver(ancReceiver)
+            runCatching { context.unregisterReceiver(ancReceiver) }
         }
     }
 
@@ -393,11 +422,11 @@ fun NewControlCenterDialogContent(
             }
         }
         val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
-        androidx.core.content.ContextCompat.registerReceiver(
+        ContextCompat.registerReceiver(
             context,
             volumeReceiver,
             filter,
-            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+            ContextCompat.RECEIVER_EXPORTED,
         )
         onDispose {
             runCatching { context.unregisterReceiver(volumeReceiver) }
@@ -406,221 +435,231 @@ fun NewControlCenterDialogContent(
 
     val deviceName = remember { sharedPreferences.getString("name", "AirPods") ?: "AirPods" }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
-            .padding(horizontal = 24.dp)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent()
-                    }
-                }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        if (service != null) {
-            Spacer(modifier = Modifier.weight(1f))
+        val compactHeight = maxHeight < 560.dp
+        val sliderHeight = (maxHeight * if (compactHeight) 0.36f else 0.44f).coerceIn(160.dp, 360.dp)
+        val sliderWidth = if (compactHeight) 118.dp else 145.dp
+        val bottomPad = if (compactHeight) 16.dp else 36.dp
 
-            Column(
-                modifier = Modifier
-                    .weight(2f)
-                    .fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.airpods),
-                    contentDescription = "Device Icon",
-                    tint = textColor.copy(alpha = 0.8f),
-                    modifier = Modifier.size(48.dp)
-                )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (service != null) {
+                Spacer(modifier = Modifier.weight(1f))
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = deviceName,
-                    color = textColor,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium
-                )
-
-                Spacer(modifier = Modifier.height(32.dp))
-
-                VerticalVolumeSlider(
-                    displayFraction = animatedVolumeFraction,
-                    maxVolume = maxVolume,
-                    onVolumeChange = { newVolume ->
-                        currentVolumeInt = newVolume
-                        try {
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolume, 0)
-                        } catch (e: Exception) { Log.e("QSActivity", "Failed to set volume", e) }
-                    },
-                    initialFraction = animatedVolumeFraction,
-                    onDragStateChange = { dragging -> isDraggingVolume = dragging },
-                    baseSliderHeight = 400.dp,
-                    baseSliderWidth = 145.dp,
-                    baseCornerRadius = 48.dp,
-                    maxStretchFactor = 1.15f,
-                    minCompressionFactor = 0.875f,
-                    stretchSensitivity = 0.3f,
-                    compressionSensitivity = 0.3f,
-                    cornerRadiusChangeFactor = -0.5f,
-                    directionalStretchRatio = 0.75f,
+                Column(
                     modifier = Modifier
-                        .width(145.dp)
-                        .padding(vertical = 8.dp)
-                )
-            }
+                        .weight(if (compactHeight) 3.2f else 2.2f)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.airpods),
+                        contentDescription = "Device Icon",
+                        tint = textColor.copy(alpha = 0.8f),
+                        modifier = Modifier.size(if (compactHeight) 34.dp else 44.dp)
+                    )
 
-            Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 72.dp)
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Crossfade(
-                    targetState = isNoiseControlExpanded,
-                    animationSpec = tween(durationMillis = 300),
-                    label = "NoiseControlCrossfade"
-                ) { expanded ->
-                    if (expanded) {
-                        ControlCenterNoiseControlSegmentedButton(
-                            availableModes = availableModes,
-                            selectedMode = currentAncMode,
-                            onModeSelected = { newMode ->
-                                service.aacpManager.sendControlCommand(
-                                    identifier = AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
-                                    value = newMode.ordinal + 1
-                                )
-                                currentAncMode = newMode
-                            },
-                            modifier = Modifier.fillMaxWidth(0.8f)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(0.85f),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            val noiseControlButtonBrush = if (currentAncMode == NoiseControlMode.ADAPTIVE) {
-                                AdaptiveRainbowBrush
-                            } else {
-                                null
+                    Text(
+                        text = deviceName,
+                        color = textColor,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Spacer(modifier = Modifier.height(if (compactHeight) 12.dp else 24.dp))
+
+                    VerticalVolumeSlider(
+                        displayFraction = animatedVolumeFraction,
+                        maxVolume = maxVolume,
+                        onVolumeChange = { newVolume ->
+                            if (newVolume != currentVolumeInt) {
+                                currentVolumeInt = newVolume
+                                try {
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolume, 0)
+                                } catch (e: Exception) {
+                                    Log.e("QSActivity", "Failed to set volume", e)
+                                }
                             }
+                        },
+                        initialFraction = animatedVolumeFraction,
+                        onDragStateChange = { dragging -> isDraggingVolume = dragging },
+                        baseSliderHeight = sliderHeight,
+                        baseSliderWidth = sliderWidth,
+                        baseCornerRadius = if (compactHeight) 36.dp else 48.dp,
+                        maxStretchFactor = 1.15f,
+                        minCompressionFactor = 0.875f,
+                        stretchSensitivity = 0.3f,
+                        compressionSensitivity = 0.3f,
+                        cornerRadiusChangeFactor = -0.5f,
+                        directionalStretchRatio = 0.75f,
+                        modifier = Modifier
+                            .width(sliderWidth)
+                            .padding(vertical = 8.dp)
+                    )
+                }
 
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(IconAreaSize)
-                                        .clip(CircleShape)
-                                        .background(
-                                            brush = noiseControlButtonBrush ?:
-                                                Brush.linearGradient(colors = listOf(Color(0xFF0A84FF), Color(0xFF0A84FF)))
-                                        )
-                                        .clickable(
-                                            onClick = { onNoiseControlExpandedChange(true) },
-                                            indication = null,
-                                            interactionSource = remember { MutableInteractionSource() }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = getModeIconRes(currentAncMode)),
-                                        contentDescription = getModeLabel(currentAncMode),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp)
+                Spacer(modifier = Modifier.weight(1f))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = bottomPad)
+                        .animateContentSize(
+                            animationSpec = if (reduceMotion) snap() else spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Crossfade(
+                        targetState = isNoiseControlExpanded,
+                        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 260),
+                        label = "NoiseControlCrossfade"
+                    ) { expanded ->
+                        if (expanded) {
+                            ControlCenterNoiseControlSegmentedButton(
+                                availableModes = availableModes,
+                                selectedMode = currentAncMode,
+                                onModeSelected = { newMode ->
+                                    service.aacpManager.sendControlCommand(
+                                        identifier = AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
+                                        value = newMode.ordinal + 1
                                     )
+                                    currentAncMode = newMode
+                                },
+                                modifier = Modifier.fillMaxWidth(0.85f)
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(0.85f),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                val noiseControlButtonBrush = if (currentAncMode == NoiseControlMode.ADAPTIVE) {
+                                    AdaptiveRainbowBrush
+                                } else {
+                                    null
                                 }
 
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Text(
-                                    text = getModeLabel(currentAncMode),
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(24.dp))
-
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(IconAreaSize)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    if (isConvAwarenessEnabled) Color(0xFF0A84FF) else Color(0x593C3C3E),
-                                                    if (isConvAwarenessEnabled) Color(0xFF0A84FF) else Color(0x593C3C3E)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(IconAreaSize)
+                                            .clip(CircleShape)
+                                            .background(
+                                                brush = noiseControlButtonBrush ?: Brush.linearGradient(
+                                                    colors = listOf(Color(0xFF0A84FF), Color(0xFF0A84FF))
                                                 )
                                             )
+                                            .clickable(
+                                                onClick = { onNoiseControlExpandedChange(true) },
+                                                indication = null,
+                                                interactionSource = remember { MutableInteractionSource() }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(id = getModeIconRes(currentAncMode)),
+                                            contentDescription = getModeLabel(currentAncMode),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
                                         )
-                                        .clickable(
-                                            onClick = {
-                                                val newState = !isConvAwarenessEnabled
-                                                service.aacpManager.sendControlCommand(
-                                                    identifier = AACPManager.Companion.ControlCommandIdentifiers.CONVERSATION_DETECT_CONFIG.value,
-                                                    value = newState
-                                                )
-                                                isConvAwarenessEnabled = newState
-                                            },
-                                            indication = null,
-                                            interactionSource = remember { MutableInteractionSource() }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.airpods),
-                                        contentDescription = "Conversational Awareness",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp)
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Text(
+                                        text = getModeLabel(currentAncMode),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.width(24.dp))
 
-                                Text(
-                                    text = "Conversational\nAwareness",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    lineHeight = 14.sp
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(IconAreaSize)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    colors = listOf(
+                                                        if (isConvAwarenessEnabled) Color(0xFF0A84FF) else Color(0x593C3C3E),
+                                                        if (isConvAwarenessEnabled) Color(0xFF0A84FF) else Color(0x593C3C3E)
+                                                    )
+                                                )
+                                            )
+                                            .clickable(
+                                                onClick = {
+                                                    val newState = !isConvAwarenessEnabled
+                                                    service.aacpManager.sendControlCommand(
+                                                        identifier = AACPManager.Companion.ControlCommandIdentifiers.CONVERSATION_DETECT_CONFIG.value,
+                                                        value = newState
+                                                    )
+                                                    sharedPreferences.edit().putBoolean("conversational_awareness", newState).apply()
+                                                    isConvAwarenessEnabled = newState
+                                                },
+                                                indication = null,
+                                                interactionSource = remember { MutableInteractionSource() }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.conversational_awareness),
+                                            contentDescription = "Conversational Awareness",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Text(
+                                        text = "Conversational\nAwareness",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        lineHeight = 14.sp
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("Loading…", color = textColor)
+                }
+                Spacer(modifier = Modifier.weight(1f))
             }
-
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Loading…", color = textColor)
-            }
-            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }

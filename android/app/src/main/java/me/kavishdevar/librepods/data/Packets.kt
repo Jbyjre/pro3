@@ -94,6 +94,7 @@ class AirPodsNotifications {
         var status: List<Byte> = listOf(0x01, 0x01)
 
         fun setStatus(data: ByteArray) {
+            if (data.size < 8) return
             status = listOf(data[6], data[7])
         }
 
@@ -250,6 +251,7 @@ class AirPodsNotifications {
         }
 
         fun setData(data: ByteArray) {
+            if (data.size < 10) return
             status = data[9]
         }
     }

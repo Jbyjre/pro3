@@ -62,19 +62,23 @@ object PhoneControls {
     val torchLevel: StateFlow<Int> = _torchLevel.asStateFlow()
 
     private var torchId: String? = null
+    private var torchIdResolved = false
     private var torchDefaultLevel = 1
-    private var torchWatching = false
+    private var torchWatchCount = 0
     private var torchCallback: CameraManager.TorchCallback? = null
 
     private val _ringer = MutableStateFlow(Ring.Sound)
     /** Live ringer state while the Phone tab is visible. */
     val ringer: StateFlow<Ring> = _ringer.asStateFlow()
+    private var ringerWatchCount = 0
     private var ringerReceiver: BroadcastReceiver? = null
 
-    /** The back camera's flash, if the phone has one. */
+    /** The back camera's flash, if the phone has one. Safe to call off the main thread. */
+    @Synchronized
     private fun torchCamera(c: Context): String? {
-        torchId?.let { return it }
-        val cm = c.getSystemService(CameraManager::class.java) ?: return null
+        if (torchIdResolved) return torchId
+        val app = c.applicationContext
+        val cm = app.getSystemService(CameraManager::class.java) ?: return null
         val found = runCatching {
             cm.cameraIdList.firstOrNull { id ->
                 val ch = cm.getCameraCharacteristics(id)
@@ -83,6 +87,7 @@ object PhoneControls {
             } ?: cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
         }.getOrNull()
         torchId = found
+        torchIdResolved = true
         if (found != null) {
             runCatching {
                 val ch = cm.getCameraCharacteristics(found)
@@ -90,7 +95,7 @@ object PhoneControls {
                 val defLvl = (ch.get(CameraCharacteristics.FLASH_INFO_STRENGTH_DEFAULT_LEVEL) ?: 1).coerceIn(1, maxLvl)
                 _torchMaxLevel.value = maxLvl
                 torchDefaultLevel = defLvl
-                val saved = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                val saved = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
                     .getInt(PREF_TORCH_LEVEL, defLvl)
                     .coerceIn(1, maxLvl)
                 _torchLevel.value = saved
@@ -101,12 +106,21 @@ object PhoneControls {
 
     fun hasTorch(c: Context): Boolean = torchCamera(c) != null
 
-    /** Starts following the torch (the Quick Settings tile may switch it too). Safe to call often. */
+    /** Starts following the torch (ref-counted so observers don't clobber each other). */
+    @Synchronized
     fun watchTorch(c: Context) {
-        if (torchWatching) return
-        val cm = c.applicationContext.getSystemService(CameraManager::class.java) ?: return
-        val id = torchCamera(c) ?: return
-        torchWatching = true
+        val app = c.applicationContext
+        val cm = app.getSystemService(CameraManager::class.java) ?: return
+        val id = torchCamera(app) ?: return
+        torchWatchCount++
+        if (torchCallback != null) {
+            if (_torch.value && _torchMaxLevel.value > 1) {
+                runCatching { cm.getTorchStrengthLevel(id) }.getOrNull()
+                    ?.coerceIn(1, _torchMaxLevel.value)
+                    ?.let { _torchLevel.value = it }
+            }
+            return
+        }
         val callback = object : CameraManager.TorchCallback() {
             override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
                 if (cameraId == id) {
@@ -124,20 +138,25 @@ object PhoneControls {
             }
         }
         torchCallback = callback
-        cm.registerTorchCallback(callback, main)
+        runCatching { cm.registerTorchCallback(callback, main) }
+            .onFailure {
+                torchCallback = null
+                torchWatchCount = (torchWatchCount - 1).coerceAtLeast(0)
+            }
     }
 
+    @Synchronized
     fun stopWatchingTorch(c: Context) {
-        torchCallback?.let { runCatching { c.getSystemService(CameraManager::class.java)?.unregisterTorchCallback(it) } }
+        if (torchWatchCount > 0) torchWatchCount--
+        if (torchWatchCount > 0) return
+        torchCallback?.let { runCatching { c.applicationContext.getSystemService(CameraManager::class.java)?.unregisterTorchCallback(it) } }
         torchCallback = null
-        torchWatching = false
     }
 
     /** Switches the torch; false when it can't (no flash, or the camera is busy). */
     fun toggleTorch(c: Context): Boolean {
         val cm = c.getSystemService(CameraManager::class.java) ?: return false
         val id = torchCamera(c) ?: return false
-        watchTorch(c)
         val turnOn = !_torch.value
         return runCatching {
             if (turnOn && _torchMaxLevel.value > 1) {
@@ -157,7 +176,6 @@ object PhoneControls {
         val id = torchCamera(c) ?: return false
         val maxLvl = _torchMaxLevel.value
         if (maxLvl <= 1) return false
-        watchTorch(c)
         val clamped = level.coerceIn(1, maxLvl)
         return runCatching {
             cm.turnOnTorchWithStrengthLevel(id, clamped)
@@ -177,10 +195,12 @@ object PhoneControls {
         else -> Ring.Sound
     }
 
-    /** Follows hardware volume/mute changes while the Phone tab is open. */
+    /** Follows hardware volume/mute changes while the Phone tab is open (ref-counted). */
+    @Synchronized
     fun watchRinger(c: Context) {
         val app = c.applicationContext
         _ringer.value = ring(app)
+        ringerWatchCount++
         if (ringerReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) { _ringer.value = ring(ctx) }
@@ -190,10 +210,16 @@ object PhoneControls {
             ContextCompat.registerReceiver(
                 app, receiver, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED,
             )
+        }.onFailure {
+            ringerReceiver = null
+            ringerWatchCount = (ringerWatchCount - 1).coerceAtLeast(0)
         }
     }
 
+    @Synchronized
     fun stopWatchingRinger(c: Context) {
+        if (ringerWatchCount > 0) ringerWatchCount--
+        if (ringerWatchCount > 0) return
         ringerReceiver?.let { runCatching { c.applicationContext.unregisterReceiver(it) } }
         ringerReceiver = null
     }

@@ -53,10 +53,11 @@ class PermissionHealthTest {
                 Text(health.toString())
             }
         }
-        rule.waitUntil(5_000) { observed==PermissionHealth(false,false,false,false) }
+        val liveUpdates = PermissionHealth.canPostLiveUpdates(c)
+        rule.waitUntil(5_000) { observed==PermissionHealth(false,false,false,false,liveUpdates) }
         for (granted in listOf(true,false)) {
             rule.runOnUiThread { owner.registry.currentState=Lifecycle.State.STARTED;access(granted);owner.registry.currentState=Lifecycle.State.RESUMED }
-            rule.waitUntil(5_000) { observed==PermissionHealth(granted,granted,granted,granted) }
+            rule.waitUntil(5_000) { observed==PermissionHealth(granted,granted,granted,granted,liveUpdates) }
         }
     }
 }

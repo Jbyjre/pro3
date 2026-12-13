@@ -13,8 +13,11 @@ object SoundSource {
     fun cachedInfo(pkg: String): AppInfo? = cache.get(pkg)
     fun appInfo(c: Context, pkg: String): AppInfo = cache.get(pkg) ?: runCatching {
         val app = c.packageManager.getApplicationInfo(pkg, 0)
-        AppInfo(c.packageManager.getApplicationLabel(app).toString(), c.packageManager.getApplicationIcon(app).toBitmap(96,96).asImageBitmap())
-    }.getOrDefault(AppInfo(null, null)).also { cache.put(pkg, it) }
+        AppInfo(
+            c.packageManager.getApplicationLabel(app).toString(),
+            c.packageManager.getApplicationIcon(app).toBitmap(96, 96).asImageBitmap(),
+        )
+    }.getOrNull()?.also { cache.put(pkg, it) } ?: AppInfo(null, null)
     fun openApp(c: Context, pkg: String?) {
         if (pkg == null) return
         runCatching { c.packageManager.getLaunchIntentForPackage(pkg)?.let { c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }

@@ -78,6 +78,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.presentation.components.InfoTip
 import me.kavishdevar.librepods.presentation.glint.pressable
 import me.kavishdevar.librepods.presentation.glint.riseIn
@@ -99,14 +100,20 @@ import java.util.Date
 fun HeartHistoryScreen(openSession: (Long) -> Unit = {}) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
     val ink = if (dark) Color.White else Color.Black
     val muted = ink.copy(alpha = 0.6f)
     val card = if (dark) Color(0xFF1C1C1E) else Color.White
     val accent = HeartColors.accent(dark)
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val topPadding = if (m3e) 26.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
     val version by HeartHistory.version.collectAsState()
-    val sessions = remember(version) { HeartHistory.sessions(context) }
+    var sessions by remember { mutableStateOf<List<HeartInsights.Session>>(emptyList()) }
+    LaunchedEffect(version) {
+        sessions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            HeartHistory.sessions(context)
+        }
+    }
     val days = remember(sessions) { HeartInsights.days(sessions) }
     val usual = remember(sessions) { HeartInsights.usualResting(sessions, System.currentTimeMillis()) }
     var selectedDay by remember { mutableStateOf<Long?>(null) }
@@ -126,7 +133,7 @@ fun HeartHistoryScreen(openSession: (Long) -> Unit = {}) {
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item { Spacer(Modifier.height(topPadding - 14.dp)) }
+        item { Spacer(Modifier.height((topPadding - 14.dp).coerceAtLeast(0.dp))) }
 
         // Overview.
         item {
@@ -259,7 +266,7 @@ private fun restingTrend(sessions: List<HeartInsights.Session>): String? {
 
 /**
  * Back up to GitHub: off, a short set-up (get a token, paste it, pick a name), or on with
- * Back up now / Restore / Turn off.
+ * Back up now / Restore / Turn off (2-tap confirmed so an accidental brush never wipes the token).
  */
 @Composable
 private fun BackupCard(card: Color, ink: Color, muted: Color, accent: Color, dark: Boolean, modifier: Modifier) {
@@ -270,6 +277,13 @@ private fun BackupCard(card: Color, ink: Color, muted: Color, accent: Color, dar
     var token by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(HeartBackup.DEFAULT_REPO) }
     var message by remember { mutableStateOf<String?>(null) }
+    var confirmTurnOff by remember { mutableStateOf(false) }
+    LaunchedEffect(confirmTurnOff) {
+        if (confirmTurnOff) {
+            kotlinx.coroutines.delay(5_000L)
+            confirmTurnOff = false
+        }
+    }
     val fieldBg = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
     Column(modifier.fillMaxWidth().background(card, RoundedCornerShape(28.dp)).padding(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -292,14 +306,28 @@ private fun BackupCard(card: Color, ink: Color, muted: Color, accent: Color, dar
             Text(backupLine(status), style = heartText(14, if (status is HeartBackup.Status.Problem) accent else ink))
             message?.let { Text(it, modifier = Modifier.padding(top = 4.dp), style = heartText(13, muted)) }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconAction(RowIcons.CloudUp, "Back up now", ink, dark, enabled = status !is HeartBackup.Status.Working) { message = null; HeartBackup.backUpNow(context) }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconAction(RowIcons.CloudUp, "Back up now", ink, dark, enabled = status !is HeartBackup.Status.Working) {
+                    confirmTurnOff = false; message = null; HeartBackup.backUpNow(context)
+                }
                 IconAction(RowIcons.CloudDown, "Restore from GitHub", ink, dark, enabled = status !is HeartBackup.Status.Working) {
+                    confirmTurnOff = false
                     message = "Restoring…"
                     HeartBackup.restore(context) { n, err -> message = err ?: if (n == 0) "Nothing new to restore" else "Restored $n sessions" }
                 }
                 Spacer(Modifier.weight(1f))
-                IconAction(RowIcons.Power, "Turn backup off", ink, dark, tint = accent) { HeartBackup.disconnect(context); message = null }
+                AnimatedVisibility(confirmTurnOff, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                    Text("Tap again to turn off", style = heartText(12, accent, FontWeight.Medium))
+                }
+                IconAction(RowIcons.Power, if (confirmTurnOff) "Tap again to turn backup off" else "Turn backup off", ink, dark, tint = accent) {
+                    if (!confirmTurnOff) {
+                        confirmTurnOff = true
+                    } else {
+                        confirmTurnOff = false
+                        HeartBackup.disconnect(context)
+                        message = null
+                    }
+                }
             }
         } else {
             AnimatedVisibility(!setup) {
@@ -376,26 +404,35 @@ private fun Field(value: String, hint: String, bg: Color, ink: Color, muted: Col
 @Composable
 fun HeartSessionScreen(startMs: Long, onDeleted: () -> Unit = {}) {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val dark = isSystemInDarkTheme()
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
     val ink = if (dark) Color.White else Color.Black
     val muted = ink.copy(alpha = 0.6f)
     val card = if (dark) Color(0xFF1C1C1E) else Color.White
     val accent = HeartColors.accent(dark)
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val topPadding = if (m3e) 26.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
     var samples by remember { mutableStateOf<List<me.kavishdevar.librepods.services.HeartRate.Sample>?>(null) }
-    LaunchedEffect(startMs) { samples = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HeartHistory.samples(context, startMs) } }
-    val summary = remember(startMs) { HeartHistory.sessions(context).firstOrNull { it.startMs == startMs } }
+    var summary by remember { mutableStateOf<HeartInsights.Session?>(null) }
+    LaunchedEffect(startMs) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            HeartHistory.samples(context, startMs) to HeartHistory.sessions(context).firstOrNull { it.startMs == startMs }
+        }
+        samples = loaded.first
+        summary = loaded.second
+    }
     val age = remember { prefs.getInt(me.kavishdevar.librepods.services.PREF_HR_AGE, 0) }
     var confirm by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(Modifier.height(topPadding - 14.dp))
+        Spacer(Modifier.height((topPadding - 14.dp).coerceAtLeast(0.dp)))
         val list = samples
         Column(Modifier.riseIn(0).fillMaxWidth().background(card, RoundedCornerShape(28.dp)).padding(18.dp)) {
             val fmt = remember { DateFormat.getDateTimeInstance(DateFormat.FULL, DateFormat.SHORT) }
@@ -442,8 +479,16 @@ fun HeartSessionScreen(startMs: Long, onDeleted: () -> Unit = {}) {
         }
         Row(Modifier.riseIn(1), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             list?.takeIf { it.isNotEmpty() }?.let { s -> IconAction(RowIcons.Share, "Export readings", ink, dark) { exportCsv(context, s) } }
-            IconAction(RowIcons.Trash, if (confirm) "Tap again to delete" else "Delete session", ink, dark, tint = accent) {
-                if (!confirm) confirm = true else { HeartHistory.delete(context, startMs); onDeleted() }
+            IconAction(RowIcons.Trash, if (confirm) "Tap again to delete" else "Delete session", ink, dark, tint = accent, enabled = !deleting) {
+                if (!confirm) confirm = true else {
+                    deleting = true
+                    scope.launch {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            HeartHistory.delete(context, startMs)
+                        }
+                        onDeleted()
+                    }
+                }
             }
             AnimatedVisibility(confirm, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                 Text("Tap again to delete", style = heartText(14, accent, FontWeight.Medium))

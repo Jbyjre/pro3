@@ -314,8 +314,8 @@ class AACPManager {
         return payload
     }
 
-    fun sendDataPacket(data: ByteArray): Boolean {
-        return sendPacket(createDataPacket(data))
+    fun sendDataPacket(data: ByteArray, onResult: ((Boolean) -> Unit)? = null): Boolean {
+        return sendPacket(createDataPacket(data), onResult)
     }
 
     fun sendControlCommand(identifier: Byte, value: ByteArray): Boolean = sendControl(identifier, value)
@@ -336,12 +336,27 @@ class AACPManager {
     private fun sendControl(identifier: Byte, value: ByteArray): Boolean {
         val id = ControlCommandIdentifiers.fromByte(identifier) ?: return false
         val mode = id == ControlCommandIdentifiers.LISTENING_MODE
+        val previous = controlCommandStatusList.find { it.identifier == id }?.value
         if (mode) me.kavishdevar.librepods.services.CommandFeedback.sending(
-            identifier, value, controlCommandStatusList.find { it.identifier == id }?.value,
+            identifier, value, previous,
         )
         setControlCommandStatusValue(id, value)
-        val ok = sendDataPacket(createControlCommandPacket(identifier, value))
-        if (mode) me.kavishdevar.librepods.services.CommandFeedback.sent(identifier, value, ok)
+        val packet = createControlCommandPacket(identifier, value)
+        val ok = sendDataPacket(packet) { asyncOk ->
+            if (!asyncOk) {
+                if (mode) {
+                    me.kavishdevar.librepods.services.CommandFeedback.sent(identifier, value, false)
+                } else {
+                    previous?.let { setControlCommandStatusValue(id, it) }
+                    me.kavishdevar.librepods.services.CommandFeedback.sent(identifier, value, false)
+                }
+            }
+        }
+        if (mode) {
+            me.kavishdevar.librepods.services.CommandFeedback.sent(identifier, value, ok)
+        } else if (!ok) {
+            previous?.let { setControlCommandStatusValue(id, it) }
+        }
         return ok
     }
 
@@ -446,45 +461,19 @@ class AACPManager {
                     Log.d(TAG, "Listening mode ${controlCommand.value.firstOrNull()} reported while a later switch is on its way")
                     return
                 }
-                setControlCommandStatusValue(
-                    ControlCommandIdentifiers.fromByte(controlCommand.identifier) ?: return,
-                    controlCommand.value
-                )
+                val controlCommandIdentifier = ControlCommandIdentifiers.fromByte(controlCommand.identifier)
+                if (controlCommandIdentifier == null) {
+                    Log.w(TAG, "Unknown control command identifier: ${controlCommand.identifier.toHexString()}")
+                    return
+                }
+                // setControlCommandStatusValue updates stored state and notifies all listeners once.
+                setControlCommandStatusValue(controlCommandIdentifier, controlCommand.value)
                 Log.d(
                     TAG,
                     "Control command received: ${controlCommand.identifier.toHexString()} - ${
                         controlCommand.value.joinToString(" ") { "%02X".format(it) }
-                    }")
-
-                val controlCommandListText = try {
-                    controlCommandStatusList.joinToString(", ") { it ->
-                        "${it.identifier.name} (${it.identifier.value.toHexString()}) - ${
-                            it.value.joinToString(
-                                " "
-                            ) { "%02X".format(it) }
-                        }"
-                    }
-                } catch (e: Exception) {
-                    e.message
-                }
-
-                Log.d(
-                    TAG, "Control command list is now: $controlCommandListText"
+                    }"
                 )
-
-                val controlCommandIdentifier =
-                    ControlCommandIdentifiers.fromByte(controlCommand.identifier)
-                if (controlCommandIdentifier != null) {
-                    controlCommandListeners[controlCommandIdentifier]?.forEach { listener ->
-                        Log.d(TAG, "calling listener for ${controlCommandIdentifier.name}")
-                        listener.onControlCommandReceived(controlCommand)
-                    }
-                } else {
-                    Log.w(
-                        TAG,
-                        "Unknown control command identifier: ${controlCommand.identifier.toHexString()}"
-                    )
-                }
 
                 if (controlCommandIdentifier == ControlCommandIdentifiers.OWNS_CONNECTION) {
                     callback?.onOwnershipChangeReceived(owns)
@@ -1180,6 +1169,10 @@ class AACPManager {
     private val offMain = me.kavishdevar.librepods.utils.OffMain()
     private val writeLock = Any()
 
+    fun close() {
+        offMain.close()
+    }
+
     private fun writeNow(socket: android.bluetooth.BluetoothSocket, packet: ByteArray): Boolean = try {
         synchronized(writeLock) {
             socket.outputStream?.write(packet)
@@ -1192,34 +1185,16 @@ class AACPManager {
     }
 
     @OptIn(ExperimentalStdlibApi::class)
-    fun sendPacket(packet: ByteArray): Boolean {
+    fun sendPacket(packet: ByteArray, onResult: ((Boolean) -> Unit)? = null): Boolean {
         try {
             Log.d(TAG, "Sending packet: ${packet.joinToString(" ") { "%02X".format(it) }}")
-
-            if (packet[4] == Opcodes.CONTROL_COMMAND) {
-                val controlCommand = try {
-                    ControlCommand.fromByteArray(packet)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Invalid control command: ${e.message}")
-                    callback?.onUnknownPacketReceived(packet)
-                    return false
-                }
-                Log.d(
-                    TAG, "Control command: ${controlCommand.identifier.toHexString()} - ${
-                    controlCommand.value.joinToString(" ") { "%02X".format(it) }
-                }")
-                setControlCommandStatusValue(
-                    ControlCommandIdentifiers.fromByte(controlCommand.identifier) ?: return false,
-                    controlCommand.value
-                )
-            }
 
             val socket = BluetoothConnectionManager.aacpSocket ?: return false
 
             if (socket.isConnected) {
                 // A write to the AirPods can stall when the link does. From the main thread it goes
                 // through a background queue (same order) so the app can't freeze waiting for it.
-                return offMain.run(whenQueued = true) { writeNow(socket, packet) }
+                return offMain.run(whenQueued = true, onResult = onResult) { writeNow(socket, packet) }
             } else {
                 Log.d(TAG, "Can't send packet: Socket not initialized or connected")
                 return false

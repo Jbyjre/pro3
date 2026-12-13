@@ -18,10 +18,12 @@ object BreathWebApps {
         "org.chromium.webapk.",
         "com.android.webapp.",
         "com.sec.android.app.sbrowser.webapk.",
+        "com.sec.android.app.sbrowser.beta.webapk.",
     )
     private val webAppWindowPrefixes = listOf(
         "org.chromium.chrome.browser.webapps.",
         "com.sec.android.app.sbrowser.webapp.",
+        "com.sec.android.app.sbrowser.beta.webapp.",
     )
     private val trampolineWindows = setOf(
         "org.chromium.chrome.browser.document.ChromeLauncherActivity",

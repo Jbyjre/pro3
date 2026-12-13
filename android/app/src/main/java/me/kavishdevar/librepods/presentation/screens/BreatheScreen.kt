@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.breathing.*
 import me.kavishdevar.librepods.presentation.navigation.LocalTabBarSpace
+import me.kavishdevar.librepods.presentation.theme.DesignSystem
+import me.kavishdevar.librepods.presentation.theme.LocalDesignSystem
 
 @Composable
 fun BreatheScreen(navigateToApps: () -> Unit = {}) {
@@ -57,6 +59,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
     val colors = breatheColors()
     val reduced = rememberBreatheReducedMotion()
     val haptics = LocalHapticFeedback.current
+    val m3e = LocalDesignSystem.current == DesignSystem.Material
     val prefs = remember { BreathPrefs.prefs(context) }
     var appearance by remember { mutableStateOf(BreathPrefs.options(context)) }
     var selected by remember { mutableStateOf(BreathPrefs.selected(context).size) }
@@ -111,9 +114,10 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
         needsAttention -> "Breathe needs attention"
         else -> "Ready when you open"
     }
+    val topSpacer = if (m3e) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
     Column(Modifier.fillMaxSize().background(colors.background)
         .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Spacer(Modifier.height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp))
+        Spacer(Modifier.height(topSpacer))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("A MOMENT FOR YOU", color = colors.secondary, style = MaterialTheme.typography.labelSmall, letterSpacing = 1.8.sp)
             Text("Breathe.", color = colors.ink, style = MaterialTheme.typography.headlineLarge.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.5).sp))
@@ -128,7 +132,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
             Text(status, color = colors.ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             if (!ready) Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.ink, modifier = Modifier.size(18.dp))
         }
-        BreathPreviewCard(appearance, reduced, colors)
+        BreathPreviewCard(appearance, reduced, colors, resumeTick)
         if (rhythm.weekPauses > 0) {
             BreathRhythmCard(rhythm, topAppNames, colors, onEditApps = navigateToApps)
         }
@@ -157,10 +161,14 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
             if (!allowed || !connected || needsAttention) {
                 BreatheDisclosure("Connection help", colors, reduced) {
                     Text(
-                        if (allowed && !connected)
-                            "In Android Settings, choose pro · Breathe. On Samsung phones, if access is already on after an update, toggle pro · Breathe off and back on once to reconnect it."
-                        else
-                            "In Android Settings, choose pro · Breathe and allow access. If Android blocks it, open pro’s App info → ⋮ → Allow restricted settings, then return here.",
+                        when {
+                            needsAttention ->
+                                "Android blocked the pause layer from showing. Open Accessibility settings and toggle pro · Breathe off and back on once, or open a chosen app to retry."
+                            allowed && !connected ->
+                                "In Android Settings, choose pro · Breathe. On Samsung phones, if access is already on after an update, toggle pro · Breathe off and back on once to reconnect it."
+                            else ->
+                                "In Android Settings, choose pro · Breathe and allow access. If Android blocks it, open pro’s App info → ⋮ → Allow restricted settings, then return here."
+                        },
                         color = colors.secondary,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -233,7 +241,10 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn); save(appearance.copy(words = it))
                 }
                 if (appearance.words == BreathWords.Custom) {
-                    var draft by rememberSaveable { mutableStateOf(appearance.customText) }
+                    var draft by rememberSaveable(appearance.words) { mutableStateOf(appearance.customText) }
+                    LaunchedEffect(appearance.customText) {
+                        if (appearance.customText != draft) draft = appearance.customText
+                    }
                     OutlinedTextField(
                         value = draft, onValueChange = { draft = it.take(BreathOptions.CUSTOM_TEXT_MAX); save(appearance.copy(customText = draft)) },
                         singleLine = true, label = { Text("Your words") }, modifier = Modifier.fillMaxWidth(),
@@ -266,13 +277,17 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     appearance = appearance.copy(graceMinutes = it); BreathPrefs.setOptions(context, appearance)
                 }
                 val activeLast = lastPauseAt ?: BreathAccess.gate.lastPauseTime()
-                val currentWall = maxOf(nowWall, BreathAccess.wallClock())
+                val currentWall = remember(nowWall, historyVersion, resumeTick) { BreathAccess.wallClock() }
                 val remainingMs = if (activeLast != null && appearance.graceMs > 0L && appearance.mode != PauseMode.EveryTime) {
                     val since = currentWall - activeLast
                     if (since in 0 until appearance.graceMs) appearance.graceMs - since else 0L
                 } else 0L
-                if (remainingMs > 0L) {
+                if (remainingMs > 0L && activeLast != null) {
                     val minsLeft = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    val readyAt = remember(activeLast, appearance.graceMs) {
+                        android.text.format.DateFormat.getTimeFormat(context)
+                            .format(java.util.Date(activeLast + appearance.graceMs))
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -283,7 +298,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            "Cooling down · $minsLeft min left",
+                            "Cooling down · $minsLeft min left (until $readyAt)",
                             color = colors.ink,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
@@ -292,6 +307,8 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                         TextButton(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                BreathAccess.gate.forgetPauses()
+                                BreathAccess.gate.reset()
                                 lastPauseAt = null
                                 scope.launch(Dispatchers.IO) { BreathHistory.clearCooldown(context) }
                             },
@@ -309,7 +326,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
         }
         BreatheDisclosure("How Breathe works", colors, reduced) {
             Text("Keep your usual app icons, notifications and links. Breathe adds a ${secondsLabel(appearance)} pause when you open a chosen app${if (appearance.graceMinutes > 0 && appearance.mode != PauseMode.EveryTime) ", then waits ${appearance.graceLabel()} before opening again" else ""}, without changing where it opens. Your app keeps loading underneath.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
-            Text("Android reports an app after its window starts opening, so a brief glimpse can occur. Home or Back leaves the pause. Websites you installed from Chrome never pause.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
+            Text("Android reports an app after its window starts opening, so a brief glimpse can occur. Home or Back leaves the pause. Websites you installed from Chrome or Samsung Internet never pause.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
             lastTiming?.let { Text("Last pause: the layer was attached ${it.reportedToShownMs} ms after Android reported the app, and drew ${it.shownToDrawnMs} ms after that.", color = colors.secondary, style = MaterialTheme.typography.bodySmall) }
             Text("No screen text, messages or typing are read. No Bluetooth connection is needed. Android controls Accessibility access; reconnect here if it is removed.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
             Text("Android cannot tell a service like this whether an app was closed or only switched away from, so Breathe uses what it can see: coming from Home or Recents after a moment, or from a notification, counts as opening. Going through another app and back does not.", color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
@@ -375,7 +392,7 @@ private fun BreatheDisclosure(title: String, colors: BreatheColors, reduced: Boo
 
 /** On-demand, finite playback. No auto-playing loop or background frame requests. */
 @Composable
-private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, colors: BreatheColors) {
+private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, colors: BreatheColors, resumeTick: Int) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var replay by remember { mutableIntStateOf(0) }
@@ -385,7 +402,7 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
     val rest = (duration * 0.48f).toLong()
     var elapsed by remember(duration) { mutableLongStateOf(rest) }
     var shown by remember(appearance.palettes) { mutableStateOf(appearance.palette) }
-    val grayActive by produceState(initialValue = appearance.gray == GrayMode.On, appearance.gray) {
+    val grayActive by produceState(initialValue = appearance.gray == GrayMode.On, appearance.gray, resumeTick) {
         value = withContext(Dispatchers.IO) { BreathGray.active(context, appearance.gray) }
     }
     val effectivePalette = if (grayActive) BreathPalette.Mono else shown
@@ -393,6 +410,7 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
     SideEffect {
         renderer.options = appearance.copy(palettes = setOf(effectivePalette))
         renderer.saying = appearance.saying
+        renderer.destination = "Sample app"
         renderer.systemReduced = reduced
     }
     LaunchedEffect(replay, appearance, reduced, effectivePalette, lifecycle) {
@@ -415,7 +433,11 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
         Column {
             Canvas(Modifier.fillMaxWidth().height(230.dp).semantics { contentDescription = "${secondsLabel(appearance)} breathing preview. ${appearance.saying.inHead}" }) {
                 drawIntoCanvas { canvas ->
-                    renderer.layout(0, 0, size.width.toInt(), size.height.toInt())
+                    val w = size.width.toInt()
+                    val h = size.height.toInt()
+                    if (renderer.width != w || renderer.height != h) {
+                        renderer.layout(0, 0, w, h)
+                    }
                     renderer.renderAt = elapsed
                     val native = canvas.nativeCanvas
                     val save = native.save()
@@ -498,9 +520,23 @@ private fun BreathRhythmCard(
     val peak = rhythm.dailyCounts.maxOrNull()?.coerceAtLeast(1) ?: 1
     val todayLine = if (rhythm.todayPauses > 0) {
         val word = if (rhythm.todayPauses == 1) "pause" else "pauses"
-        "${rhythm.todayPauses} $word today · ${rhythm.todaySeconds}s of space"
+        val awayPart = if (rhythm.todaySteppedAway > 0) {
+            val times = if (rhythm.todaySteppedAway == 1) "time" else "times"
+            " · ${rhythm.todaySteppedAway} $times stepped away"
+        } else ""
+        "${rhythm.todayPauses} $word today · ${rhythm.todaySeconds}s of space$awayPart"
+    } else if (rhythm.weekSteppedAway > 0) {
+        val times = if (rhythm.weekSteppedAway == 1) "time" else "times"
+        "Quiet so far today · ${rhythm.weekSteppedAway} $times stepped away this week"
     } else {
         "Quiet so far today"
+    }
+    val dayLetters = remember {
+        val today = java.time.LocalDate.now()
+        (6L downTo 0L).map { offset ->
+            today.minusDays(offset).dayOfWeek
+                .getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault())
+        }
     }
     Surface(color = colors.surface, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -538,9 +574,18 @@ private fun BreathRhythmCard(
                         )
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("6d ago", color = colors.secondary, style = MaterialTheme.typography.labelSmall)
-                    Text("Today", color = colors.secondary, style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dayLetters.forEachIndexed { index, letter ->
+                        val isToday = index == dayLetters.lastIndex
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Text(
+                                letter,
+                                color = if (isToday) colors.ink else colors.secondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
                 }
             }
             if (topApps.isNotEmpty()) {

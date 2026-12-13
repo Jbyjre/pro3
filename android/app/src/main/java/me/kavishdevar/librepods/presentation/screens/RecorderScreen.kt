@@ -55,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.audio.AirPodsRecorder
 import me.kavishdevar.librepods.presentation.components.InfoTip
 import me.kavishdevar.librepods.presentation.theme.glintFontFamily
@@ -84,34 +86,57 @@ import java.io.File
 @Composable
 fun RecorderScreen() {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val rec by AirPodsRecorder.state.collectAsState()
     val link by GlintStatus.link.collectAsState()
-    val dark = isSystemInDarkTheme()
-    val ink = if (dark) Color.White else Color.Black
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val ink = MaterialTheme.colorScheme.onSurface
     val muted = ink.copy(alpha = 0.6f)
-    val card = if (dark) Color(0xFF1C1C1E) else Color.White
+    val card = MaterialTheme.colorScheme.surface
     val red = if (dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
-    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
+    val topPadding = if (m3e) 16.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
-    var files by remember { mutableStateOf(AirPodsRecorder.recordings(context)) }
+    var files by remember { mutableStateOf<List<Pair<File, Long>>>(emptyList()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(rec.recording) {
-        while (rec.recording) { delay(250); now = System.currentTimeMillis() }
-        files = AirPodsRecorder.recordings(context)
+    var busy by remember { mutableStateOf(false) }
+
+    suspend fun refreshFiles() {
+        files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AirPodsRecorder.recordings(context).map { it to AirPodsRecorder.durationSeconds(it) }
+        }
     }
+
+    LaunchedEffect(rec.recording) {
+        if (rec.recording) now = System.currentTimeMillis()
+        refreshFiles()
+    }
+    me.kavishdevar.librepods.presentation.glint.WhileShown(rec.recording) {
+        while (rec.recording) {
+            now = System.currentTimeMillis()
+            delay(250)
+        }
+    }
+
     val player = remember { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember { mutableStateOf<File?>(null) }
-    DisposableEffect(Unit) { onDispose { player.value?.release() } }
+    fun stopPlayer() {
+        runCatching { player.value?.release() }
+        player.value = null
+        playing = null
+    }
+    DisposableEffect(Unit) { onDispose { stopPlayer() } }
+
     val connected = link is LinkState.Connected
-    val elapsed = if (rec.recording) (now - rec.startedAt) / 1000 else 0
+    val elapsed = if (rec.recording && rec.startedAt > 0L) ((now - rec.startedAt) / 1000L).coerceAtLeast(0L) else 0L
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer)
             .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(Modifier.height(topPadding - 14.dp))
+        Spacer(Modifier.height((topPadding - 14.dp).coerceAtLeast(0.dp)))
         Column(
             Modifier.fillMaxWidth().background(card, RoundedCornerShape(28.dp)).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -136,15 +161,31 @@ fun RecorderScreen() {
             Box(
                 Modifier
                     .size(76.dp)
-                    .border(4.dp, ink.copy(alpha = if (connected || rec.recording) 0.85f else 0.25f), CircleShape)
+                    .border(4.dp, ink.copy(alpha = if ((connected || rec.recording) && !busy) 0.85f else 0.25f), CircleShape)
                     .semantics { role = Role.Button; contentDescription = if (rec.recording) "Stop recording" else "Start recording" }
-                    .clickable {
-                        val s = ServiceManager.getService()
+                    .clickable(enabled = !busy && (connected || rec.recording)) {
+                        val s = ServiceManager.getService() ?: return@clickable
                         error = null
-                        if (rec.recording) s?.stopRecording()
-                        else if (connected) {
-                            player.value?.release(); player.value = null; playing = null
-                            if (s?.startRecording() != true) error = AirPodsRecorder.state.value.error ?: "Couldn't start recording."
+                        if (rec.recording) {
+                            busy = true
+                            scope.launch {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { s.stopRecording() }
+                                delay(120)
+                                refreshFiles()
+                                busy = false
+                            }
+                        } else if (connected) {
+                            stopPlayer()
+                            busy = true
+                            scope.launch {
+                                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { s.startRecording() }
+                                if (ok) {
+                                    now = System.currentTimeMillis()
+                                } else {
+                                    error = AirPodsRecorder.state.value.error ?: "Couldn't start recording."
+                                }
+                                busy = false
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -158,31 +199,47 @@ fun RecorderScreen() {
 
         if (files.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().background(card, RoundedCornerShape(28.dp)).padding(vertical = 6.dp)) {
-                files.forEach { f ->
+                files.forEach { (f, secs) ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(f.nameWithoutExtension, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = glintFontFamily, fontSize = 15.sp, color = ink))
-                            val secs = ((f.length() - 44).coerceAtLeast(0) / 128_000)
                             Text("%d:%02d".format(secs / 60, secs % 60), style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = muted))
                         }
                         Action(if (playing == f) "Stop" else "Play", ink) {
-                            player.value?.release(); player.value = null
-                            if (playing == f) playing = null else {
+                            val wasSame = playing == f
+                            stopPlayer()
+                            if (!wasSame) {
                                 playing = f
-                                player.value = MediaPlayer().apply {
-                                    setDataSource(f.path)
-                                    setOnCompletionListener { playing = null }
-                                    prepare(); start()
+                                val mp = MediaPlayer()
+                                player.value = mp
+                                runCatching {
+                                    mp.setDataSource(f.path)
+                                    mp.setOnPreparedListener { it.start() }
+                                    mp.setOnCompletionListener { stopPlayer() }
+                                    mp.setOnErrorListener { _, _, _ ->
+                                        stopPlayer()
+                                        error = "Couldn't play that recording."
+                                        true
+                                    }
+                                    mp.prepareAsync()
+                                }.onFailure {
+                                    stopPlayer()
+                                    error = "Couldn't play that recording."
                                 }
                             }
                         }
                         Action("Share", ink) {
-                            val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", f)
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/wav").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", f)
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/wav").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                            }
                         }
                         Action("Delete", red) {
-                            if (playing == f) { player.value?.release(); player.value = null; playing = null }
-                            f.delete(); files = AirPodsRecorder.recordings(context)
+                            if (playing == f) stopPlayer()
+                            scope.launch {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { f.delete() } }
+                                refreshFiles()
+                            }
                         }
                     }
                 }

@@ -67,7 +67,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 fun LongPress(viewModel: AirPodsViewModel, name: String, navigateToPurchase: () -> Unit) {
     val state by viewModel.uiState.collectAsState()
 
-    val modesByte = state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE_CONFIGS]?.get(0) ?: 0
+    val modesByte = state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE_CONFIGS]?.getOrNull(0) ?: 0
 
     Log.d("PressAndHoldSettingsScreen", "Current modes state: ${modesByte.toString(2)}")
     Log.d("PressAndHoldSettingsScreen", "Off mode: ${(modesByte and 0x01) != 0.toByte()}")
@@ -78,7 +78,7 @@ fun LongPress(viewModel: AirPodsViewModel, name: String, navigateToPurchase: () 
     val longPressAction = if (name.lowercase() == "left") state.leftAction else state.rightAction
 
     val m3eEnabled = LocalDesignSystem.current == DesignSystem.Material
-    val topPadding = if (m3eEnabled) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val topPadding = if (m3eEnabled) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = if (m3eEnabled) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp
 
     val scrollState = rememberScrollState()
@@ -139,7 +139,7 @@ fun LongPress(viewModel: AirPodsViewModel, name: String, navigateToPurchase: () 
         if (longPressAction == StemAction.CYCLE_NOISE_CONTROL_MODES) {
             Spacer(modifier = Modifier.height(32.dp))
 
-            val currentByte = state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE_CONFIGS]?.get(0)?.toInt() ?: 0
+            val currentByte = state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE_CONFIGS]?.getOrNull(0)?.toInt() ?: 0
 
             StyledList(
                 title = stringResource(R.string.noise_control),
@@ -187,25 +187,27 @@ fun LongPress(viewModel: AirPodsViewModel, name: String, navigateToPurchase: () 
                     }
                 )
 
-                StyledListItem(
-                    name = stringResource(R.string.adaptive),
-                    description = stringResource(R.string.listening_mode_adaptive_description),
-                    selected = (currentByte and 0x08) != 0,
-                    onClick = {
-                        viewModel.toggleListeningMode(0x08)
-                    },
-                    orientation = ListItemOrientation.Vertical,
-                    leadingContent = {
-                        Icon(
-                            painter = painterResource(R.drawable.adaptive),
-                            contentDescription = "Icon",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .height(34.dp)
-                                .wrapContentWidth()
-                        )
-                    }
-                )
+                if (state.capabilities.contains(me.kavishdevar.librepods.data.Capability.ADAPTIVE_AUDIO)) {
+                    StyledListItem(
+                        name = stringResource(R.string.adaptive),
+                        description = stringResource(R.string.listening_mode_adaptive_description),
+                        selected = (currentByte and 0x08) != 0,
+                        onClick = {
+                            viewModel.toggleListeningMode(0x08)
+                        },
+                        orientation = ListItemOrientation.Vertical,
+                        leadingContent = {
+                            Icon(
+                                painter = painterResource(R.drawable.adaptive),
+                                contentDescription = "Icon",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .wrapContentWidth()
+                            )
+                        }
+                    )
+                }
 
                 StyledListItem(
                     name = stringResource(R.string.noise_cancellation),

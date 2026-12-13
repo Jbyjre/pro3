@@ -112,4 +112,30 @@ class CommandFeedbackTest {
         assertEquals("AirPods switched to Off instead", CommandFeedback.notice.value!!.text)
         assertEquals(null, CommandFeedback.pending)
     }
+
+    @Test fun staleRetryAndTimeoutFromEarlierGenerationCannotCancelNewerSwitchToSameMode() {
+        val resent = mutableListOf<Int>()
+        val restored = mutableListOf<Int>()
+        CommandFeedback.resend = { resent += it; true }
+        CommandFeedback.restore = { restored += it }
+
+        // Generation 1: switch to ANC (2) and confirm it.
+        CommandFeedback.received(mode, byteArrayOf(3))
+        CommandFeedback.sent(mode, byteArrayOf(2), sent = true)
+        CommandFeedback.received(mode, byteArrayOf(2))
+
+        // Switch away to Transparency (3), then start a brand-new switch to ANC (2).
+        CommandFeedback.received(mode, byteArrayOf(3))
+        CommandFeedback.sent(mode, byteArrayOf(2), sent = true)
+        assertEquals(2, CommandFeedback.pending)
+
+        // A stale timer callback from an older generation for the SAME mode (2) must be ignored.
+        assertFalse(CommandFeedback.retryDue(2, gen = 1L))
+        CommandFeedback.timedOut(2, gen = 1L)
+
+        assertTrue("Stale generation must not resend", resent.isEmpty())
+        assertTrue("Stale generation must not restore", restored.isEmpty())
+        assertEquals(2, CommandFeedback.pending)
+        assertEquals(Kind.Pending, CommandFeedback.notice.value!!.kind)
+    }
 }

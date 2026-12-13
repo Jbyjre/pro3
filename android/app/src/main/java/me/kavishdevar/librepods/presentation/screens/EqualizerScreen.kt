@@ -148,17 +148,32 @@ fun EqualizerScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         val height = 200.dp
-        val maxOffset = with(LocalDensity.current) { height.toPx() } / 2
+        val maxOffset = with(LocalDensity.current) { height.toPx() }.coerceAtLeast(1f) / 2f
 
-        val offsets = remember(state.customEq) {
+        val offsets = remember {
             listOf(
-                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.low.toFloat() / 100)),
-                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.mid.toFloat() / 100)),
-                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.high.toFloat() / 100))
+                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.low.coerceIn(0, 100) / 100f)),
+                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.mid.coerceIn(0, 100) / 100f)),
+                mutableFloatStateOf(lerp(maxOffset, -maxOffset, customEq.high.coerceIn(0, 100) / 100f))
             )
         }
+        val activeDrags = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        val lastSent = remember {
+            mutableStateOf(Triple(customEq.low.coerceIn(0, 100), customEq.mid.coerceIn(0, 100), customEq.high.coerceIn(0, 100)))
+        }
 
-        LaunchedEffect(offsets) {
+        // Sync external state updates from the AirPods when the user isn't actively dragging.
+        LaunchedEffect(customEq.low, customEq.mid, customEq.high, maxOffset, activeDrags.intValue) {
+            if (activeDrags.intValue == 0) {
+                val target = Triple(customEq.low.coerceIn(0, 100), customEq.mid.coerceIn(0, 100), customEq.high.coerceIn(0, 100))
+                lastSent.value = target
+                offsets[0].floatValue = lerp(maxOffset, -maxOffset, target.first / 100f)
+                offsets[1].floatValue = lerp(maxOffset, -maxOffset, target.second / 100f)
+                offsets[2].floatValue = lerp(maxOffset, -maxOffset, target.third / 100f)
+            }
+        }
+
+        LaunchedEffect(offsets, maxOffset) {
             snapshotFlow {
                 Triple(
                     offsets[0].floatValue,
@@ -166,16 +181,16 @@ fun EqualizerScreen(
                     offsets[2].floatValue
                 )
             }
-                .debounce(100.milliseconds) // cool, should've been using this since the very beginning
+                .debounce(100.milliseconds)
                 .collect { (lowF, midF, highF) ->
-                    val low =
-                        100 - ((lowF / (2 * maxOffset) + 0.5f) * 100).roundToInt()
-                    val mid =
-                        100 - ((midF / (2 * maxOffset) + 0.5f) * 100).roundToInt()
-                    val high =
-                        100 - ((highF / (2 * maxOffset) + 0.5f) * 100).roundToInt()
-
-                    setCustomEq(low, mid, high)
+                    val low = (100 - ((lowF / (2f * maxOffset) + 0.5f) * 100f).roundToInt()).coerceIn(0, 100)
+                    val mid = (100 - ((midF / (2f * maxOffset) + 0.5f) * 100f).roundToInt()).coerceIn(0, 100)
+                    val high = (100 - ((highF / (2f * maxOffset) + 0.5f) * 100f).roundToInt()).coerceIn(0, 100)
+                    val next = Triple(low, mid, high)
+                    if (next != lastSent.value) {
+                        lastSent.value = next
+                        setCustomEq(low, mid, high)
+                    }
                 }
         }
 
@@ -212,21 +227,31 @@ fun EqualizerScreen(
                 EqualizerCard(
                     lowOffset = offsets[0],
                     midOffset = offsets[1],
-                    highOffset = offsets[2]
+                    highOffset = offsets[2],
+                    onDragActiveChange = { dragging ->
+                        activeDrags.intValue = (activeDrags.intValue + if (dragging) 1 else -1).coerceAtLeast(0)
+                    }
                 )
 
-                val resetButtonEnabled = remember { derivedStateOf { !offsets.all { it.floatValue == 0f } } }
+                val resetButtonEnabled by remember(offsets) {
+                    derivedStateOf { offsets.any { abs(it.floatValue) > 0.5f } }
+                }
 
                 StyledButton(
                     onClick = {
                         offsets[0].floatValue = 0f
                         offsets[1].floatValue = 0f
                         offsets[2].floatValue = 0f
+                        val flat = Triple(50, 50, 50)
+                        if (lastSent.value != flat) {
+                            lastSent.value = flat
+                            setCustomEq(50, 50, 50)
+                        }
                     },
                     backdrop = rememberLayerBackdrop(),
                     modifier = Modifier.fillMaxWidth(),
                     isInteractive = false,
-                    enabled = resetButtonEnabled.value
+                    enabled = resetButtonEnabled
                 ) {
                     Text(
                         text = stringResource(R.string.reset),
@@ -245,10 +270,12 @@ fun EqualizerScreen(
 fun EqualizerCard(
     lowOffset: MutableState<Float>,
     midOffset: MutableState<Float>,
-    highOffset: MutableState<Float>
+    highOffset: MutableState<Float>,
+    onDragActiveChange: (Boolean) -> Unit = {}
 ) {
     val height = 200.dp
-    val maxOffset = with(LocalDensity.current) { height.toPx() } / 2
+    val density = LocalDensity.current
+    val maxOffset = with(density) { height.toPx() }.coerceAtLeast(1f) / 2f
 
     Column(
         modifier = Modifier
@@ -454,15 +481,16 @@ fun EqualizerCard(
                                 strokeWidth = 8f
                             )
 
+                            val ctrlDx = (canvasWidth / 3f) * 0.42f
                             val lowToMidPath = Path()
                             lowToMidPath.moveTo(
                                 x = 1 / 6f * canvasWidth,
                                 y = lowOffset.value + maxOffset
                             )
                             lowToMidPath.cubicTo(
-                                x1 = canvasWidth * 1 / 6f + 108.dp.value,
+                                x1 = canvasWidth * 1 / 6f + ctrlDx,
                                 y1 = lowOffset.value + maxOffset,
-                                x2 = canvasWidth * 0.5f - 108.dp.value,
+                                x2 = canvasWidth * 0.5f - ctrlDx,
                                 y2 = midOffset.value + maxOffset,
                                 x3 = canvasWidth * 0.5f,
                                 y3 = midOffset.value + maxOffset
@@ -487,9 +515,9 @@ fun EqualizerCard(
                                 y = midOffset.value + maxOffset
                             )
                             midToHighPath.cubicTo(
-                                x1 = canvasWidth * 0.5f + 108.dp.value,
+                                x1 = canvasWidth * 0.5f + ctrlDx,
                                 y1 = midOffset.value + maxOffset,
-                                x2 = canvasWidth * 5 / 6f - 108.dp.value,
+                                x2 = canvasWidth * 5 / 6f - ctrlDx,
                                 y2 = highOffset.value + maxOffset,
                                 x3 = canvasWidth * 5 / 6f,
                                 y3 = highOffset.value + maxOffset
@@ -593,6 +621,7 @@ fun EqualizerCard(
                     }
                     Spacer(modifier = Modifier.height(24.dp))
                 }
+                val lensRefractionPx = with(density) { 14.dp.toPx() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -608,12 +637,18 @@ fun EqualizerCard(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             val pressed = remember { mutableStateOf(false) }
+                            val currentVal = when (i) {
+                                0 -> lowOffset.value
+                                1 -> midOffset.value
+                                2 -> highOffset.value
+                                else -> 0f
+                            }
                             Box(
                                 modifier = Modifier
                                     .offset {
                                         IntOffset(
                                             x = 0,
-                                            y = when (i) { 0 -> lowOffset.value; 1 -> midOffset.value; 2-> highOffset.value else -> 0f}.roundToInt()
+                                            y = currentVal.roundToInt()
                                         )
                                     },
                                 contentAlignment = Alignment.Center
@@ -640,19 +675,14 @@ fun EqualizerCard(
                                                                 radius = size.height
                                                             )
                                                             drawCircle(
-                                                                color = colorFromY(
-                                                                    when (i) {
-                                                                        0 -> lowOffset.value; 1 -> midOffset.value; 2 -> highOffset.value
-                                                                        else -> 0f
-                                                                    }
-                                                                ),
-                                                                style = Stroke(2.dp.value),
+                                                                color = colorFromY(currentVal),
+                                                                style = Stroke(2.dp.toPx()),
                                                                 radius = size.height / 2
                                                             )
                                                         },
                                                         effects = {
                                                             lens(
-                                                                refractionHeight = 32f.dp.value,
+                                                                refractionHeight = lensRefractionPx,
                                                                 refractionAmount = size.height
                                                             )
                                                         }
@@ -661,60 +691,44 @@ fun EqualizerCard(
                                             )
                                     )
                                 }
+                                // 48 dp interactive touch target around the 18 dp visible thumb.
                                 Box(
                                     modifier = Modifier
-                                        .size(18.dp)
-                                        .background(
-                                            colorFromY(
-                                                when (i) {
-                                                    0 -> lowOffset.value; 1 -> midOffset.value; 2 -> highOffset.value
-                                                    else -> 0f
-                                                }
-                                            ),
-                                            CircleShape
-                                        )
-                                        .border(
-                                            2.5.dp,
-                                            MaterialTheme.colorScheme.surfaceContainer,
-                                            CircleShape
-                                        )
+                                        .size(48.dp)
                                         .draggable(
                                             orientation = Orientation.Vertical,
                                             state = rememberDraggableState { delta ->
                                                 when (i) {
-                                                    0 -> {
-                                                        lowOffset.value =
-                                                            (lowOffset.value + delta).coerceIn(
-                                                                -maxOffset,
-                                                                maxOffset
-                                                            )
-                                                    }
-
-                                                    1 -> {
-                                                        midOffset.value =
-                                                            (midOffset.value + delta).coerceIn(
-                                                                -maxOffset,
-                                                                maxOffset
-                                                            )
-                                                    }
-
-                                                    2 -> {
-                                                        highOffset.value =
-                                                            (highOffset.value + delta).coerceIn(
-                                                                -maxOffset,
-                                                                maxOffset
-                                                            )
-                                                    }
+                                                    0 -> lowOffset.value = (lowOffset.value + delta).coerceIn(-maxOffset, maxOffset)
+                                                    1 -> midOffset.value = (midOffset.value + delta).coerceIn(-maxOffset, maxOffset)
+                                                    2 -> highOffset.value = (highOffset.value + delta).coerceIn(-maxOffset, maxOffset)
                                                 }
                                             },
                                             onDragStarted = {
                                                 pressed.value = true
+                                                onDragActiveChange(true)
                                             },
                                             onDragStopped = {
                                                 pressed.value = false
+                                                onDragActiveChange(false)
                                             }
-                                        )
-                                )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .background(
+                                                colorFromY(currentVal),
+                                                CircleShape
+                                            )
+                                            .border(
+                                                2.5.dp,
+                                                MaterialTheme.colorScheme.surfaceContainer,
+                                                CircleShape
+                                            )
+                                    )
+                                }
                             }
                         }
                     }

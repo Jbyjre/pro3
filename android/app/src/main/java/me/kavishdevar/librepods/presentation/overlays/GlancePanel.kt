@@ -54,14 +54,14 @@ internal fun TimerPanel(content: Color, secondary: Color, dark: Boolean, active:
                 textColor = content,
                 modifier = Modifier.weight(1f),
                 dark = dark,
-                onClick = { onTouch(); IslandTimer.cancel(c); onClose() },
+                onClick = { if (active) { onTouch(); IslandTimer.cancel(c); onClose() } },
             )
             GlassPillButton(
-                text = "One more minute",
+                text = "Add 1 min",
                 textColor = GlintColors.Amber,
-                modifier = Modifier.weight(1.25f),
+                modifier = Modifier.weight(1.1f),
                 dark = dark,
-                onClick = { onTouch(); IslandTimer.addMinute(c); onClose() },
+                onClick = { if (active) { onTouch(); IslandTimer.addMinute(c); onClose() } },
             )
         }
     }

@@ -28,11 +28,28 @@ enum class BreathWords(val key: String, val label: String, val saying: Saying?) 
             return if (text.isEmpty()) Verse.saying!! else Saying(text, "", text, "")
         }
 
-        /** Big type breaks after the first word: "PSALM / 51:10" reads bigger than one thin line. */
+        /** Big type breaks into two balanced lines so phrases read large without one tiny word stranded above. */
         fun split(text: String): List<String> {
             val words = text.trim().uppercase().split(' ').filter { it.isNotEmpty() }
-            return if (words.size < 2 || text.length <= 7) listOf(words.joinToString(" "))
-            else listOf(words.first(), words.drop(1).joinToString(" "))
+            if (words.size < 2 || text.length <= 7) return listOf(words.joinToString(" "))
+            if (words.size == 2) return listOf(words[0], words[1])
+            var bestFirst = words.first()
+            var bestSecond = words.drop(1).joinToString(" ")
+            var bestMax = maxOf(bestFirst.length, bestSecond.length)
+            var bestDiff = kotlin.math.abs(bestFirst.length - bestSecond.length)
+            for (cut in 2 until words.size) {
+                val first = words.subList(0, cut).joinToString(" ")
+                val second = words.subList(cut, words.size).joinToString(" ")
+                val maxLen = maxOf(first.length, second.length)
+                val diff = kotlin.math.abs(first.length - second.length)
+                if (maxLen < bestMax || (maxLen == bestMax && diff < bestDiff)) {
+                    bestFirst = first
+                    bestSecond = second
+                    bestMax = maxLen
+                    bestDiff = diff
+                }
+            }
+            return listOf(bestFirst, bestSecond)
         }
     }
 }

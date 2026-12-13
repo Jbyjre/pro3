@@ -196,7 +196,7 @@ fun HeadphonesScreen(
                 )
                 StyledListItem(
                     name = "Temporary pop-ups",
-                    description = "Battery and music around the camera",
+                    description = "Brief battery and music pop-ups at the top",
                     onClick = navigateToIsland,
                 )
             }
@@ -233,8 +233,8 @@ private fun HeadphonesHero(state: HeadphoneState, onRefresh: () -> Unit, onOpenB
     var finish by remember { androidx.compose.runtime.mutableStateOf(me.kavishdevar.librepods.presentation.glint.BeatsFinish.read(context)) }
     val pickView = androidx.compose.ui.platform.LocalView.current
     val dark = isSystemInDarkTheme()
-    val reduceMotion = remember { GlintComfort.reduceMotion(context) }
-    val solid = remember { GlintComfort.reduceTransparency(context) }
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+    val solid = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
     val ink = if (dark) Color.White else Color.Black
     val muted = ink.copy(alpha = 0.6f)
     val backdrop = rememberLayerBackdrop()
@@ -437,7 +437,7 @@ private fun HeadphonesHero(state: HeadphoneState, onRefresh: () -> Unit, onOpenB
 internal fun NowPlayingCard(track: NowPlaying.Track) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val reduceMotion = remember { GlintComfort.reduceMotion(context) }
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     val ink = if (dark) Color.White else Color.Black
     val deviceName = remember(context) { me.kavishdevar.librepods.services.DeviceChoice.load(context).name }
     val (title, subtitle) = remember(track, deviceName) { NowPlaying.words(track, deviceName) }

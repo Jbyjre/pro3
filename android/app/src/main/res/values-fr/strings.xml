@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">Offset trouvé. Veuillez redémarrer le processus Bluetooth.</string>
     <string name="digital_assistant">Assistant numérique</string>
     <string name="on">Activé</string>
-    <string name="camera_remote">Télécommande de l\'appareil photo</string>
-    <string name="camera_control">Contrôle de la caméra</string>
-    <string name="camera_control_description">Prenez une photo, lancez/arrêtez un enregistrement, etc., avec un appui simple ou un appui long. Si vous utilisez un appui simple, les gestes de contrôle multimédia seront indisponibles ; si vous utilisez un appui long, les gestes de mode d\'écoute et d\'assistant numérique seront indisponibles.</string>
-    <string name="camera_control_app_description">Définir un paquet d\'application de caméra personnalisé</string>
-    <string name="set_custom_camera_package">Définir un appid de caméra personnalisé</string>
-    <string name="enter_custom_camera_package">Entrez l\'identifiant de l\'application caméra :</string>
-    <string name="custom_camera_package">Appid caméra personnalisé</string>
-    <string name="custom_camera_package_set_success">Appid caméra personnalisé défini avec succès</string>
-    <string name="app_listener_service_label">Service d\'écoute de la caméra</string>
-    <string name="app_listener_service_description">Service d\'écoute pour que pro détecte quand la caméra est active afin d\'activer le contrôle caméra via les AirPods.</string>
     <string name="open_source_licenses">Licences open source</string>
     <string name="hearing_test">Mettre à jour le test d\'audition</string>
     <string name="update_hearing_test">Mettre à jour les résultats du test d\'audition</string>

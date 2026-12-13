@@ -18,6 +18,7 @@
 package me.kavishdevar.librepods.presentation.screens
 
 import android.content.Context
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -135,8 +136,7 @@ internal fun rememberFrameTime(running: Boolean): MutableLongState {
  */
 @Composable
 internal fun RollingNumber(value: String, style: TextStyle, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     var last by remember { mutableStateOf(value) }
     val up = (value.toIntOrNull() ?: 0) >= (last.toIntOrNull() ?: 0)
     LaunchedEffect(value) { last = value }
@@ -224,8 +224,7 @@ internal fun ekgShape(p: Float): Float {
  */
 @Composable
 internal fun HeartScale(bpm: Int, usual: Int, age: Int, dark: Boolean, ink: Color) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     val target = bpm.coerceIn(40, 200).toFloat()
     val pos by animateFloatAsState(target, if (reduce) tween(0) else spring(0.62f, 160f), label = "scale")
     val measurer = rememberTextMeasurer()
@@ -299,8 +298,7 @@ internal fun HeartChart(
     /** Draws a dashed line at the session's average. */
     average: Int? = null,
 ) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     val reveal = remember { Animatable(if (reduce) 1f else 0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, easing = FastOutSlowInEasing)) }
     val measurer = rememberTextMeasurer()
@@ -464,8 +462,7 @@ internal fun DayBars(
     onSelect: (Long?) -> Unit,
     height: Dp = 150.dp,
 ) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     val grow = remember { Animatable(if (reduce) 1f else 0f) }
     LaunchedEffect(Unit) { grow.animateTo(1f, spring(0.7f, 120f)) }
     val zone = java.time.ZoneId.systemDefault()
@@ -610,20 +607,33 @@ internal fun durationWords(minutes: Long): String = when {
     else -> "$minutes min"
 }
 
-/** Writes readings to a CSV file and opens the share sheet. */
+private val csvExportScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+/** Writes readings to a CSV file off the main thread and opens the share sheet. */
 internal fun exportCsv(context: Context, samples: List<HeartRate.Sample>) {
     if (samples.isEmpty()) return
-    val dir = java.io.File(context.filesDir, "exports").apply { mkdirs() }
-    dir.listFiles()?.forEach { it.delete() } // keep only the latest export
-    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.US).format(Date(samples.first().timeMs))
-    val file = java.io.File(dir, "heart-rate-$stamp.csv")
-    file.writeText(HeartInsights.csv(samples))
-    val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".provider", file)
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-        .setType("text/csv")
-        .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(android.content.Intent.createChooser(send, "Export heart rate"))
+    val app = context.applicationContext
+    val snapshot = samples.toList()
+    csvExportScope.launch {
+        runCatching {
+            val dir = java.io.File(app.filesDir, "exports").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() } // keep only the latest export
+            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.US).format(Date(snapshot.first().timeMs))
+            val file = java.io.File(dir, "heart-rate-$stamp.csv")
+            file.writeText(HeartInsights.csv(snapshot))
+            val uri = androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".provider", file)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("text/csv")
+                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val chooser = android.content.Intent.createChooser(send, "Export heart rate")
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching { context.startActivity(chooser) }
+                    .onFailure { runCatching { app.startActivity(chooser) } }
+            }
+        }
+    }
 }
 
 /**
@@ -633,10 +643,12 @@ internal fun exportCsv(context: Context, samples: List<HeartRate.Sample>) {
  */
 @Composable
 internal fun RestingTrendChart(points: List<Pair<Long, Int>>, usual: Int?, line: Color, ink: Color, dark: Boolean, now: Long) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
     val reveal = remember { Animatable(if (reduce) 1f else 0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(1000, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(reduce) {
+        if (reduce) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(1000, easing = FastOutSlowInEasing))
+    }
     val measurer = rememberTextMeasurer()
     val label = heartText(11, ink.copy(alpha = 0.55f))
     val grid = ink.copy(alpha = if (dark) 0.12f else 0.08f)

@@ -109,21 +109,27 @@ fun PermissionsPage(
     ) { grantAll.continueRun() }
 
     fun openOverlaySettings() {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()))
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()))
+        }
     }
 
     /**
      * Shows the system dialog, or, when Android has stopped showing it (a permission refused
      * twice), opens this app's settings page so the button never silently does nothing.
+     * Requiring count >= 2 avoids trapping users who dismissed the first dialog with Back.
      * Returns false when it had to leave for settings.
      */
     fun request(key: String, shouldShowRationale: Boolean, launch: () -> Unit): Boolean {
-        val askedBefore = prefs.getBoolean("glint_asked_permission_$key", false)
-        return if (askedBefore && !shouldShowRationale) {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+        val countKey = "glint_asked_permission_count_$key"
+        val askedCount = prefs.getInt(countKey, 0)
+        return if (askedCount >= 2 && !shouldShowRationale) {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+            }
             false
         } else {
-            prefs.edit { putBoolean("glint_asked_permission_$key", true) }
+            prefs.edit { putInt(countKey, askedCount + 1) }
             launch()
             true
         }
@@ -199,7 +205,7 @@ fun PermissionsPage(
                         ) {
                             Icon(
                                 imageVector = MaterialIcons.bluetooth,
-                                contentDescription = "bluetooth",
+                                contentDescription = "Bluetooth",
                                 modifier = Modifier.size(24.dp),
                                 tint = animatedBluetoothIconColor
                             )
@@ -227,7 +233,7 @@ fun PermissionsPage(
                             requestNotifications()
                         }
                     } else null,
-                    description = "For heart-rate alerts",
+                    description = "For heart-rate alerts, timers and updates",
                     orientation = ListItemOrientation.Vertical,
                     leadingContent = {
                         Box(
@@ -242,7 +248,7 @@ fun PermissionsPage(
                         ) {
                             Icon(
                                 imageVector = MaterialIcons.notifications,
-                                contentDescription = "notifications",
+                                contentDescription = "Notifications",
                                 modifier = Modifier.size(24.dp),
                                 tint = animatedNotificationsIconColor
                             )
@@ -272,7 +278,7 @@ fun PermissionsPage(
                         ) {
                             Icon(
                                 imageVector = MaterialIcons.call,
-                                contentDescription = "bluetooth",
+                                contentDescription = "Phone",
                                 modifier = Modifier.size(24.dp),
                                 tint = animatedPhoneIconColor
                             )
@@ -307,7 +313,7 @@ fun PermissionsPage(
                     ) {
                         Icon(
                             imageVector = MaterialIcons.stack,
-                            contentDescription = "bluetooth",
+                            contentDescription = "Display over other apps",
                             modifier = Modifier.size(24.dp),
                             tint = animatedOverlayIconColor
                         )

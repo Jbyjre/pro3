@@ -36,6 +36,7 @@ class CardGate(
     private var lastShown: Long? = null
 
     /** Lid reported closed (a real advert or an advert gap). */
+    @Synchronized
     fun onLidClosed(now: Long) {
         if (closedSince == null) closedSince = now
     }
@@ -44,6 +45,7 @@ class CardGate(
      * Lid reported open. Returns true when the card should be shown now.
      * [bothInEar]: the lid bit means nothing when both buds are being worn.
      */
+    @Synchronized
     fun onLidOpened(now: Long, bothInEar: Boolean): Boolean {
         val since = closedSince
         closedSince = null
@@ -57,6 +59,7 @@ class CardGate(
     }
 
     /** The AirPods went away for good (disconnected): the next case-open is a fresh one. */
+    @Synchronized
     fun reset() {
         closedSince = null
         armed = true

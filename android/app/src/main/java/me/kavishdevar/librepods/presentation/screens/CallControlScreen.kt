@@ -38,28 +38,23 @@ fun CallControlScreen(viewModel: AirPodsViewModel, action: String, onCallControl
     val state by viewModel.uiState.collectAsState()
 
     val m3eEnabled = LocalDesignSystem.current == DesignSystem.Material
-    val topPadding = if (m3eEnabled) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+    val topPadding = if (m3eEnabled) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
     val bottomPadding = if (m3eEnabled) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp
 
     val scrollState = rememberScrollState()
 
-    val bytes =
-        state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.CALL_MANAGEMENT_CONFIG]?.take(
-            2
-        )?.toByteArray() ?: byteArrayOf(0x00, 0x00)
-    val flipped = try {
-        bytes[1] == 0x02.toByte()
-    } catch (e: Exception) {
-        false
-    }
+    val flipped = state.controlStates[AACPManager.Companion.ControlCommandIdentifiers.CALL_MANAGEMENT_CONFIG]
+        ?.getOrNull(1) == 0x02.toByte()
 
     val pressOnceText = stringResource(R.string.press_once)
     val pressTwiceText = stringResource(R.string.press_twice)
     val muteUnmuteText = stringResource(R.string.mute_unmute)
 
-    var singlePressAction by remember { mutableStateOf(if ((action == muteUnmuteText) == !flipped) pressOnceText else pressTwiceText) }
+    var singlePressAction by remember(action, flipped, pressOnceText, pressTwiceText) {
+        mutableStateOf(if ((action == muteUnmuteText) == !flipped) pressOnceText else pressTwiceText)
+    }
 
-    val pressOnceIsAction by remember { derivedStateOf { singlePressAction == pressOnceText } }
+    val pressOnceIsAction = singlePressAction == pressOnceText
     val flippedValue = action != muteUnmuteText
 
     Column(

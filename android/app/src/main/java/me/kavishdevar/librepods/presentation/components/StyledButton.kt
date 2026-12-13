@@ -27,7 +27,8 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -51,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -103,6 +105,7 @@ fun StyledButton(
                     Button(
                         modifier = modifier.height(48.dp),
                         onClick = onClick,
+                        enabled = enabled,
                         content = content
                     )
                 }
@@ -110,6 +113,7 @@ fun StyledButton(
                     FilledTonalButton(
                         modifier = modifier.height(48.dp),
                         onClick = onClick,
+                        enabled = enabled,
                         content = content,
                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = surfaceColor)
                     )
@@ -119,6 +123,7 @@ fun StyledButton(
                     OutlinedButton(
                         modifier = modifier.height(48.dp),
                         onClick = onClick,
+                        enabled = enabled,
                         content = content
                     )
                 }
@@ -127,6 +132,7 @@ fun StyledButton(
                     TextButton(
                         modifier = modifier.height(48.dp),
                         onClick = onClick,
+                        enabled = enabled,
                         content = content
                     )
                 }
@@ -139,7 +145,8 @@ fun StyledButton(
             val progressAnimation = remember { Animatable(0f) }
             var pressStartPosition by remember { mutableStateOf(Offset.Zero) }
             val offsetAnimation = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-            var isPressed by remember { mutableStateOf(false) }
+            val interactionSource = remember { MutableInteractionSource() }
+            val isPressed by interactionSource.collectIsPressedAsState()
 
             val interactiveHighlightShader = remember {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -164,6 +171,7 @@ half4 main(float2 coord) {
 
             Row(
                 modifier
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
                     .then(
                         if (!isInteractive) {
                             Modifier.drawBackdrop(
@@ -303,19 +311,18 @@ half4 main(float2 coord) {
                         }
                     )
                     .clickable(
-                        interactionSource = null,
+                        interactionSource = interactionSource,
                         indication = null,
+                        enabled = enabled,
                         role = Role.Button,
                         onClick = {
-                            if (enabled) {
-                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onClick()
-                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            onClick()
                         }
                     )
                     .then(
                         if (isInteractive) {
-                            Modifier.pointerInput(scope) {
+                            Modifier.pointerInput(scope, enabled) {
                                 val progressAnimationSpec = spring(0.5f, 300f, 0.001f)
                                 val offsetAnimationSpec =
                                     spring(1f, 300f, Offset.VisibilityThreshold)
@@ -378,21 +385,7 @@ half4 main(float2 coord) {
                                 }
                             }
                         } else {
-                            Modifier.pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isPressed = true
-                                        tryAwaitRelease()
-                                        isPressed = false
-                                    },
-                                    onTap = {
-                                        if (enabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                            onClick()
-                                        }
-                                    }
-                                )
-                            }
+                            Modifier
                         }
                     )
                     .height(48f.dp)

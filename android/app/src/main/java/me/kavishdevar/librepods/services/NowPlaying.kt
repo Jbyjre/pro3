@@ -206,15 +206,18 @@ object NowPlaying {
         val sameSong = old.pkg == c.packageName && old.title == title && old.artist == artist && old.fromSession
         val art = if (sameSong && old.art != null) old.art else artwork(md)
         val ps = c.playbackState
+        val cachedApp = SoundSource.cachedInfo(c.packageName)
+        val fastAppName = knownApps[c.packageName] ?: cachedApp?.label
+        val needsAsyncInfo = cachedApp == null
         _state.value = Track(
             playing = ps?.state.let { it == PlaybackState.STATE_PLAYING || it == PlaybackState.STATE_BUFFERING },
             title = title,
             artist = artist,
-            app = appName(context, c.packageName),
+            app = fastAppName,
             pkg = c.packageName,
             art = art,
-            // The app's icon if it's ready; otherwise looked up off the main thread and added after.
-            icon = SoundSource.cachedInfo(c.packageName)?.icon ?: iconLater(context, c.packageName),
+            // The app's icon and label if ready; otherwise looked up off the main thread and added after.
+            icon = cachedApp?.icon ?: if (needsAsyncInfo) iconLater(context, c.packageName) else null,
             fromSession = true,
             durationMs = md?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L,
             positionMs = ps?.position?.takeIf { it >= 0L } ?: 0L,
@@ -224,15 +227,21 @@ object NowPlaying {
         )
     }
 
-    /** Looks [pkg]'s icon up in the background and adds it to the track if it's still that app's. */
+    /** Looks [pkg]'s icon and label up in the background and adds them to the track if it's still that app's. */
     private fun iconLater(context: Context, pkg: String): ImageBitmap? {
         if (!pendingIcons.add(pkg)) return null
+        val appCtx = context.applicationContext
         memory.execute {
-            val icon = SoundSource.appInfo(context, pkg).icon
+            val info = SoundSource.appInfo(appCtx, pkg)
             main.post {
                 pendingIcons.remove(pkg)
-                if (icon != null && _state.value.pkg == pkg && _state.value.icon == null) {
-                    _state.value = _state.value.copy(icon = icon)
+                val cur = _state.value
+                if (cur.pkg == pkg) {
+                    val newIcon = cur.icon ?: info.icon
+                    val newApp = cur.app ?: info.label
+                    if (newIcon != cur.icon || newApp != cur.app) {
+                        _state.value = cur.copy(icon = newIcon, app = newApp)
+                    }
                 }
             }
         }

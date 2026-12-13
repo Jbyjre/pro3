@@ -282,28 +282,18 @@ class AirPodsQSService : TileService() {
         return sharedPreferences.getBoolean("off_listening_mode", true)
     }
 
-    private fun getAvailableModes(): List<Int> {
-        val hasAdaptive = ServiceManager.getService()?.supportsAdaptiveAudio() ?: true
-        val modes = mutableListOf(NoiseControlMode.TRANSPARENCY.ordinal + 1)
-        if (hasAdaptive) {
-            modes.add(NoiseControlMode.ADAPTIVE.ordinal + 1)
-        }
-        modes.add(NoiseControlMode.NOISE_CANCELLATION.ordinal + 1)
-        if (isOffModeEnabled()) {
-            modes.add(0, NoiseControlMode.OFF.ordinal + 1)
-        }
-        return modes
-    }
+    private fun getAvailableModes(): List<Int> =
+        ListeningModes.cycle(
+            offAllowed = isOffModeEnabled(),
+            adaptiveAllowed = ServiceManager.getService()?.supportsAdaptiveAudio() ?: true,
+        )
 
-    private fun getNextAncMode(): Int {
-        val availableModes = getAvailableModes()
-        Log.d("AirPodsQSService", "availableModes: $availableModes, currentAncMode: $currentAncMode")
-        // From the mode on its way, if a switch is pending: two quick taps go two steps, not one.
-        val currentIndex = availableModes.indexOf(CommandFeedback.pending ?: currentAncMode)
-        val nextIndex = (currentIndex + 1) % availableModes.size
-        Log.d("AirPodsQSService", "nextIndex: $nextIndex")
-        return availableModes[nextIndex]
-    }
+    private fun getNextAncMode(): Int =
+        ListeningModes.next(
+            current = CommandFeedback.pending ?: currentAncMode,
+            offAllowed = isOffModeEnabled(),
+            adaptiveAllowed = ServiceManager.getService()?.supportsAdaptiveAudio() ?: true,
+        )
 
     private fun getModeLabel(mode: Int): String {
         return when (mode) {

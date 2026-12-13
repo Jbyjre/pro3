@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">Offset encontrado, por favor reinicie o processo Bluetooth</string>
     <string name="digital_assistant">Assistente Digital</string>
     <string name="on">Ligado</string>
-    <string name="camera_remote">Controle Remoto da Câmera</string>
-    <string name="camera_control">Controle da Câmera</string>
-    <string name="camera_control_description">Capture uma foto, inicie ou pare a gravação e mais usando Pressionar Uma Vez ou Pressionar e Segurar. Ao usar AirPods para ações da câmera, se você selecionar Pressionar Uma Vez, os gestos de controle de mídia estarão indisponíveis, e se você selecionar Pressionar e Segurar, os gestos de modo de escuta e Assistente Digital estarão indisponíveis.</string>
-    <string name="camera_control_app_description">Defina um pacote de aplicativo personalizado para detecção de câmera</string>
-    <string name="set_custom_camera_package">Definir ID do Aplicativo de Câmera Personalizado</string>
-    <string name="enter_custom_camera_package">Digite o ID do aplicativo da câmera:</string>
-    <string name="custom_camera_package">ID do Aplicativo de Câmera Personalizado</string>
-    <string name="custom_camera_package_set_success">ID do aplicativo de câmera personalizado definido com sucesso</string>
-    <string name="app_listener_service_label">Ouvinte de câmera</string>
-    <string name="app_listener_service_description">Serviço de ouvinte do pro para detectar quando a câmera está ativa para ativar o controle da câmera nos AirPods.</string>
     <string name="open_source_licenses">Licenças de Código Aberto</string>
     <string name="hearing_test">Atualizar Teste Auditivo</string>
     <string name="update_hearing_test">Atualizar Resultado do Teste Auditivo</string>

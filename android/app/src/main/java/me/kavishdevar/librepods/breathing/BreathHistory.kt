@@ -29,7 +29,7 @@ object BreathHistory {
     private const val STATS_KEEP_MS = 7L * 24 * 60 * 60 * 1000
     private const val MAX_EVENTS = 250
 
-    data class Event(val atMs: Long, val durationMs: Long, val pkg: String)
+    data class Event(val atMs: Long, val durationMs: Long, val pkg: String, val steppedAway: Boolean = false)
 
     data class Stats(
         val todayPauses: Int = 0,
@@ -38,6 +38,8 @@ object BreathHistory {
         /** Seven counts from 6 days ago through today. */
         val dailyCounts: List<Int> = List(7) { 0 },
         val topApps: List<Pair<String, Int>> = emptyList(),
+        val todaySteppedAway: Int = 0,
+        val weekSteppedAway: Int = 0,
     )
 
     private val _version = MutableStateFlow(0)
@@ -68,11 +70,32 @@ object BreathHistory {
         val kept = parseEvents(p.getString(EVENTS, null), wallNow)
             .plus(Event(wallNow, durationMs.coerceIn(1_000L, 60_000L), pkg))
             .takeLast(MAX_EVENTS)
-        p.edit()
+        val edit = p.edit()
+        for ((key, value) in p.all) {
+            if (key.startsWith(APP) && (value !is Long || wallNow - value !in 0..KEEP_MS)) {
+                edit.remove(key)
+            }
+        }
+        edit
             .putLong(APP + pkg, wallNow)
             .putLong(LAST_PAUSE, wallNow)
             .putString(EVENTS, encodeEvents(kept))
             .apply()
+        _version.update { it + 1 }
+    }
+
+    /**
+     * Marks the most recent pause for [pkg] as stepped away (the user pressed Back to leave instead
+     * of entering the app). Writes only to `breath_seen`, never to `breathing` settings.
+     */
+    @Synchronized
+    fun markSteppedAway(c: Context, pkg: String, wallNow: Long = System.currentTimeMillis()) {
+        val p = prefs(c)
+        val current = parseEvents(p.getString(EVENTS, null), wallNow).toMutableList()
+        val idx = current.indexOfLast { it.pkg == pkg && !it.steppedAway && wallNow - it.atMs in 0..60_000L }
+        if (idx < 0) return
+        current[idx] = current[idx].copy(steppedAway = true)
+        p.edit().putString(EVENTS, encodeEvents(current)).apply()
         _version.update { it + 1 }
     }
 
@@ -93,9 +116,11 @@ object BreathHistory {
         _version.update { it + 1 }
     }
 
+    @Synchronized
     fun events(c: Context, wallNow: Long = System.currentTimeMillis()): List<Event> =
         parseEvents(prefs(c).getString(EVENTS, null), wallNow)
 
+    @Synchronized
     fun stats(
         c: Context,
         wallNow: Long = System.currentTimeMillis(),
@@ -115,6 +140,8 @@ object BreathHistory {
         val counts = IntArray(7)
         var todayPauses = 0
         var todayMs = 0L
+        var todaySteppedAway = 0
+        var weekSteppedAway = 0
         val byApp = HashMap<String, Int>()
         for (e in recent) {
             val day = Instant.ofEpochMilli(e.atMs).atZone(zone).toLocalDate()
@@ -122,9 +149,11 @@ object BreathHistory {
             if (idx in 0..6) {
                 counts[idx]++
                 byApp[e.pkg] = (byApp[e.pkg] ?: 0) + 1
+                if (e.steppedAway) weekSteppedAway++
                 if (day == today) {
                     todayPauses++
                     todayMs += e.durationMs
+                    if (e.steppedAway) todaySteppedAway++
                 }
             }
         }
@@ -140,6 +169,8 @@ object BreathHistory {
             weekPauses = weekTotal,
             dailyCounts = counts.toList(),
             topApps = top,
+            todaySteppedAway = todaySteppedAway,
+            weekSteppedAway = weekSteppedAway,
         )
     }
 
@@ -151,12 +182,16 @@ object BreathHistory {
             val at = parts[0].toLongOrNull() ?: return@mapNotNull null
             val dur = parts[1].toLongOrNull() ?: return@mapNotNull null
             val pkg = parts[2].trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            if (wallNow - at in 0..STATS_KEEP_MS) Event(at, dur, pkg) else null
+            val steppedAway = parts.getOrNull(3) == "1"
+            if (wallNow - at in 0..STATS_KEEP_MS) Event(at, dur, pkg, steppedAway) else null
         }.toList()
     }
 
     private fun encodeEvents(events: List<Event>): String =
-        events.joinToString("\n") { "${it.atMs}\t${it.durationMs}\t${it.pkg}" }
+        events.joinToString("\n") {
+            if (it.steppedAway) "${it.atMs}\t${it.durationMs}\t${it.pkg}\t1"
+            else "${it.atMs}\t${it.durationMs}\t${it.pkg}"
+        }
 
     /** The colour used by the last pause, so Random avoids repeating it and In order carries on from it. */
     fun lastPalette(c: Context): BreathPalette? = prefs(c).getString(PALETTE, null)?.let { key -> BreathPalette.entries.firstOrNull { it.key == key } }

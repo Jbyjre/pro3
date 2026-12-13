@@ -405,9 +405,7 @@ class GlintScreenshots {
 
     @Suppress("unused") private val keep = IntSize.Zero
 
-    // ---- Any sound, with the app's icon; nothing on shows the phone's battery and the time ----
-    private val alert = me.kavishdevar.librepods.services.SoundRules.Kind.Alert
-
+    // ---- Phone tab light & dark ----
     @Test fun phonePageLight() = phonePage("phone_page_light", dark = false)
     @Test fun phonePageDark() = phonePage("phone_page_dark", dark = true)
 

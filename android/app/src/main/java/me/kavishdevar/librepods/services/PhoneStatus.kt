@@ -45,8 +45,10 @@ object PhoneStatus {
     enum class ChargeState {
         Unplugged,
         Charging,
-        /** Plugged in, but Samsung/Android Battery Protection is holding charge (e.g. at 80%). */
+        /** Plugged in at 75%+, held by Samsung/Android Battery Protection (e.g. 80–85%). */
         ProtectedHold,
+        /** Plugged in below 75% while not charging (thermal pause, weak cable, or charger handshake). */
+        Paused,
         Full,
     }
 
@@ -136,7 +138,8 @@ object PhoneStatus {
         val pct = (level * 100f / scale).toInt().coerceIn(0, 100)
         val chargeState = when {
             plugged != 0 && (status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100) -> ChargeState.Full
-            plugged != 0 && status == BatteryManager.BATTERY_STATUS_NOT_CHARGING -> ChargeState.ProtectedHold
+            plugged != 0 && status == BatteryManager.BATTERY_STATUS_NOT_CHARGING ->
+                if (pct >= 75) ChargeState.ProtectedHold else ChargeState.Paused
             status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0 -> ChargeState.Charging
             else -> ChargeState.Unplugged
         }

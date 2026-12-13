@@ -86,6 +86,10 @@ class PulseShaper {
         private set
     /** Kicks of the last few captures, newest first: the ripple's delay line. */
     private val kicks = FloatArray(3)
+    private val meanScratch = FloatArray(N)
+    private val sumsScratch = FloatArray(N)
+    private val energyScratch = FloatArray(N)
+    private val normScratch = FloatArray(N)
 
     fun reset() {
         peaks.fill(0.6f); prev.fill(0f); kicks.fill(0f)
@@ -96,80 +100,88 @@ class PulseShaper {
      * One capture in Android's Visualizer layout (real DC, real Nyquist, then real/imaginary pairs)
      * at [samplingRateMilliHz]. Returns [SIZE] values 0..1: four bars left to right, then the kick.
      */
-    fun frame(fft: ByteArray, samplingRateMilliHz: Int): FloatArray {
+    fun frame(fft: ByteArray, samplingRateMilliHz: Int, captureRateHz: Float = 20f): FloatArray {
         val out = FloatArray(SIZE)
         val bins = fft.size / 2
         if (bins < 4 || samplingRateMilliHz <= 0) return out
+        // Scale per-frame decay so 10 Hz Saver mode settles at the same real-time pace as 20 Hz.
+        val rateScale = (20f / captureRateHz.coerceIn(5f, 40f)).toDouble()
+        fun decay(base20Hz: Double): Float = Math.pow(base20Hz, rateScale).toFloat()
+
         val hzPerBin = samplingRateMilliHz / 1000f / 2f / bins
         fun mag(k: Int): Float {
             val re = fft[2 * k].toFloat()
             val im = if (2 * k + 1 < fft.size) fft[2 * k + 1].toFloat() else 0f
             return hypot(re, im)
         }
-        val mean = FloatArray(N)
-        val sums = FloatArray(N)
-        val energy = FloatArray(N)
         var next = 1
+        var maxEnergy = 0f
+        var totalSum = 0f
         for (b in 0 until N) {
             val from = maxOf(next, (EDGES[b] / hzPerBin).toInt()).coerceIn(1, bins - 1)
             val to = (EDGES[b + 1] / hzPerBin).toInt().coerceIn(from + 1, bins)
             next = to
             var sum = 0f
             for (k in from until to) sum += mag(k)
-            sums[b] = sum
-            mean[b] = sum / (to - from)
-            energy[b] = ln(1f + mean[b])
+            sumsScratch[b] = sum
+            totalSum += sum
+            meanScratch[b] = sum / (to - from)
+            val e = ln(1f + meanScratch[b])
+            energyScratch[b] = e
+            if (e > maxEnergy) maxEnergy = e
         }
-        if (energy.max() < SILENT) {
+        if (maxEnergy < SILENT) {
             // Silence: everything settles (a kick doesn't hang in the air).
-            kick *= 0.6f; syllable *= 0.6f; vocal *= 0.9f
+            val quietKick = decay(0.6)
+            kick *= quietKick; syllable *= quietKick; vocal *= decay(0.9)
             prev.fill(0f); prevVoice = 0f
             for (i in kicks.indices.reversed()) kicks[i] = if (i == 0) 0f else kicks[i - 1]
             return out
         }
         // Each band against its own recent loudest moment, so quiet songs move as much as loud ones.
-        val n = FloatArray(N)
+        val peakDecay = decay(0.992)
         for (b in 0 until N) {
-            peaks[b] = maxOf(energy[b], peaks[b] * 0.992f, 0.6f)
-            n[b] = if (energy[b] < SILENT) 0f else (energy[b] / peaks[b]).coerceIn(0f, 1f)
+            peaks[b] = maxOf(energyScratch[b], peaks[b] * peakDecay, 0.6f)
+            normScratch[b] = if (energyScratch[b] < SILENT) 0f else (energyScratch[b] / peaks[b]).coerceIn(0f, 1f)
         }
 
         // ---- A kick: the bass jumps above its own recent average ----
-        val flux = (energy[0] - prev[0]).coerceAtLeast(0f)
-        kick = if (flux > fluxMean * 1.8f + 0.04f) 1f else kick * 0.72f
-        fluxMean = fluxMean * 0.9f + flux * 0.1f
+        val flux = (energyScratch[0] - prev[0]).coerceAtLeast(0f)
+        kick = if (flux > fluxMean * 1.8f + 0.04f) 1f else kick * decay(0.72)
+        val meanKeep = decay(0.9)
+        fluxMean = fluxMean * meanKeep + flux * (1f - meanKeep)
         for (i in kicks.indices.reversed()) kicks[i] = if (i == 0) kick else kicks[i - 1]
 
         // ---- A voice: energy in the singing range, and harmonic (peaky) there ----
         // Total energy, not band averages (the bass bands are only a few bins wide).
-        val total = sums.sum().coerceAtLeast(1e-3f)
-        val share = (sums[2] + sums[3]) / total
+        val total = totalSum.coerceAtLeast(1e-3f)
+        val share = (sumsScratch[2] + sumsScratch[3]) / total
         val flat = flatness(::mag, (EDGES[2] / hzPerBin).toInt().coerceIn(1, bins - 1), (EDGES[4] / hzPerBin).toInt().coerceIn(2, bins))
         val raw = ((share - 0.35f) / 0.3f).coerceIn(0f, 1f) * ((0.7f - flat) / 0.35f).coerceIn(0f, 1f)
-        vocal += (raw - vocal) * 0.15f
+        vocal += (raw - vocal) * (1f - decay(0.85))
         // A syllable: the singing range jumps.
-        val voiceE = (energy[2] + energy[3]) / 2f
+        val voiceE = (energyScratch[2] + energyScratch[3]) / 2f
         val vFlux = (voiceE - prevVoice).coerceAtLeast(0f)
-        syllable = if (vFlux > voiceFluxMean * 1.6f + 0.03f) 1f else syllable * 0.7f
-        voiceFluxMean = voiceFluxMean * 0.9f + vFlux * 0.1f
+        syllable = if (vFlux > voiceFluxMean * 1.6f + 0.03f) 1f else syllable * decay(0.7)
+        voiceFluxMean = voiceFluxMean * meanKeep + vFlux * (1f - meanKeep)
         prevVoice = voiceE
-        for (b in 0 until N) prev[b] = energy[b]
+        for (b in 0 until N) prev[b] = energyScratch[b]
 
         // ---- The two looks, blended by how sure it is that someone sings ----
-        val sing = floatArrayOf(
-            0.75f * (0.55f * n[0] + 0.45f * kick),
-            0.7f * n[2] + 0.3f * syllable,
-            0.7f * n[3] + 0.3f * syllable,
-            0.75f * (0.7f * n[4] + 0.3f * n[3]),
-        )
+        val n0 = normScratch[0]; val n1 = normScratch[1]; val n2 = normScratch[2]; val n3 = normScratch[3]; val n4 = normScratch[4]
+        val s0 = 0.75f * (0.55f * n0 + 0.45f * kick)
+        val s1 = 0.7f * n2 + 0.3f * syllable
+        val s2 = 0.7f * n3 + 0.3f * syllable
+        val s3 = 0.75f * (0.7f * n4 + 0.3f * n3)
         // The ripple: the middle bars take this kick, the outer ones the one before.
-        val play = floatArrayOf(
-            0.55f * n[0] + 0.45f * kicks[1],
-            0.55f * n[1] + 0.45f * kicks[0],
-            0.55f * ((n[2] + n[3]) / 2f) + 0.45f * kicks[0],
-            0.55f * n[4] + 0.45f * kicks[1],
-        )
-        for (i in 0 until BARS) out[i] = (play[i] + (sing[i] - play[i]) * vocal).coerceIn(0f, 1f)
+        val p0 = 0.55f * n0 + 0.45f * kicks[1]
+        val p1 = 0.55f * n1 + 0.45f * kicks[0]
+        val p2 = 0.55f * ((n2 + n3) / 2f) + 0.45f * kicks[0]
+        val p3 = 0.55f * n4 + 0.45f * kicks[1]
+        out[0] = (p0 + (s0 - p0) * vocal).coerceIn(0f, 1f)
+        out[1] = (p1 + (s1 - p1) * vocal).coerceIn(0f, 1f)
+        out[2] = (p2 + (s2 - p2) * vocal).coerceIn(0f, 1f)
+        out[3] = (p3 + (s3 - p3) * vocal).coerceIn(0f, 1f)
         out[KICK] = kick.coerceIn(0f, 1f)
         return out
     }

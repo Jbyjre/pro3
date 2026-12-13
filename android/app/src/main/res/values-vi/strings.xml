@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">vui lòng khởi động lại tiến trình Bluetooth</string>
     <string name="digital_assistant">Trợ lý kỹ thuật số</string>
     <string name="on">Bật</string>
-    <string name="camera_remote">Điều khiển máy ảnh từ xa</string>
-    <string name="camera_control">Điều khiển máy ảnh</string>
-    <string name="camera_control_description">Chụp ảnh, bắt đầu hoặc dừng quay video và nhiều hơn nữa bằng cách Nhấn một lần hoặc Nhấn và giữ. Khi sử dụng AirPods cho các hành động máy ảnh, nếu bạn chọn Nhấn một lần, cử chỉ điều khiển Media sẽ không khả dụng và nếu bạn chọn Nhấn và giữ, các cử chỉ chế độ nghe và Trợ lý kỹ thuật số sẽ không khả dụng.</string>
-    <string name="camera_control_app_description">Đặt gói ứng dụng tùy chỉnh để phát hiện máy ảnh</string>
-    <string name="set_custom_camera_package">Đặt ID ứng dụng máy ảnh tùy chỉnh</string>
-    <string name="enter_custom_camera_package">Nhập ID ứng dụng của ứng dụng máy ảnh:</string>
-    <string name="custom_camera_package">ID ứng dụng máy ảnh tùy chỉnh</string>
-    <string name="custom_camera_package_set_success">Đã đặt ID ứng dụng máy ảnh tùy chỉnh thành công</string>
-    <string name="app_listener_service_label">Trình lắng nghe máy ảnh</string>
-    <string name="app_listener_service_description">Dịch vụ lắng nghe để pro phát hiện khi máy ảnh đang hoạt động để kích hoạt điều khiển máy ảnh trên AirPods.</string>
     <string name="open_source_licenses">Giấy phép mã nguồn mở</string>
     <string name="hearing_test">Cập nhật bài kiểm tra thính lực</string>
     <string name="update_hearing_test">Cập nhật kết quả kiểm tra thính lực</string>

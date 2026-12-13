@@ -172,16 +172,6 @@
     <string name="found_offset_restart_bluetooth">Знайдено зміщення, будь ласка, перезапустіть Bluetooth</string>
     <string name="digital_assistant">Цифровий Асистент</string>
     <string name="on">Увімкнено</string>
-    <string name="camera_remote">Дистанційне Управління Камерою</string>
-    <string name="camera_control">Управління Камерою</string>
-    <string name="camera_control_description">Зробіть фото, почніть або зупиніть запис та інше, натиснувши один раз або утримавши ніжку. Коли використовуєте AirPods для керування камерою, якщо ви оберете одне натискання, жести керування медіа будуть недоступні, а якщо утримання, режими прослуховування та жести Цифрового Асистента будуть недоступні.</string>
-    <string name="camera_control_app_description">Встановіть власну програму для виявлення камери</string>
-    <string name="set_custom_camera_package">Встановити власний ID програми камери</string>
-    <string name="enter_custom_camera_package">Введіть ID програми камери:</string>
-    <string name="custom_camera_package">Власний ID програми камери</string>
-    <string name="custom_camera_package_set_success">Власний ID програми камери встановлено успішно</string>
-    <string name="app_listener_service_label">Слухач камери</string>
-    <string name="app_listener_service_description">Служба слухача pro для виявлення, коли камера активна, щоб активувати керування камерою на AirPods.</string>
     <string name="open_source_licenses">Ліцензії Відкритого Коду</string>
     <string name="hearing_test">Оновити Тест Слуху</string>
     <string name="update_hearing_test">Оновити Результат Тесту Слуху</string>

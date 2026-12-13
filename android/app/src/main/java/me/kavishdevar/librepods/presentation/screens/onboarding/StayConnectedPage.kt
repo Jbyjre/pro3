@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.bluetooth.AirPodsDetection
 import me.kavishdevar.librepods.utils.CompanionLink
 
@@ -106,6 +107,7 @@ fun StayConnectedPage(
 fun StayConnectedSteps() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var linked by remember { mutableStateOf(CompanionLink.isLinked(context)) }
     var unrestricted by remember { mutableStateOf(CompanionLink.isIgnoringBatteryOptimizations(context)) }
     var samsungDone by remember { mutableStateOf(prefs.getBoolean("glint_samsung_sleep_step_done", false)) }
@@ -124,29 +126,49 @@ fun StayConnectedSteps() {
     }
 
     val linkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        linked = CompanionLink.isLinked(context)
-        if (!linked) linkMessage = "Not linked yet. Make sure your AirPods are paired in Bluetooth settings, then try again."
+        scope.launch {
+            var nowLinked = CompanionLink.isLinked(context)
+            if (!nowLinked) {
+                kotlinx.coroutines.delay(350L)
+                nowLinked = CompanionLink.isLinked(context)
+            }
+            linked = nowLinked
+            if (nowLinked) {
+                linkMessage = null
+            } else {
+                linkMessage = "Not linked yet. Make sure your headphones are paired in Bluetooth settings, then try again."
+            }
+        }
     }
 
     StepRow(
         number = 1,
-        title = "Link your AirPods",
-        body = linkMessage ?: "Wakes pro when your AirPods connect. Pick your AirPods, then Allow.",
+        title = "Link your headphones",
+        body = linkMessage ?: "Wakes pro when your AirPods or Beats connect. Pick your headphones, then Allow.",
         done = linked,
         action = if (linked) null else "Link" to {
-            val saved = prefs.getString("mac_address", "")?.takeIf { it.isNotBlank() }
-            val known = saved ?: try {
-                context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices
-                    ?.firstOrNull { AirPodsDetection.looksLikeAirPods(it.name) }?.address
-            } catch (_: SecurityException) { null }
-            CompanionLink.requestLink(
-                context = context,
-                knownAddress = known,
-                executor = context.mainExecutor,
-                onPending = { sender -> linkLauncher.launch(IntentSenderRequest.Builder(sender).build()) },
-                onLinked = { linked = true; linkMessage = null },
-                onError = { linkMessage = it },
-            )
+            scope.launch {
+                val known = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val saved = prefs.getString("mac_address", "")?.takeIf { it.isNotBlank() }
+                        ?: me.kavishdevar.librepods.services.DeviceChoice.load(context).address.takeIf { it.isNotBlank() }
+                    saved ?: runCatching {
+                        val paired = me.kavishdevar.librepods.services.DeviceChoice.pairedAudioDevices(context)
+                        paired.firstOrNull {
+                            it.kind == me.kavishdevar.librepods.services.DeviceKind.AIRPODS ||
+                                it.kind == me.kavishdevar.librepods.services.DeviceKind.BEATS_SOLO_4
+                        }?.address ?: context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices
+                            ?.firstOrNull { AirPodsDetection.looksLikeAirPods(it.name) }?.address
+                    }.getOrNull()
+                }
+                CompanionLink.requestLink(
+                    context = context,
+                    knownAddress = known,
+                    executor = context.mainExecutor,
+                    onPending = { sender -> linkLauncher.launch(IntentSenderRequest.Builder(sender).build()) },
+                    onLinked = { linked = true; linkMessage = null },
+                    onError = { linkMessage = it },
+                )
+            }
         }
     )
     StepRow(
@@ -155,8 +177,8 @@ fun StayConnectedSteps() {
         body = "Stops Android from pausing pro. It uses very little battery.",
         done = unrestricted,
         action = if (unrestricted) null else "Allow" to {
-            try { context.startActivity(CompanionLink.batteryOptimizationIntent(context)) }
-            catch (_: Exception) { context.startActivity(CompanionLink.appDetailsIntent(context)) }
+            runCatching { context.startActivity(CompanionLink.batteryOptimizationIntent(context)) }
+                .onFailure { runCatching { context.startActivity(CompanionLink.appDetailsIntent(context)) } }
         }
     )
     if (CompanionLink.isSamsung) {

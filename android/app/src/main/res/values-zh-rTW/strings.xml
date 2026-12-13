@@ -174,16 +174,6 @@
     <string name="found_offset_restart_bluetooth">找到偏移量，請重新啟動藍牙程序</string>
     <string name="digital_assistant">語音助理</string>
     <string name="on">開啟</string>
-    <string name="camera_remote">相機遙控</string>
-    <string name="camera_control">相機控制</string>
-    <string name="camera_control_description">使用「按一下」或「按住」來拍攝相片、開始或停止錄影等。當使用 AirPods 進行相機動作時，若選擇「按一下」，媒體控制手勢將無法使用；若選擇「按住」，聽覺模式和語音助理手勢將無法使用。</string>
-    <string name="camera_control_app_description">設定用於相機偵測的自訂應用程式套件</string>
-    <string name="set_custom_camera_package">設定自訂相機應用程式 ID</string>
-    <string name="enter_custom_camera_package">輸入相機應用程式的應用程式 ID：</string>
-    <string name="custom_camera_package">自訂相機應用程式 ID</string>
-    <string name="custom_camera_package_set_success">自訂相機應用程式 ID 設定成功</string>
-    <string name="app_listener_service_label">相機監聽器</string>
-    <string name="app_listener_service_description">pro 的監聽器服務，用於偵測相機何時啟用，以啟動 AirPods 上的相機控制。</string>
     <string name="open_source_licenses">開放原始碼授權</string>
     <string name="hearing_test">更新聽力測試</string>
     <string name="update_hearing_test">更新聽力測試結果</string>

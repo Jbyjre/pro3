@@ -68,8 +68,7 @@ fun PodsVideo(
     keyBlack: Boolean = false,
     play: Boolean = true,
 ) {
-    val context = LocalContext.current
-    val reduceMotion = remember { GlintComfort.reduceMotion(context) }
+    val reduceMotion = rememberReduceMotion()
     val still = ImageBitmap.imageResource(poster)
     val playing = play && PodsVideoConfig.enabled && !reduceMotion
     var firstFrame by remember(playing) { mutableStateOf(false) }
@@ -81,7 +80,7 @@ fun PodsVideo(
             modifier = Modifier.matchParentSize().graphicsLayer { alpha = stillAlpha }
         )
         if (playing) {
-            val key = remember(keyBlack) { if (keyBlack) blackKeyEffect() else null }
+            val key = remember(keyBlack) { if (keyBlack) cachedBlackKeyEffect else null }
             AndroidView(
                 factory = { VideoTexture(it, video, loopFromMs) { firstFrame = true } },
                 onRelease = { it.release() },
@@ -116,11 +115,17 @@ half4 main(float2 p) {
 }
 """
 
-private fun blackKeyEffect(): androidx.compose.ui.graphics.RenderEffect? = try {
-    RenderEffect.createRuntimeShaderEffect(RuntimeShader(BLACK_KEY_AGSL), "content").asComposeRenderEffect()
-} catch (e: Exception) {
-    Log.w("PodsVideo", "Black key shader unavailable, showing the clip as is", e)
-    null
+private val cachedBlackKeyEffect: androidx.compose.ui.graphics.RenderEffect? by lazy {
+    try {
+        RenderEffect.createRuntimeShaderEffect(RuntimeShader(BLACK_KEY_AGSL), "content").asComposeRenderEffect()
+    } catch (e: Exception) {
+        Log.w("PodsVideo", "Black key shader unavailable, showing the clip as is", e)
+        null
+    }
+}
+
+private val videoReleaseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    Thread(r, "pro-video-release").apply { isDaemon = true }
 }
 
 @SuppressLint("ViewConstructor")
@@ -144,6 +149,13 @@ private class VideoTexture(
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         release()
         val s = Surface(texture)
+        runCatching {
+            s.setFrameRate(
+                30f,
+                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+            )
+        }
         surface = s
         val mp = MediaPlayer()
         player = mp
@@ -155,6 +167,7 @@ private class VideoTexture(
             mp.setVolume(0f, 0f)
             mp.isLooping = loopFromMs == 0
             mp.setOnPreparedListener { p ->
+                if (player !== p) return@setOnPreparedListener
                 if (loopFromMs > 0) {
                     startAfterSeek = true
                     p.seekTo(loopFromMs.toLong(), MediaPlayer.SEEK_CLOSEST)
@@ -188,7 +201,7 @@ private class VideoTexture(
     }
 
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-        if (!revealed) {
+        if (!revealed && !startAfterSeek) {
             revealed = true
             animate().alpha(1f).setDuration(140).start()
             onFirstFrame()
@@ -204,13 +217,15 @@ private class VideoTexture(
 
     fun release() {
         startAfterSeek = false
-        player?.let {
-            player = null
-            try { it.release() } catch (_: Exception) {}
-        }
-        surface?.let {
-            surface = null
-            it.release()
+        val mp = player
+        player = null
+        val s = surface
+        surface = null
+        if (mp != null || s != null) {
+            videoReleaseExecutor.execute {
+                try { mp?.release() } catch (_: Exception) {}
+                try { s?.release() } catch (_: Exception) {}
+            }
         }
     }
 }

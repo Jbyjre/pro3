@@ -199,4 +199,38 @@ class SmartAudioRulesTest {
             )
         )
     }
+
+    @Test fun callAutoTransparencySwitchesFromAncOrOffAndRespectsManualOverride() {
+        assertTrue(SmartAudioRules.shouldSwitchToCallTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, leftInEar = true, rightInEar = true))
+        assertTrue(SmartAudioRules.shouldSwitchToCallTransparency(enabled = true, currentMode = SmartAudioRules.MODE_OFF, leftInEar = false, rightInEar = true))
+        assertFalse(SmartAudioRules.shouldSwitchToCallTransparency(enabled = true, currentMode = SmartAudioRules.MODE_TRANSPARENCY, leftInEar = true, rightInEar = true))
+        assertFalse(SmartAudioRules.shouldSwitchToCallTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ADAPTIVE, leftInEar = true, rightInEar = true))
+        assertFalse(SmartAudioRules.shouldSwitchToCallTransparency(enabled = false, currentMode = SmartAudioRules.MODE_ANC, leftInEar = true, rightInEar = true))
+        assertFalse(SmartAudioRules.shouldSwitchToCallTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, leftInEar = false, rightInEar = false))
+
+        assertTrue(SmartAudioRules.shouldRestoreTemporaryMode(savedMode = SmartAudioRules.MODE_ANC, currentMode = SmartAudioRules.MODE_TRANSPARENCY, manuallyChanged = false))
+        assertFalse(SmartAudioRules.shouldRestoreTemporaryMode(savedMode = SmartAudioRules.MODE_ANC, currentMode = SmartAudioRules.MODE_TRANSPARENCY, manuallyChanged = true))
+        assertFalse(SmartAudioRules.shouldRestoreTemporaryMode(savedMode = SmartAudioRules.MODE_ANC, currentMode = SmartAudioRules.MODE_OFF, manuallyChanged = false))
+        assertFalse(SmartAudioRules.shouldRestoreTemporaryMode(savedMode = null, currentMode = SmartAudioRules.MODE_TRANSPARENCY, manuallyChanged = false))
+    }
+
+    @Test fun oneBudAutoTransparencyTriggersOnlyOnBothToOneTransitionFromAnc() {
+        assertTrue(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, prevBothInEar = true, nowLeftInEar = true, nowRightInEar = false))
+        assertTrue(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, prevBothInEar = true, nowLeftInEar = false, nowRightInEar = true))
+        assertFalse(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, prevBothInEar = false, nowLeftInEar = true, nowRightInEar = false))
+        assertFalse(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ANC, prevBothInEar = true, nowLeftInEar = false, nowRightInEar = false))
+        assertFalse(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = true, currentMode = SmartAudioRules.MODE_ADAPTIVE, prevBothInEar = true, nowLeftInEar = true, nowRightInEar = false))
+        assertFalse(SmartAudioRules.shouldSwitchToSingleBudTransparency(enabled = false, currentMode = SmartAudioRules.MODE_ANC, prevBothInEar = true, nowLeftInEar = true, nowRightInEar = false))
+    }
+
+    @Test fun smartConversationAwarenessPausesSpeechAndPodcastAppsWhileDuckingMusic() {
+        val speech = setOf(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+        val music = setOf(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+        assertTrue(SmartAudioRules.shouldPauseForConversation(pauseAll = true, smartSpeech = false, contentTypes = music, activeAppPkg = "com.spotify.music"))
+        assertTrue(SmartAudioRules.shouldPauseForConversation(pauseAll = false, smartSpeech = true, contentTypes = speech, activeAppPkg = "com.spotify.music"))
+        assertTrue(SmartAudioRules.shouldPauseForConversation(pauseAll = false, smartSpeech = true, contentTypes = music, activeAppPkg = "au.com.shiftyjelly.pocketcasts"))
+        assertTrue(SmartAudioRules.shouldPauseForConversation(pauseAll = false, smartSpeech = true, contentTypes = emptySet(), activeAppPkg = "com.audible.application"))
+        assertFalse(SmartAudioRules.shouldPauseForConversation(pauseAll = false, smartSpeech = true, contentTypes = music, activeAppPkg = "com.spotify.music"))
+        assertFalse(SmartAudioRules.shouldPauseForConversation(pauseAll = false, smartSpeech = false, contentTypes = speech, activeAppPkg = "com.audible.application"))
+    }
 }

@@ -29,10 +29,18 @@ import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
 /** Accessibility and comfort preferences that change how Glint draws and moves. */
@@ -40,6 +48,15 @@ object GlintComfort {
     const val PREF_REDUCE_MOTION = "glint_reduce_motion"
     const val PREF_REDUCE_TRANSPARENCY = "glint_reduce_transparency"
     const val PREF_TILT_LIGHT = "glint_tilt_light"
+
+    private val _reduceMotion = MutableStateFlow(false)
+    val reduceMotionFlow: StateFlow<Boolean> = _reduceMotion.asStateFlow()
+
+    private val _reduceTransparency = MutableStateFlow(false)
+    val reduceTransparencyFlow: StateFlow<Boolean> = _reduceTransparency.asStateFlow()
+
+    private val _tiltLight = MutableStateFlow(true)
+    val tiltLightFlow: StateFlow<Boolean> = _tiltLight.asStateFlow()
 
     private fun prefs(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -63,20 +80,100 @@ object GlintComfort {
 
     fun tiltLight(context: Context): Boolean =
         prefs(context).getBoolean(PREF_TILT_LIGHT, true) && !reduceMotion(context)
+
+    /** Refreshes the reactive flows from current system + app settings. */
+    fun sync(context: Context) {
+        val rm = reduceMotion(context)
+        val rt = reduceTransparency(context)
+        val tl = prefs(context).getBoolean(PREF_TILT_LIGHT, true) && !rm
+        _reduceMotion.value = rm
+        _reduceTransparency.value = rt
+        _tiltLight.value = tl
+    }
+
+    fun setReduceMotion(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(PREF_REDUCE_MOTION, on).apply()
+        sync(context)
+        GlassLight.refresh(context)
+    }
+
+    fun setReduceTransparency(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(PREF_REDUCE_TRANSPARENCY, on).apply()
+        sync(context)
+    }
+
+    fun setTiltLight(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(PREF_TILT_LIGHT, on).apply()
+        sync(context)
+        GlassLight.refresh(context)
+    }
+}
+
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    remember(context) { GlintComfort.sync(context); true }
+    DisposableEffect(owner, context) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    val value by GlintComfort.reduceMotionFlow.collectAsState()
+    return value
+}
+
+@Composable
+fun rememberReduceTransparency(): Boolean {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    remember(context) { GlintComfort.sync(context); true }
+    DisposableEffect(owner, context) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    val value by GlintComfort.reduceTransparencyFlow.collectAsState()
+    return value
+}
+
+@Composable
+fun rememberTiltLightEnabled(): Boolean {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    remember(context) { GlintComfort.sync(context); true }
+    DisposableEffect(owner, context) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    val value by GlintComfort.tiltLightFlow.collectAsState()
+    return value
 }
 
 /**
  * Where the light comes from, each axis -1..1, driven by how the phone is tilted relative to
  * how it was held when the surface appeared. Read it inside draw lambdas only, so tilting
- * redraws the highlights without recomposing anything.
+ * redraws the highlights without recomposing anything. Automatically pauses with the lifecycle.
  */
 @Composable
 fun rememberTiltLight(enabled: Boolean): State<Offset> {
     val context = LocalContext.current
-    // The same light as all other glass (app and islands), running while this is on screen.
-    DisposableEffect(enabled) {
-        if (enabled) GlassLight.acquire(context)
-        onDispose { if (enabled) GlassLight.release() }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(enabled, owner) {
+        var active = false
+        fun start() { if (enabled && !active) { active = true; GlassLight.acquire(context) } }
+        fun stop() { if (active) { active = false; GlassLight.release() } }
+        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> start()
+                Lifecycle.Event.ON_PAUSE -> stop()
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer); stop() }
     }
     val still = remember { mutableStateOf(Offset(0f, GlassLight.REST_Y)) }
     return if (enabled) GlassLight.tilt else still

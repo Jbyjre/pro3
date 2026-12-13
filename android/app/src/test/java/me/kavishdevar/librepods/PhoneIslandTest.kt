@@ -10,7 +10,6 @@ import me.kavishdevar.librepods.services.IslandTimer
 import me.kavishdevar.librepods.services.PhoneControls
 import me.kavishdevar.librepods.services.PhoneRules
 import me.kavishdevar.librepods.services.PhoneStatus
-import me.kavishdevar.librepods.services.SoundRules
 import me.kavishdevar.librepods.services.SoundSource
 import me.kavishdevar.librepods.services.TimerRules
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -37,8 +36,6 @@ class PhoneIslandTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val prefs get() = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    // ---- Which app is on screen ----
-
     // ---- Locking and unlocking ----
 
     private fun phone(screenOn: Boolean, lockScreen: Boolean) {
@@ -46,17 +43,6 @@ class PhoneIslandTest {
         org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(lockScreen)
     }
     private fun waitMs(ms: Long) = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
-
-    @Test fun settingsHiddenEmergencyHomeScreenIsNotTheHomeScreen() {
-        // Android's list of home screens includes Settings' FallbackHome at priority -1000.
-        val list = listOf("com.google.android.apps.nexuslauncher" to 0, "com.android.settings" to -1000)
-        val home = SoundRules.homeApps(list, default = "com.google.android.apps.nexuslauncher")
-        assertEquals(setOf("com.google.android.apps.nexuslauncher"), home)
-        // No default chosen yet: Android answers with its chooser ("android"), which isn't a home screen.
-        assertEquals(setOf("com.google.android.apps.nexuslauncher"), SoundRules.homeApps(list, default = "android"))
-        // A second launcher installed still counts.
-        assertTrue("com.teslacoilsw.launcher" in SoundRules.homeApps(list + ("com.teslacoilsw.launcher" to 0), "com.google.android.apps.nexuslauncher"))
-    }
 
     private fun idle() = org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
@@ -278,6 +264,19 @@ class PhoneIslandTest {
         assertEquals(PhoneStatus.ChargeState.Full, full.chargeState)
         assertFalse(full.activelyCharging)
         assertNull(full.chargeTimeRemainingMs)
+
+        val pausedLow = PhoneStatus.parse(
+            level = 45,
+            scale = 100,
+            status = android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING,
+            plugged = android.os.BatteryManager.BATTERY_PLUGGED_AC,
+            temperatureTenthsC = 420,
+            chargeTimeRemainingMs = etaMs,
+        )
+        assertEquals(PhoneStatus.ChargeState.Paused, pausedLow.chargeState)
+        assertTrue("Still plugged in so no spurious Charging moment fires", pausedLow.charging)
+        assertFalse(pausedLow.activelyCharging)
+        assertNull(pausedLow.chargeTimeRemainingMs)
     }
 
     @Test fun alarmWordsAddsWeekdayBeyond18HoursAndDaysBeyond48Hours() {

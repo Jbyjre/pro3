@@ -147,8 +147,8 @@ internal fun SharedMusicArt(
     val spots = remember(geometry, density) { MusicSpots(geometry, density) }
     val grey = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) }
 
-    // The bars follow the real music while it plays (the same listener as the Dynamic Island's).
-    val listening = phase != IslandPhase.Leaving && track.playing
+    // The bars are only visible in the opened music island: don't run the Visualizer while compact.
+    val listening = phase == IslandPhase.Expanded && track.playing
     DisposableEffect(listening) {
         if (listening) MusicPulse.acquire(context)
         onDispose { if (listening) MusicPulse.release() }
@@ -288,7 +288,11 @@ internal fun MusicIslandContent(
     val link by GlintStatus.link.collectAsState()
     val heart by HeartRate.state.collectAsState()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(5_000); now = System.currentTimeMillis() } }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        now = System.currentTimeMillis()
+        while (true) { delay(5_000); now = System.currentTimeMillis() }
+    }
     val heartView = remember(heart, link, now) { HeartView.of(heart, link, GlintOverlays.airPodsAudio(context), maxOf(now, System.currentTimeMillis())) }
     val prefs = remember { me.kavishdevar.librepods.services.IslandPrefs.prefs(context) }
     val chipOn = remember { prefs.getBoolean(me.kavishdevar.librepods.services.PREF_HR_CHIP, true) } && heartView.kind != HeartView.Kind.Away
@@ -415,17 +419,22 @@ internal fun MusicIslandContent(
  */
 @Composable
 private fun MusicHeart(view: HeartView.View, content: Color, dark: Boolean, reduceMotion: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val live = view.kind == HeartView.Kind.Live
+    val live = view.kind == HeartView.Kind.Live && enabled
     val beat = me.kavishdevar.librepods.presentation.glint.rememberHeartBeat(view.bpm.takeIf { live }, reduceMotion, peak = 1.14f)
+    val density = LocalDensity.current.density
+    val baseSize = 16f * density
+    val basePath = remember(baseSize) { me.kavishdevar.librepods.presentation.glint.heartPath(Size(baseSize, baseSize)) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         PressableGlyph(size = 40.dp, description = "Heart rate: ${view.short}", onClick = onClick, enabled = enabled, dark = dark) {
             drawGlassCapsule(dark)
-            val hs = 16.dp.toPx() * (if (live) beat.value else 1f)
-            val hp = me.kavishdevar.librepods.presentation.glint.heartPath(Size(hs, hs))
-            translate(center.x - hs / 2f, center.y - hs / 2f + 0.5f.dp.toPx()) {
-                if (view.bpm != null) drawPath(hp, content)
-                else drawPath(hp, content, style = Stroke(1.6.dp.toPx()))
-            }
+            val sc = if (live) beat.value else 1f
+            val dy = 0.5.dp.toPx()
+            drawContext.canvas.save()
+            drawContext.transform.scale(sc, sc, pivot = Offset(center.x, center.y + dy))
+            drawContext.transform.translate(center.x - baseSize / 2f, center.y - baseSize / 2f + dy)
+            if (view.bpm != null) drawPath(basePath, content)
+            else drawPath(basePath, content, style = Stroke(1.6.dp.toPx()))
+            drawContext.canvas.restore()
         }
         view.bpm?.let {
             Spacer(Modifier.width(6.dp))
@@ -540,16 +549,31 @@ private fun SongBar(track: NowPlaying.Track, content: Color, secondary: Color, a
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         down.consume()
+                        var lastTouchAt = SystemClock.elapsedRealtime()
                         onTouch()
                         widthPx = size.width.toFloat().coerceAtLeast(1f)
                         drag = (down.position.x / widthPx).coerceIn(0f, 1f)
+                        var completed = false
                         while (true) {
                             val ch = awaitPointerEvent().changes.firstOrNull() ?: break
+                            val cancelled = ch.isConsumed
                             ch.consume()
+                            if (cancelled) break
                             drag = (ch.position.x / widthPx).coerceIn(0f, 1f)
-                            if (!ch.pressed) break
+                            val nowTouch = SystemClock.elapsedRealtime()
+                            if (nowTouch - lastTouchAt >= 1_000L) {
+                                lastTouchAt = nowTouch
+                                onTouch()
+                            }
+                            if (!ch.pressed) {
+                                completed = true
+                                break
+                            }
                         }
-                        drag?.let { NowPlaying.seekTo(it) }
+                        if (completed) {
+                            onTouch()
+                            drag?.let { NowPlaying.seekTo(it) }
+                        }
                         drag = null
                     }
                 },

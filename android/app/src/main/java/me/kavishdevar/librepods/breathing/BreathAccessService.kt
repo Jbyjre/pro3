@@ -13,12 +13,14 @@ import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Insets
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -89,6 +91,21 @@ class BreathAccessService : AccessibilityService() {
     }
     private val motionObserver = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) { refresh(reloadPackages = false) }
+    }
+    private val audioModeListener = AudioManager.OnModeChangedListener { mode ->
+        if (isCallAudioMode(mode)) {
+            main.post {
+                if (attached) {
+                    shownPackage?.let { note(it, "a phone call started, closing pause") }
+                    hide()
+                }
+            }
+        }
+    }
+    private val packageEvents = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (acceptingEvents) refresh(reloadPackages = true)
+        }
     }
     private val cancelInteraction: () -> Unit = { interruptPending(resetEntry = false) }
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
@@ -167,12 +184,38 @@ class BreathAccessService : AccessibilityService() {
                 addAction(Intent.ACTION_USER_PRESENT)
                 addAction(Intent.ACTION_SCREEN_ON)
             }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motionObserver)
-        for (uri in BreathGray.watched) contentResolver.registerContentObserver(uri, false, motionObserver)
+        runCatching {
+            ContextCompat.registerReceiver(this, packageEvents,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_PACKAGE_ADDED)
+                    addAction(Intent.ACTION_PACKAGE_REPLACED)
+                    addAction(Intent.ACTION_PACKAGE_REMOVED)
+                    addDataScheme("package")
+                }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        runCatching {
+            getSystemService(AudioManager::class.java)?.addOnModeChangedListener(mainExecutor, audioModeListener)
+        }
+        runCatching {
+            contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motionObserver)
+        }
+        for (uri in BreathGray.watched) {
+            runCatching { contentResolver.registerContentObserver(uri, false, motionObserver) }
+        }
         refresh()
     }
 
     private fun leave() {
+        val leftPkg = shownPackage
+        val started = session.startedAt != null
+        layer?.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
+        leftPkg?.let { pkg ->
+            note(pkg, "chose to leave — went Home")
+            if (started) {
+                val wall = BreathAccess.wallClock()
+                scope.launch(Dispatchers.IO) { BreathHistory.markSteppedAway(applicationContext, pkg, wall) }
+            }
+        }
         performGlobalAction(GLOBAL_ACTION_HOME)
         interruptPending(resetEntry = false)
     }
@@ -203,11 +246,25 @@ class BreathAccessService : AccessibilityService() {
 
     private fun note(pkg: String, text: String) = BreathLog.add(labels[pkg] ?: pkg, text)
 
-    /** Never interrupt an incoming ring or active phone call with a breathing overlay. */
+    private fun isCallAudioMode(mode: Int): Boolean =
+        mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_CALL_SCREENING
+
+    /** Never interrupt an incoming ring, active cellular call, or VoIP call with a breathing overlay. */
     private fun isPhoneCallActive(): Boolean = runCatching {
-        val mode = getSystemService(android.media.AudioManager::class.java)?.mode ?: android.media.AudioManager.MODE_NORMAL
-        mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL
+        val mode = getSystemService(AudioManager::class.java)?.mode ?: AudioManager.MODE_NORMAL
+        isCallAudioMode(mode)
     }.getOrDefault(false)
+
+    private fun overlayBounds(): Pair<Int, Int>? {
+        val metrics = runCatching { windowManager?.currentWindowMetrics }.getOrNull() ?: return null
+        val tappable = metrics.windowInsets.getInsets(WindowInsets.Type.tappableElement())
+        val bounds = metrics.bounds
+        return (bounds.width() - tappable.left - tappable.right).coerceAtLeast(1) to
+            (bounds.height() - tappable.bottom).coerceAtLeast(1)
+    }
 
     private fun refresh(reloadPackages: Boolean = true) {
         // Apply the chosen set before any background metadata work. A user can leave setup
@@ -294,11 +351,7 @@ class BreathAccessService : AccessibilityService() {
                 if (!attached) {
                     view.options = loaded.options
                     view.saying = loaded.options.saying
-                    runCatching {
-                        windowManager?.currentWindowMetrics?.bounds?.let { b ->
-                            view.prewarm(b.width(), b.height())
-                        }
-                    }
+                    overlayBounds()?.let { (w, h) -> view.prewarm(w, h) }
                 }
             }
             if (shownPackage != null && shownPackage !in selected) hide()
@@ -336,8 +389,17 @@ class BreathAccessService : AccessibilityService() {
             if (cls == "me.kavishdevar.librepods.MainActivity") {
                 lastTransition = ++eventRevision
                 pendingForeground = null
+                pendingShow = null
                 hide()
                 BreathAccess.gate.enter(pkg, BreathAppGate.Kind.App, selected, mono, BreathAccess.wallClock(), ruleFor(pkg))
+            }
+            return
+        }
+        if (pkg in INCALL_PACKAGES) {
+            invalidatePending()
+            if (attached) {
+                shownPackage?.let { note(it, "a phone call appeared, closing pause") }
+                hide()
             }
             return
         }
@@ -346,8 +408,8 @@ class BreathAccessService : AccessibilityService() {
             return
         }
         if (BreathWebApps.isWebAppWindow(pkg, cls)) {
-            // An installed web app (for example a workout page added from Chrome) is never paused, even
-            // when the browser hosting it is a chosen app. Clear any pause that began for the browser.
+            // An installed web app (for example a workout page added from Chrome or Samsung Internet) is never paused,
+            // even when the browser hosting it is a chosen app. Clear any pause that began for the browser.
             lastTransition = ++eventRevision
             pendingForeground = null
             pendingShow = null
@@ -443,14 +505,21 @@ class BreathAccessService : AccessibilityService() {
      * so normal in-app navigation minutes later never triggers a phantom pause.
      */
     private fun unlocked() {
+        if (!acceptingEvents || !prepared) return
+        if (!getSystemService(PowerManager::class.java).isInteractive) return
         lastEventTime = 0L
         val pending = pendingShow
         pendingShow = null
         val mono = SystemClock.elapsedRealtime()
         val wall = BreathAccess.wallClock()
         val wakeDecision = BreathAccess.gate.screenOn(selected, mono, wall, ::ruleFor)
-        if (!acceptingEvents || !prepared) return
-        if (!getSystemService(PowerManager::class.java).isInteractive || BreathInteraction.active || isPhoneCallActive()) return
+        if (BreathInteraction.active) return
+        if (isPhoneCallActive()) {
+            (pending ?: wakeDecision?.takeIf { it.second.pause }?.first)?.let {
+                note(it, "a phone call is active, so no pause")
+            }
+            return
+        }
         if (pending != null) {
             if (pending !in selected || BreathAccess.gate.frontPackage() != pending) return
             val rule = ruleFor(pending)
@@ -459,14 +528,15 @@ class BreathAccessService : AccessibilityService() {
                 return
             }
             note(pending, "unlocked, pausing now")
-            show(pending)
+            show(pending, protect = true)
             return
         }
         if (wakeDecision != null) {
             val (pkg, decision) = wakeDecision
             if (decision.pause) {
                 note(pkg, "pausing: " + decision.why.text)
-                show(pkg)
+                // Do not apply launcher grace to wake-decision overlays so unlocking to Home clears immediately.
+                show(pkg, protect = false)
             }
         }
     }
@@ -493,7 +563,8 @@ class BreathAccessService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            // Physical LEFT matches tappable.left in both LTR and RTL locales.
+            gravity = Gravity.TOP or Gravity.LEFT
             x = if (full) 0 else navLeft
             y = 0
             title = "pro · Breathe"
@@ -501,13 +572,14 @@ class BreathAccessService : AccessibilityService() {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             windowAnimations = 0
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            // Ask for the screen's fastest refresh rate for the few seconds it animates (120 Hz on the S26 FE).
-            FrameRate.applyTo(this, this@BreathAccessService)
+            // Ask for the screen's fastest refresh rate only when animating (120 Hz on the S26 FE).
+            if (layer?.motionReduced != true) FrameRate.applyTo(this, this@BreathAccessService)
         }
     }
 
-    private fun show(pkg: String) {
+    private fun show(pkg: String, protect: Boolean = true) {
         val view = layer ?: return
+        if (attached) hide()
         val options = baseOptions
         // One app may be made harder than the rest: its own length (and mode, decided before we got here).
         val duration = BreathOptions.clampAppDuration(appRules[pkg]?.durationMs ?: options.durationMs)
@@ -526,7 +598,7 @@ class BreathAccessService : AccessibilityService() {
         reportedToAttach = if (lastEventTime > 0) (SystemClock.uptimeMillis() - lastEventTime).coerceAtLeast(0) else 0
         runCatching { windowManager?.addView(view, params) }.onSuccess {
             attached = true
-            protectUntil = attachedAt + PROTECT_MS
+            protectUntil = if (protect) attachedAt + PROTECT_MS else 0L
             BreathAccess.presentationFailed.value = false
             main.postDelayed(firstFrameTimeout, 1_000L)
             BreathInteraction.cancel = cancelInteraction
@@ -581,8 +653,10 @@ class BreathAccessService : AccessibilityService() {
         BreathAccess.gate.onPause = null
         BreathPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         getSharedPreferences("settings", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
-        contentResolver.unregisterContentObserver(motionObserver)
+        runCatching { contentResolver.unregisterContentObserver(motionObserver) }
         runCatching { unregisterReceiver(screenEvents) }
+        runCatching { unregisterReceiver(packageEvents) }
+        runCatching { getSystemService(AudioManager::class.java)?.removeOnModeChangedListener(audioModeListener) }
         layer = null
         super.onDestroy()
     }
@@ -594,21 +668,26 @@ class BreathAccessService : AccessibilityService() {
         val rules: Map<String, AppRule>, val launchers: Set<String>?, val gray: Boolean,
     )
 
-    private companion object {
+    internal companion object {
         /** Known launchers in case package visibility filters queryIntentActivities. */
         val KNOWN_LAUNCHERS = setOf(
             "com.sec.android.app.launcher",
             "com.google.android.apps.nexuslauncher",
         )
-        /** Samsung One UI launcher companions (Finder, Edge Panels, DeX, One Hand Operation+): launching from them is launching from Home. */
+        /** Samsung One UI launcher companions (Finder, Edge Panels, DeX): launching from them is launching from Home. */
         val LAUNCHER_HELPERS = setOf(
             "com.samsung.android.app.galaxyfinder",
             "com.samsung.android.app.cocktailbarservice",
             "com.samsung.android.app.appsedge",
             "com.samsung.android.app.taskedge",
             "com.sec.android.app.desktoplauncher",
-            "com.samsung.android.sidegesturepad",
             "com.samsung.android.app.spage",
+        )
+        /** Active call UIs that immediately clear any running pause and are never offered in the app picker. */
+        val INCALL_PACKAGES = setOf(
+            "com.samsung.android.incallui",
+            "com.android.incallui",
+            "com.android.server.telecom",
         )
         /** SystemUI windows whose class name points at Recents / Overview. */
         val RECENTS_HINTS = listOf("recent", "overview", "taskchanger", "quickstep")
@@ -616,7 +695,7 @@ class BreathAccessService : AccessibilityService() {
         val IGNORE_SYSTEMUI_HINTS = listOf("keyguard", "bouncer", "volume", "pip", "divider", "toast", "screenshot", "biometric", "edge")
         /** SystemUI windows whose class name points at the notification shade or a heads-up. */
         val NOTIFICATION_HINTS = listOf("shade", "notification", "headsup", "heads_up")
-        /** System transient overlays (share sheet, biometric prompt, app lock, Samsung Pass, keyboards) that are never an app open. */
+        /** System transient overlays (share sheet, biometric prompt, app lock, One Hand Operation+, keyboards) that are never an app open. */
         val SYSTEM_TRANSIENTS = setOf(
             "com.android.intentresolver",
             "com.samsung.android.intentresolver",
@@ -626,7 +705,7 @@ class BreathAccessService : AccessibilityService() {
             "com.android.permissioncontroller",
             "com.samsung.android.permissioncontroller",
             "com.samsung.android.honeyboard",
-            "com.google.android.inputmethod.latin",
+            "com.samsung.android.inputmethod.latin",
             "com.samsung.android.app.smartcapture",
             "com.samsung.android.game.gametools",
             "com.samsung.android.authfw",
@@ -636,8 +715,14 @@ class BreathAccessService : AccessibilityService() {
             "com.samsung.android.app.aodservice",
             "com.samsung.android.bixby.agent",
             "com.samsung.android.bixbyvision.framework",
+            "com.samsung.android.sidegesturepad",
+            "com.google.android.gms",
+            "com.android.vpndialogs",
+            "com.samsung.android.app.sharelive",
         )
+        /** Packages that belong to One UI / Android system helpers and should not appear in the Breathe app picker. */
+        val NON_APP_PACKAGES: Set<String> = LAUNCHER_HELPERS + SYSTEM_TRANSIENTS + INCALL_PACKAGES
         /** Launchers report their own windows while an app is still opening; ignore Home for this long after the layer appears. */
-        const val PROTECT_MS = 700L
+        const val PROTECT_MS = 400L
     }
 }

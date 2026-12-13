@@ -58,6 +58,7 @@ object CommandFeedback {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var serial = 0L
+    private var generation = 0L
     /** The modes asked for since the AirPods last confirmed one, oldest first (the last one counts). */
     private val burst = ArrayList<Int>()
     /** The mode the AirPods last reported (their truth), or null before they've said. */
@@ -109,14 +110,20 @@ object CommandFeedback {
     private fun decideSent(identifier: Byte, value: ByteArray, sent: Boolean): Int? {
         val listening = identifier == LISTENING_MODE && value.isNotEmpty()
         if (!sent) {
-            timeout?.cancel()
-            val wasMode = listening || burst.isNotEmpty()
-            burst.clear()
+            if (listening) {
+                generation++
+                timeout?.cancel()
+                val hadMode = burst.isNotEmpty() || confirmed != null
+                burst.clear()
+                post(Kind.Failed, "Couldn't send: controls offline")
+                return if (hadMode) confirmed else null
+            }
             post(Kind.Failed, "Couldn't send: controls offline")
-            return if (wasMode) confirmed else null
+            return null
         }
         if (!listening) return null
         val mode = value[0].toInt() and 0xFF
+        val gen = ++generation
         burst.remove(mode)
         burst.add(mode)
         retried = false
@@ -124,32 +131,36 @@ object CommandFeedback {
         timeout?.cancel()
         timeout = scope.launch {
             delay(RETRY_MS)
-            if (!retryDue(mode)) return@launch
+            if (!retryDue(mode, gen)) return@launch
             delay(CONFIRM_MS - RETRY_MS)
-            timedOut(mode)
+            timedOut(mode, gen)
         }
         return null
     }
 
     /** No answer yet for [mode]: send it once more. Returns false when there's nothing left to wait for. */
-    internal fun retryDue(mode: Int): Boolean {
+    internal fun retryDue(mode: Int): Boolean = retryDue(mode, synchronized(this) { generation })
+
+    internal fun retryDue(mode: Int, gen: Long): Boolean {
         val again = synchronized(this) {
-            if (burst.lastOrNull() != mode) return false
+            if (generation != gen || burst.lastOrNull() != mode) return false
             if (retried) return true
             retried = true
             resend ?: return true
         }
         if (!again(mode)) {
             // The link is gone: say so now rather than after the full wait.
-            timedOut(mode)
+            timedOut(mode, gen)
             return false
         }
         return true
     }
 
-    internal fun timedOut(mode: Int) {
+    internal fun timedOut(mode: Int) = timedOut(mode, synchronized(this) { generation })
+
+    internal fun timedOut(mode: Int, gen: Long) {
         val back = synchronized(this) {
-            if (burst.lastOrNull() != mode) return
+            if (generation != gen || burst.lastOrNull() != mode) return
             burst.clear()
             post(Kind.Failed, "AirPods didn't switch to ${modeName(mode)}")
             confirmed
@@ -169,6 +180,7 @@ object CommandFeedback {
         val want = burst.lastOrNull()
         if (want == null) { confirmed = got; return true }
         if (got == want) {
+            generation++
             confirmed = got
             burst.clear()
             timeout?.cancel()
@@ -179,6 +191,7 @@ object CommandFeedback {
         if (got in burst || got == confirmed) return false
         // A mode nobody asked for in this burst: the AirPods chose it (or refused ours). Show the truth.
         val before = confirmed
+        generation++
         confirmed = got
         burst.clear()
         timeout?.cancel()
@@ -192,6 +205,7 @@ object CommandFeedback {
     /** Forgets everything (tests, and a new connection: the AirPods report their mode again). */
     @Synchronized
     fun reset() {
+        generation++
         timeout?.cancel()
         burst.clear()
         confirmed = null

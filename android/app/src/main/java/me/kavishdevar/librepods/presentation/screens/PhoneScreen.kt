@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.presentation.components.FreezeBanner
 import me.kavishdevar.librepods.presentation.components.InfoTip
 import me.kavishdevar.librepods.presentation.components.LiquidSegments
@@ -82,38 +83,54 @@ fun PhoneScreen(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { permissionsRevision++ }
     val prefs = remember { IslandPrefs.prefs(context) }
+    val scope = rememberCoroutineScope()
     var popupOptions by rememberSaveable { mutableStateOf(false) }
     var master by remember { mutableStateOf(prefs.getBoolean(IslandPrefs.PREF_MASTER, true)) }
     var caseCard by remember { mutableStateOf(prefs.getBoolean(SmartAudioRules.PREF_CASE_POPUP, true)) }
-    var nextAlarm by remember { mutableStateOf(PhoneControls.nextAlarm(context)) }
+    var nextAlarm by remember { mutableStateOf<PhoneControls.NextAlarm?>(null) }
 
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner) {
+        var attached = false
         val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
-                PhoneStatus.attach(context)
-                PhoneControls.watchTorch(context)
-                PhoneControls.watchRinger(context)
-                nextAlarm = PhoneControls.nextAlarm(context)
+                if (!attached) {
+                    attached = true
+                    PhoneStatus.attach(context)
+                    PhoneControls.watchTorch(context)
+                    PhoneControls.watchRinger(context)
+                }
+                scope.launch {
+                    nextAlarm = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        PhoneControls.nextAlarm(context)
+                    }
+                }
             }
             override fun onPause(owner: androidx.lifecycle.LifecycleOwner) {
+                if (attached) {
+                    attached = false
+                    PhoneStatus.detach(context)
+                    PhoneControls.stopWatchingTorch(context)
+                    PhoneControls.stopWatchingRinger(context)
+                }
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if (attached) {
+                attached = false
                 PhoneStatus.detach(context)
                 PhoneControls.stopWatchingTorch(context)
                 PhoneControls.stopWatchingRinger(context)
             }
         }
-        owner.lifecycle.addObserver(observer)
-        if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) observer.onResume(owner)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            PhoneStatus.detach(context)
-            PhoneControls.stopWatchingTorch(context)
-            PhoneControls.stopWatchingRinger(context)
-        }
     }
     WhileShown(Unit) {
         while (true) {
-            nextAlarm = PhoneControls.nextAlarm(context)
+            nextAlarm = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PhoneControls.nextAlarm(context)
+            }
             delay(30_000L)
         }
     }
@@ -126,9 +143,11 @@ fun PhoneScreen(
     val timer by IslandTimer.state.collectAsState()
     val powerPlan by PowerPlan.level.collectAsState()
     val nowWall by rememberNow(30_000L)
-    var canPostLiveUpdates by remember { mutableStateOf(PermissionHealth.canPostLiveUpdates(context)) }
-    LaunchedEffect(health) { canPostLiveUpdates = PermissionHealth.canPostLiveUpdates(context) }
+    val canPostLiveUpdates = health?.liveUpdates ?: true
 
+    val m3e = me.kavishdevar.librepods.presentation.theme.LocalDesignSystem.current == me.kavishdevar.librepods.presentation.theme.DesignSystem.Material
+    val topSpace = if (m3e) 0.dp else (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp - 16.dp).coerceAtLeast(0.dp)
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val ink = MaterialTheme.colorScheme.onSurface
     val muted = ink.copy(alpha = 0.62f)
@@ -142,7 +161,7 @@ fun PhoneScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Spacer(Modifier.height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp - 16.dp))
+        Spacer(Modifier.height(topSpace))
         FreezeBanner()
 
         ThisPhoneHero(
@@ -193,7 +212,7 @@ fun PhoneScreen(
             muted = muted,
         )
 
-        Spacer(Modifier.height(LocalTabBarSpace.current + 36.dp))
+        Spacer(Modifier.height(maxOf(LocalTabBarSpace.current, navBottom) + 36.dp))
     }
 }
 
@@ -213,16 +232,23 @@ private fun ThisPhoneHero(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val solid = remember { GlintComfort.reduceTransparency(context) }
-    val hasTorch = remember { PhoneControls.hasTorch(context) }
+    val solid = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
+    var hasTorch by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        hasTorch = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            PhoneControls.hasTorch(context)
+        }
+    }
     val backdrop = rememberLayerBackdrop()
     val heroInk = if (dark) Color.White else Color.Black
     val heroMuted = heroInk.copy(alpha = 0.62f)
     var controlHint by remember { mutableStateOf<String?>(null) }
+    var showSoundSettings by remember { mutableStateOf(false) }
     LaunchedEffect(controlHint) {
         if (controlHint != null) {
-            delay(3_500L)
+            delay(4_500L)
             controlHint = null
+            showSoundSettings = false
         }
     }
     val phoneHeading = remember {
@@ -284,6 +310,7 @@ private fun ThisPhoneHero(
                     if (battery.known) {
                         val statusText = when (battery.chargeState) {
                             PhoneStatus.ChargeState.ProtectedHold -> "Holding at ${battery.level}% · Battery protection"
+                            PhoneStatus.ChargeState.Paused -> "Plugged in · charging paused"
                             PhoneStatus.ChargeState.Full -> "Fully charged"
                             PhoneStatus.ChargeState.Charging -> "${battery.level}% battery · charging"
                             PhoneStatus.ChargeState.Unplugged -> "${battery.level}% battery"
@@ -364,6 +391,7 @@ private fun ThisPhoneHero(
                             if (hasTorch) Modifier.pressable {
                                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                 if (!PhoneControls.toggleTorch(context)) {
+                                    showSoundSettings = false
                                     controlHint = "Flashlight unavailable while the camera is in use"
                                 }
                             } else Modifier
@@ -406,6 +434,7 @@ private fun ThisPhoneHero(
                         .pressable {
                             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             if (PhoneControls.toggleRing(context) == null) {
+                                showSoundSettings = true
                                 controlHint = "Turn off Do Not Disturb to change ringer mode"
                             }
                         }
@@ -474,7 +503,10 @@ private fun ThisPhoneHero(
                                 )
                                 .clickable(role = Role.Button) {
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    PhoneControls.setTorchLevel(context, levelValue)
+                                    if (!PhoneControls.setTorchLevel(context, levelValue)) {
+                                        showSoundSettings = false
+                                        controlHint = "Flashlight unavailable while the camera is in use"
+                                    }
                                 }
                                 .semantics { contentDescription = "Torch brightness level $step of $steps" },
                             contentAlignment = Alignment.Center,
@@ -494,10 +526,33 @@ private fun ThisPhoneHero(
             }
 
             controlHint?.let { msg ->
-                Text(
-                    msg,
-                    style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = GlintColors.Amber),
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        msg,
+                        modifier = Modifier.weight(1f),
+                        style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = GlintColors.Amber),
+                    )
+                    if (showSoundSettings) {
+                        Box(
+                            Modifier
+                                .clip(CapsuleShape)
+                                .background(heroInk.copy(alpha = if (dark) 0.14f else 0.08f))
+                                .clickable(role = Role.Button) {
+                                    open(context, Intent(Settings.ACTION_SOUND_SETTINGS))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                "Sound settings",
+                                style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = heroInk),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -546,7 +601,8 @@ private fun PhoneTimerCard(
                         timer.ringing -> "Ringing now"
                         timer.paused -> "Paused"
                         timer.mode == IslandTimer.Mode.PauseMedia -> "Pauses media when done"
-                        else -> "Live in your status bar & Now Bar"
+                        canPostLiveUpdates -> "Live in your status bar & Now Bar"
+                        else -> "Running in your status bar"
                     },
                     style = TextStyle(fontFamily = glintFontFamily, fontSize = 12.sp, color = muted),
                 )
@@ -826,7 +882,7 @@ private fun HeadphonePopupsSection(
             ) {
                 if (health.overlays == false) {
                     Text(
-                        "Allow pop-ups over other apps. Breathing shortcuts work without this access.",
+                        "Allow pop-ups over other apps. Breathe pauses work without this access.",
                         style = TextStyle(fontFamily = glintFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = ink),
                     )
                     OutlinedButton(
@@ -929,6 +985,7 @@ private fun HeadphonePopupsSection(
                         onCheckedChange = {
                             songNames = it
                             prefs.edit().putBoolean(IslandPrefs.PREF_SONG_NAMES, it).apply()
+                            NowPlaying.attach(context)
                         },
                     )
                     StyledToggle(

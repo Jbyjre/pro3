@@ -78,15 +78,20 @@ class BreathView(context: Context) : View(context) {
 
     private var start: Long? = null
     private var lastT = 0f
+    private var finishCueSent = false
     private var lastBarAppearance = -1
     private val gradientCache = HashMap<BreathPalette, Gradient>()
     private var words: Words? = null
+    private var prewarmW = 0
+    private var prewarmH = 0
+    private var prewarmPad = 0
     private var nameWidth = -1f
     private var name = ""
     private var touching = false
     private var touchX = 0f
     private var touchY = 0f
     private var touchLevel = 0f
+    private var lastTouchDrawMs = 0L
 
     private class Gradient(val width: Int, val height: Int, val palette: BreathPalette, val sheet: Shader, val rim: Shader, val rimVertical: Shader, val glow: Shader, val glowRadius: Float)
     private class Words(
@@ -121,10 +126,12 @@ class BreathView(context: Context) : View(context) {
         contentDescription = "Breathing pause, ${options.seconds.roundToInt()} seconds. $said"
     }
 
+    private fun padSignature(): Int = ((paddingLeft * 31 + paddingTop) * 31 + paddingRight) * 31 + paddingBottom
+
     /** Reuse the prepared native layer without carrying a previous pause's clock. */
     fun restart() {
-        start = null; lastT = 0f; lastBarAppearance = -1
-        touching = false; touchLevel = 0f
+        start = null; lastT = 0f; finishCueSent = false; lastBarAppearance = -1
+        touching = false; touchLevel = 0f; lastTouchDrawMs = 0L
         invalidate()
     }
 
@@ -138,8 +145,10 @@ class BreathView(context: Context) : View(context) {
                 gradientCache[palette] = buildGradient(palette, w, h)
             }
         }
-        if (words == null) {
+        val pad = padSignature()
+        if (words == null || prewarmW != w || prewarmH != h || prewarmPad != pad) {
             words = layoutWords(w.toFloat(), h.toFloat())
+            prewarmW = w; prewarmH = h; prewarmPad = pad
         }
     }
 
@@ -147,9 +156,17 @@ class BreathView(context: Context) : View(context) {
     fun stopAnimation() {
         touching = false
         touchLevel = 0f
+        lastTouchDrawMs = 0L
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); gradientCache.clear(); words = null; nameWidth = -1f }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        gradientCache.entries.removeAll { it.value.width != w || it.value.height != h }
+        if (words == null || prewarmW != w || prewarmH != h || prewarmPad != padSignature()) {
+            words = null
+        }
+        nameWidth = -1f
+    }
     override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); words = null; nameWidth = -1f }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -170,7 +187,7 @@ class BreathView(context: Context) : View(context) {
         val preview = renderAt != null
         // drawingTime is Android's own timestamp for this frame (steady, unlike "now"). Off-screen draws have none.
         val frameNow = if (preview) 0L else drawingTime.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
-        if (start == null) { start = frameNow; lastT = 0f; onFirstFrame?.invoke() }
+        if (start == null) { start = frameNow; lastT = 0f; finishCueSent = false; lastTouchDrawMs = 0L; onFirstFrame?.invoke() }
         val elapsed = renderAt ?: (frameNow - (start ?: frameNow)).coerceAtLeast(0L)
         if (awaitingAppearance) { drawNeutral(canvas, w, h); return }
 
@@ -234,8 +251,11 @@ class BreathView(context: Context) : View(context) {
 
         if (!reduce && sheetP > 0.01f && sheetP < 0.99f) drawRim(canvas, edge, g, d, minOf(1f, sheetP * 10f) * minOf(1f, (1f - sheetP) * 8f), false)
 
-        // A soft light follows a finger, so there is something to do besides wait.
-        touchLevel += ((if (touching && !reduce) 1f else 0f) - touchLevel) * (if (touching) 0.35f else 0.12f)
+        // A soft light follows a finger, normalized by frame dt so 60 Hz and 120 Hz feel identical.
+        val dtMs = if (preview || lastTouchDrawMs == 0L) 16.67f else (frameNow - lastTouchDrawMs).coerceIn(1L, 100L).toFloat()
+        lastTouchDrawMs = frameNow
+        val touchStep = 1f - kotlin.math.exp(-dtMs / if (touching) 40f else 130f)
+        touchLevel += ((if (touching && !reduce) 1f else 0f) - touchLevel) * touchStep
         if (touchLevel < 0.01f) touchLevel = 0f else {
             glow.shader = g.glow; glow.alpha = (touchLevel * 255f).roundToInt().coerceIn(0, 255)
             val gs = canvas.save(); canvas.translate(touchX, touchY)
@@ -252,7 +272,8 @@ class BreathView(context: Context) : View(context) {
         canvas.clipPath(sheet)
         drawWords(canvas, w, h, palette.ink, elapsed, tl)
         canvas.restoreToCount(inkSheet)
-        drawProgress(canvas, w, h, t, d, if (front + bend < h - paddingBottom / 2f) palette.ink else BreathPalette.BASE_INK)
+        val progressBarY = progressY(h, d)
+        drawProgress(canvas, w, progressBarY, t, d, if (front + bend < progressBarY) palette.ink else BreathPalette.BASE_INK)
         canvas.restoreToCount(content)
 
         // Light catching the leading edge of whichever transition is running.
@@ -272,7 +293,7 @@ class BreathView(context: Context) : View(context) {
         canvas.restoreToCount(layerSave)
 
         if (!preview) {
-            cues(t)
+            cues(elapsed, t)
             schedule(elapsed, t, reduce)
         }
     }
@@ -303,10 +324,11 @@ class BreathView(context: Context) : View(context) {
         rim.shader = null
     }
 
+    private fun progressY(h: Float, d: Float): Float = h - maxOf(paddingBottom + 22f * d, 38f * d)
+
     /** A thin line that shortens as the pause runs: knowing how long is left is what stops waiting from annoying. */
-    private fun drawProgress(canvas: Canvas, w: Float, h: Float, t: Float, d: Float, ink: Int) {
+    private fun drawProgress(canvas: Canvas, w: Float, y: Float, t: Float, d: Float, ink: Int) {
         val layout = words ?: return
-        val y = h - maxOf(paddingBottom + 22f * d, 38f * d)
         val right = w - maxOf(paddingRight.toFloat(), layout.margin)
         val length = (right - layout.margin) * (1f - t)
         fill.color = ink; fill.alpha = 110
@@ -330,17 +352,25 @@ class BreathView(context: Context) : View(context) {
         val lines = maxOf(inLines.size, outLines.size)
         val compact = h < w * 1.25f
         val margin = maxOf(paddingLeft.toFloat(), minOf(30f * d, w * 0.08f))
-        val avail = w - margin - maxOf(paddingRight.toFloat(), margin)
+        val avail = (w - margin - maxOf(paddingRight.toFloat(), margin)).coerceAtLeast(1f)
         // Size by the widest line of EITHER moment, so the type never changes size when the words swap.
         text.typeface = headFace; text.letterSpacing = -0.01f; text.textSize = 100f
-        val widest = (inLines + outLines).maxOf { text.measureText(it) }
+        val widest = (inLines + outLines).maxOfOrNull { text.measureText(it) }?.coerceAtLeast(1f) ?: 1f
         val byWidth = avail / widest * 100f
         val block = if (compact) h * 0.56f else h * 0.40f
         val byHeight = block / (lines * 0.92f + 0.55f)
         val size = minOf(byWidth, byHeight, 150f * d * scale)
         val lineHeight = size * 0.92f
-        val noteSize = maxOf(13f * d * scale, size * 0.17f)
-        val first = (if (compact) 0.46f else 0.41f) * h - (lines - 1) * lineHeight * 0.5f
+        val desiredNote = maxOf(13f * d * scale, size * 0.17f)
+        val notes = listOf(saying.inNote, saying.outNote).filter { it.isNotBlank() }
+        val noteSize = if (notes.isEmpty()) desiredNote else {
+            text.typeface = noteFace; text.letterSpacing = 0.14f; text.textSize = 100f
+            val widestNote = notes.maxOf { text.measureText(it.uppercase()) }.coerceAtLeast(1f)
+            minOf(desiredNote, avail / widestNote * 100f)
+        }
+        val first = ((if (compact) 0.46f else 0.41f) * h - (lines - 1) * lineHeight * 0.5f)
+            .coerceAtLeast(paddingTop + size)
+        prewarmW = w.roundToInt(); prewarmH = h.roundToInt(); prewarmPad = padSignature()
         return Words(size, noteSize, margin, first, lineHeight, inLines, outLines, saying.inNote, saying.outNote, size * 0.20f)
     }
 
@@ -379,7 +409,7 @@ class BreathView(context: Context) : View(context) {
             drawLine(canvas, layout.outNote.uppercase(), layout.margin, noteY + outNote.rise * layout.lineHeight, outNote.alpha * NOTE_ALPHA)
         }
         if (options.showAppName && destination.isNotBlank()) {
-            val available = width - layout.margin - maxOf(paddingRight.toFloat(), layout.margin)
+            val available = (width - layout.margin - maxOf(paddingRight.toFloat(), layout.margin)).coerceAtLeast(1f)
             text.letterSpacing = 0.10f; text.textSize = maxOf(12f * d, layout.noteSize * 0.9f)
             if (nameWidth != available || name.isEmpty()) {
                 name = TextUtils.ellipsize(destination.uppercase(), text, available, TextUtils.TruncateAt.END).toString(); nameWidth = available
@@ -399,11 +429,17 @@ class BreathView(context: Context) : View(context) {
         if (appearance != lastBarAppearance) { lastBarAppearance = appearance; onSystemBarAppearance?.invoke(appearance) }
     }
 
+    private fun finishCueMs(): Long =
+        maxOf((options.durationMs * BreathTimeline.FINISH_CUE_AT).toLong(), options.durationMs - FINISH_CUE_LEAD_MS)
+
     /** One soft tick as the words change to "out", one confirming tick just before the end. */
-    private fun cues(t: Float) {
+    private fun cues(elapsed: Long, t: Float) {
         if (options.haptics) {
             if (lastT < BreathTimeline.EXHALE_AT && t >= BreathTimeline.EXHALE_AT) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            if (lastT < BreathTimeline.FINISH_CUE_AT && t >= BreathTimeline.FINISH_CUE_AT) performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            if (!finishCueSent && elapsed >= finishCueMs()) {
+                finishCueSent = true
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            }
         }
         lastT = t
     }
@@ -413,26 +449,33 @@ class BreathView(context: Context) : View(context) {
         if (!isAttachedToWindow || elapsed >= options.durationMs) return
         val settledInAt = BreathTimeline.ARRIVE_MS + BreathTimeline.NOTE_DELAY_MS + 3 * LINE_STAGGER_MS
         val steadyWords = saying.inHead == saying.outHead && saying.inNote == saying.outNote
+        val switchMs = timeline.switchMs()
+        val switchEndMs = switchMs + BreathTimeline.OUT_DELAY_MS + BreathTimeline.ARRIVE_MS +
+            maxOf(BreathTimeline.NOTE_DELAY_MS, 3 * LINE_STAGGER_MS)
         val exitStartMs = if (timeline.effective == BreathTransition.Instant) options.durationMs
             else (options.durationMs * BreathTimeline.EXIT_FROM).toLong()
-        val finishCueMs = (options.durationMs * BreathTimeline.FINISH_CUE_AT).toLong()
+        val finishCueAt = finishCueMs()
         if (!touching && touchLevel == 0f && elapsed > settledInAt) {
             if (reduce) {
-                val milestones = buildList {
-                    if (t < BreathTimeline.EXHALE_AT && (!steadyWords || options.haptics)) add(timeline.switchMs())
-                    if (options.haptics && t < BreathTimeline.FINISH_CUE_AT && finishCueMs > elapsed) add(finishCueMs)
-                    if (elapsed < exitStartMs) add(exitStartMs)
-                    // Keep the bottom progress bar quietly moving instead of appearing frozen for 10+ s.
-                    add((elapsed + STILL_PROGRESS_STEP_MS).coerceAtMost(options.durationMs))
-                }
-                val nextMs = milestones.filter { it > elapsed }.minOrNull()
-                if (nextMs != null) {
-                    postInvalidateDelayed((nextMs - elapsed).coerceAtLeast(1L))
-                    return
+                val exiting = timeline.effective != BreathTransition.Instant && elapsed >= exitStartMs
+                val swappingWords = !steadyWords && elapsed in switchMs..switchEndMs
+                if (!exiting && !swappingWords) {
+                    val milestones = buildList {
+                        if (elapsed < switchMs && (!steadyWords || options.haptics)) add(switchMs)
+                        if (options.haptics && !finishCueSent && finishCueAt > elapsed) add(finishCueAt)
+                        if (timeline.effective != BreathTransition.Instant && elapsed < exitStartMs) add(exitStartMs)
+                        // Keep the bottom progress bar quietly moving instead of appearing frozen for 10+ s.
+                        add((elapsed + STILL_PROGRESS_STEP_MS).coerceAtMost(options.durationMs))
+                    }
+                    val nextMs = milestones.filter { it > elapsed }.minOrNull()
+                    if (nextMs != null) {
+                        postInvalidateDelayed((nextMs - elapsed).coerceAtLeast(1L))
+                        return
+                    }
                 }
             } else if (steadyWords && t >= BreathTimeline.EXHALE_AT && elapsed < exitStartMs) {
-                val nextMs = if (options.haptics && t < BreathTimeline.FINISH_CUE_AT && finishCueMs > elapsed) {
-                    minOf(finishCueMs, exitStartMs)
+                val nextMs = if (options.haptics && !finishCueSent && finishCueAt > elapsed) {
+                    minOf(finishCueAt, exitStartMs)
                 } else {
                     exitStartMs
                 }
@@ -448,5 +491,6 @@ class BreathView(context: Context) : View(context) {
         const val LINE_STAGGER_MS = 70L
         const val NOTE_ALPHA = 0.78f
         const val STILL_PROGRESS_STEP_MS = 160L
+        const val FINISH_CUE_LEAD_MS = 450L
     }
 }

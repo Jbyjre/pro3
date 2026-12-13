@@ -63,9 +63,10 @@ object MusicPulse {
     private val handler by lazy { android.os.Handler(thread.looper) }
 
     private var visualizer: Visualizer? = null   // only touched on the pulse thread
-    @Volatile private var users = 0
+    private val users = java.util.concurrent.atomic.AtomicInteger(0)
     private val shaper = PulseShaper()   // only touched on the pulse thread
     private var heardAt = 0L
+    private var openedAt = 0L
     private const val SILENT_MS = 4_000L
 
     fun allowed(context: Context): Boolean =
@@ -73,42 +74,55 @@ object MusicPulse {
 
     /** Starts listening (counted: every [acquire] needs a [release]). Call on the main thread. */
     fun acquire(context: Context) {
-        users++
+        users.incrementAndGet()
         val app = context.applicationContext
-        handler.post { if (users > 0 && visualizer == null) open(app) }
+        handler.post { if (users.get() > 0 && visualizer == null) open(app) }
     }
 
     fun release() {
-        users = (users - 1).coerceAtLeast(0)
-        if (users == 0) handler.post { if (users == 0) close() }
+        val remaining = users.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0) handler.post { if (users.get() == 0) close() }
     }
 
     /** Permission just granted: try again for whoever is waiting. */
     fun retry(context: Context) {
-        if (users <= 0) return
+        if (users.get() <= 0) return
         val app = context.applicationContext
-        handler.post { if (users > 0 && visualizer == null) open(app) }
+        handler.post { if (users.get() > 0 && visualizer == null) open(app) }
     }
 
     private fun open(context: Context) {
         if (!allowed(context)) return
+        openedAt = android.os.SystemClock.elapsedRealtime()
         visualizer = try {
             Visualizer(0).apply {
                 enabled = false
                 val range = Visualizer.getCaptureSizeRange()
-                captureSize = 512.coerceIn(range[0], range[1])
+                // 1024 samples gives ~47 Hz/bin at 48 kHz (3 real bins for kick drum instead of 1).
+                captureSize = 1024.coerceIn(range[0], range[1])
                 scalingMode = Visualizer.SCALING_MODE_NORMALIZED
                 // Android's most (20 a second on most phones), half that when the phone is saving.
                 val rate = PowerPlan.listenRateMilliHz(PowerPlan.level.value, Visualizer.getMaxCaptureRate())
+                val rateHz = (rate / 1000f).coerceIn(5f, 30f)
                 setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
                     override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
                         if (fft == null) return
-                        val l = shaper.frame(fft, samplingRate)
+                        val l = shaper.frame(fft, samplingRate, rateHz)
                         _levels.value = l
                         val now = android.os.SystemClock.elapsedRealtime()
-                        if (l.any { it > 0f }) heardAt = now
-                        _live.value = heardAt > 0L && now - heardAt < SILENT_MS
+                        if (l.any { it > 0f }) {
+                            heardAt = now
+                            _live.value = true
+                        } else {
+                            val silentSince = if (heardAt > 0L) heardAt else openedAt
+                            if (now - silentSince >= SILENT_MS) {
+                                _live.value = false
+                                // Samsung Dolby/offload hands back all-zero frames; stop burning DSP
+                                // callbacks until the next expand/re-acquire.
+                                runCatching { v?.enabled = false }
+                            }
+                        }
                     }
                 }, rate, false, true)
                 enabled = true
@@ -125,10 +139,10 @@ object MusicPulse {
      * heard stays, no flash back to the wiggle). Call on the main thread.
      */
     fun replan(context: Context) {
-        if (users <= 0) return
+        if (users.get() <= 0) return
         val app = context.applicationContext
         handler.post {
-            if (users <= 0 || visualizer == null) return@post
+            if (users.get() <= 0 || visualizer == null) return@post
             runCatching { visualizer?.enabled = false }
             runCatching { visualizer?.release() }
             visualizer = null
@@ -142,6 +156,7 @@ object MusicPulse {
         visualizer = null
         _live.value = false
         heardAt = 0L
+        openedAt = 0L
         _levels.value = FloatArray(BANDS)
         shaper.reset()
     }

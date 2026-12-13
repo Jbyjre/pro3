@@ -25,8 +25,11 @@ import android.os.ParcelUuid
 import android.util.Log
 
 object BluetoothConnectionManager {
-    var aacpSocket: BluetoothSocket? = null
-    var attSocket: BluetoothSocket? = null
+    @Volatile var aacpSocket: BluetoothSocket? = null
+    @Volatile var attSocket: BluetoothSocket? = null
+
+    @Volatile internal var cachedConstructorIndex: Int = -1
+    @Volatile internal var cachedConstructor: java.lang.reflect.Constructor<BluetoothSocket>? = null
 }
 
 fun createBluetoothSocket(
@@ -34,19 +37,23 @@ fun createBluetoothSocket(
 ): BluetoothSocket {
     val type = 3 // L2CAP
     val constructorSpecs = listOf(
-        arrayOf(adapter, device, type, true, true, psm, uuid), // A16QPR3
+        arrayOf(adapter, device, type, true, true, psm, uuid), // A16QPR3+
         arrayOf(device, type, true, true, psm, uuid),
         arrayOf(device, type, 1, true, true, psm, uuid),
         arrayOf(type, 1, true, true, device, psm, uuid),
         arrayOf(type, true, true, device, psm, uuid)
     )
 
-    val constructors = BluetoothSocket::class.java.declaredConstructors
-    Log.d("createSocket<psm>", "BluetoothSocket has ${constructors.size} constructors:")
-
-    constructors.forEachIndexed { index, constructor ->
-        val params = constructor.parameterTypes.joinToString(", ") { it.simpleName }
-        Log.d("createSocket<psm>", "Constructor $index: ($params)")
+    val cachedIdx = BluetoothConnectionManager.cachedConstructorIndex
+    val cachedCtor = BluetoothConnectionManager.cachedConstructor
+    if (cachedCtor != null && cachedIdx in constructorSpecs.indices) {
+        try {
+            return cachedCtor.newInstance(*constructorSpecs[cachedIdx])
+        } catch (e: Exception) {
+            Log.w("createSocket<psm>", "Cached constructor #$cachedIdx failed, retrying discovery: ${e.message}")
+            BluetoothConnectionManager.cachedConstructor = null
+            BluetoothConnectionManager.cachedConstructorIndex = -1
+        }
     }
 
     var lastException: Exception? = null
@@ -54,17 +61,18 @@ fun createBluetoothSocket(
 
     for ((index, params) in constructorSpecs.withIndex()) {
         try {
-            Log.d("createSocket<psm>", "Trying constructor signature #${index + 1}")
             attemptedConstructors++
-
             val paramTypes =
                 params.map { it::class.javaPrimitiveType ?: it::class.java }.toTypedArray()
             val constructor = BluetoothSocket::class.java.getDeclaredConstructor(*paramTypes)
             constructor.isAccessible = true
-            return constructor.newInstance(*params) as BluetoothSocket
-
+            val socket = constructor.newInstance(*params)
+            BluetoothConnectionManager.cachedConstructor = constructor
+            BluetoothConnectionManager.cachedConstructorIndex = index
+            Log.d("createSocket<psm>", "Resolved BluetoothSocket constructor signature #${index + 1}")
+            return socket
         } catch (e: Exception) {
-            Log.e("createSocket<psm>", "Constructor signature #${index + 1} failed: ${e.message}")
+            Log.d("createSocket<psm>", "Constructor signature #${index + 1} did not match: ${e.message}")
             lastException = e
         }
     }
