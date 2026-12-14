@@ -29,6 +29,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,7 +100,9 @@ fun StyledScaffold(
     content: @Composable () -> Unit
 ) {
     val isDarkTheme = isSystemInDarkTheme()
-    val hazeState = rememberHazeState(blurEnabled = true)
+    val reduceTransparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
+    val isApple = LocalDesignSystem.current == DesignSystem.Apple
+    val hazeState = rememberHazeState(blurEnabled = isApple && !reduceTransparency)
 
     when (LocalDesignSystem.current) {
         DesignSystem.Material -> {
@@ -126,7 +129,7 @@ fun StyledScaffold(
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Default.ArrowBack,
-                                                contentDescription = "",
+                                                contentDescription = "Back",
                                                 modifier = Modifier.size(IconButtonDefaults.mediumIconSize),
                                             )
                                         }
@@ -161,7 +164,6 @@ fun StyledScaffold(
                         modifier = modifier
                             .then(if (visible) Modifier.padding(paddingValues) else Modifier)
                             .fillMaxSize()
-                            .hazeSource(hazeState)
                             .layerBackdrop(pageBackdrop)
                     ) {
                         content()
@@ -216,7 +218,8 @@ fun StyledScaffold(
                         StyledIconButton(
                             onClick = onNavigateBack,
                             icon = "􀯶",
-                            backdrop = backdrop
+                            backdrop = backdrop,
+                            contentDescription = "Back",
                         )
                     }
 
@@ -236,21 +239,27 @@ fun StyledScaffold(
                             .fillMaxWidth()
                     ){
                         // A scroll-edge glass: full blur behind the title, fading to nothing
-                        // below it, instead of a hard-edged bar.
+                        // below it, instead of a hard-edged bar. Under Reduce Transparency, skip
+                        // the blur pass and keep the title bar crisp and opaque.
+                        val lightBlur = me.kavishdevar.librepods.presentation.glint.GlassBudget.light.value
                         Box(
-                            modifier = Modifier.hazeEffect(
-                                state = hazeState,
-                            ) {
-                                backgroundColor = bgColor
-                                tints = listOf(
-                                    HazeTint(
-                                        if (isDarkTheme) Color.Black.copy(0.45f) else Color(
-                                            0xFFF2F2F7
-                                        ).copy(alpha = 0.6f)
+                            modifier = if (reduceTransparency) {
+                                Modifier.background(bgColor.copy(alpha = 0.96f))
+                            } else {
+                                Modifier.hazeEffect(
+                                    state = hazeState,
+                                ) {
+                                    backgroundColor = bgColor
+                                    tints = listOf(
+                                        HazeTint(
+                                            if (isDarkTheme) Color.Black.copy(0.45f) else Color(
+                                                0xFFF2F2F7
+                                            ).copy(alpha = 0.6f)
+                                        )
                                     )
-                                )
-                                blurRadius = 20.dp
-                                progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f, preferPerformance = true)
+                                    blurRadius = if (lightBlur) 12.dp else 20.dp
+                                    progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f, preferPerformance = true)
+                                }
                             }
                         ) {
 

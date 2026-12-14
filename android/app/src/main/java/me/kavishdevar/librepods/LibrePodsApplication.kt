@@ -38,6 +38,7 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
     }
 
     override fun onResume(owner: LifecycleOwner) {
+        runCatching { me.kavishdevar.librepods.presentation.glint.GlintComfort.sync(this) }
         // Opening pro is the moment a new build is most useful to hear about: one tiny, throttled check.
         updateScope.launch { runCatching { me.kavishdevar.librepods.updates.Updater.checkOnOpen(this@LibrePodsApplication) } }
         BillingManager.provider.queryPurchases()

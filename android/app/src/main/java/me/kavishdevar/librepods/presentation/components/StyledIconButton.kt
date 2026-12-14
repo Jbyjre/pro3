@@ -70,6 +70,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -107,8 +109,12 @@ fun StyledIconButton(
     backdrop: LayerBackdrop = rememberLayerBackdrop(),
     onClick: () -> Unit,
     enabled: Boolean = true,
-    materialButtonStyle: MaterialButtonStyle = MaterialButtonStyle.Normal
+    materialButtonStyle: MaterialButtonStyle = MaterialButtonStyle.Normal,
+    contentDescription: String? = null,
 ) {
+    val semanticsModifier = if (contentDescription != null) {
+        Modifier.semantics { this.contentDescription = contentDescription }
+    } else Modifier
     when (LocalDesignSystem.current) {
         DesignSystem.Material -> {
             when (materialButtonStyle) {
@@ -116,7 +122,7 @@ fun StyledIconButton(
                     FilledTonalIconButton(
                         onClick = onClick,
                         enabled = enabled,
-                        modifier = Modifier.size(52.dp)
+                        modifier = semanticsModifier.size(52.dp)
                     ) {
                         SymbolText(
                             text = icon,
@@ -131,7 +137,7 @@ fun StyledIconButton(
                     FilledIconButton(
                         onClick = onClick,
                         enabled = enabled,
-                        modifier = Modifier.size(52.dp)
+                        modifier = semanticsModifier.size(52.dp)
                     ) {
                         SymbolText(
                             text = icon,
@@ -146,7 +152,7 @@ fun StyledIconButton(
                     OutlinedIconButton(
                         onClick = onClick,
                         enabled = enabled,
-                        modifier = Modifier.size(52.dp)
+                        modifier = semanticsModifier.size(52.dp)
                     ) {
                         SymbolText(
                             text = icon,
@@ -161,7 +167,7 @@ fun StyledIconButton(
                     IconButton(
                         onClick = onClick,
                         enabled = enabled,
-                        modifier = Modifier.size(52.dp)
+                        modifier = semanticsModifier.size(52.dp)
                     ) {
                         SymbolText(
                             text = icon,
@@ -177,6 +183,7 @@ fun StyledIconButton(
         DesignSystem.Apple -> {
             val haptics = LocalHapticFeedback.current
             val darkMode = isSystemInDarkTheme()
+            val reduceTransparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
             val scope = rememberCoroutineScope()
             val progressAnimationSpec = spring(0.5f, 300f, 0.001f)
             val offsetAnimationSpec = spring(1f, 300f, Offset.VisibilityThreshold)
@@ -187,6 +194,7 @@ fun StyledIconButton(
                 compositingStrategy = CompositingStrategy.Offscreen
             }
             val density = LocalDensity.current
+            val buttonShape = remember { RoundedCornerShape(56.dp) }
 
             val interactiveHighlightShader = remember {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -216,13 +224,14 @@ half4 main(float2 coord) {
                         onClick()
                     }
                 },
-                shape = RoundedCornerShape(56.dp),
+                shape = buttonShape,
                 modifier = modifier
+                    .then(semanticsModifier)
                     .padding(horizontal = 12.dp)
                     .drawBackdrop(
                         backdrop = backdrop,
-                        shape = { RoundedCornerShape(56.dp) },
-                        highlight = { GlintLight.rim(if (isDarkTheme) 0.8f else 0.5f) },
+                        shape = { buttonShape },
+                        highlight = { GlintLight.rim(if (reduceTransparency) 0f else if (isDarkTheme) 0.8f else 0.5f) },
                         innerShadow = {
                             if (isDarkTheme) {
                                 InnerShadow(
@@ -267,36 +276,39 @@ half4 main(float2 coord) {
                                 return@drawBackdrop
                             }
                             val progress = progressAnimation.value.coerceIn(0f, 1f)
+                            val outline = if (progress > 0.001f || !isDarkTheme) {
+                                buttonShape.createOutline(size, layoutDirection, this)
+                            } else null
 
-                            val shape = RoundedCornerShape(56.dp)
-                            val outline = shape.createOutline(size, layoutDirection, this)
-                            val innerShadowOffset = 4f.dp.toPx()
-                            val innerShadowBlurRadius = 4f.dp.toPx()
+                            if (progress > 0.001f && outline != null) {
+                                val innerShadowOffset = 4f.dp.toPx()
+                                val innerShadowBlurRadius = 4f.dp.toPx()
 
-                            innerShadowLayer.alpha = progress
-                            innerShadowLayer.renderEffect =
-                                BlurEffect(
-                                    innerShadowBlurRadius,
-                                    innerShadowBlurRadius,
-                                    TileMode.Decal
-                                )
-                            innerShadowLayer.record {
-                                drawOutline(outline, Color.Black.copy(0.2f))
-                                translate(0f, innerShadowOffset) {
-                                    drawOutline(
-                                        outline,
-                                        Color.Transparent,
-                                        blendMode = BlendMode.Clear
+                                innerShadowLayer.alpha = progress
+                                innerShadowLayer.renderEffect =
+                                    BlurEffect(
+                                        innerShadowBlurRadius,
+                                        innerShadowBlurRadius,
+                                        TileMode.Decal
                                     )
+                                innerShadowLayer.record {
+                                    drawOutline(outline, Color.Black.copy(0.2f))
+                                    translate(0f, innerShadowOffset) {
+                                        drawOutline(
+                                            outline,
+                                            Color.Transparent,
+                                            blendMode = BlendMode.Clear
+                                        )
+                                    }
                                 }
+                                drawLayer(innerShadowLayer)
                             }
-                            drawLayer(innerShadowLayer)
 
                             if (surfaceColor.isSpecified) {
                                 drawRect(surfaceColor)
                             }
 
-                            if (!isDarkTheme) {
+                            if (!isDarkTheme && outline != null) {
                                 drawOutline(
                                     outline = outline,
                                     color = Color.Black.copy(0.4f),
@@ -304,14 +316,18 @@ half4 main(float2 coord) {
                                 )
                             }
 
-                            drawRect(
-                                (if (isDarkTheme) Color(0xFFAFAFAF) else Color.White).copy(
-                                    progress.coerceIn(
-                                        0.15f,
-                                        0.35f
+                            if (reduceTransparency) {
+                                drawRect(if (isDarkTheme) Color(0xF02C2C2E) else Color(0xF0FFFFFF))
+                            } else {
+                                drawRect(
+                                    (if (isDarkTheme) Color(0xFFAFAFAF) else Color.White).copy(
+                                        progress.coerceIn(
+                                            0.15f,
+                                            0.35f
+                                        )
                                     )
                                 )
-                            )
+                            }
                         },
                         onDrawFront = {
                             if (!enabled) return@drawBackdrop
@@ -349,12 +365,14 @@ half4 main(float2 coord) {
                             }
                         },
                         effects = {
-                            lens(
-                                refractionHeight = 6f.dp.toPx(),
-                                refractionAmount = size.height / 2f,
-                                depthEffect = true,
-                                chromaticAberration = !GlassBudget.light.value
-                            )
+                            if (!reduceTransparency) {
+                                lens(
+                                    refractionHeight = 6f.dp.toPx(),
+                                    refractionAmount = size.height / 2f,
+                                    depthEffect = true,
+                                    chromaticAberration = !GlassBudget.light.value
+                                )
+                            }
                         },
                     )
                     .pointerInput(scope) {

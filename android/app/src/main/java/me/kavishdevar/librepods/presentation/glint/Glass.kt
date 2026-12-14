@@ -157,28 +157,40 @@ fun smoothRectPath(rect: Rect, radius: Float, smoothing: Float = me.kavishdevar.
     if (k.radius <= 0.01f) return Path().apply { addRect(rect) }
     if (smoothing <= 0f) return roundRectPath(rect, radius)
     val path = Path()
-    // Corners clockwise from the top right, each as (where it starts, along-edge, inward).
-    val corners = listOf(
-        Triple(Offset(rect.right - k.p, rect.top), Offset(1f, 0f), Offset(0f, 1f)),
-        Triple(Offset(rect.right, rect.bottom - k.p), Offset(0f, 1f), Offset(-1f, 0f)),
-        Triple(Offset(rect.left + k.p, rect.bottom), Offset(-1f, 0f), Offset(0f, -1f)),
-        Triple(Offset(rect.left, rect.top + k.p), Offset(0f, -1f), Offset(1f, 0f)),
-    )
-    val edgeDeg = floatArrayOf(0f, 90f, 180f, 270f)
+    val x1 = k.a + k.b + k.c
+    val qx = x1 + k.arcLen
+    val qy = k.d + k.arcLen
     path.moveTo(rect.left + k.p, rect.top)
-    corners.forEachIndexed { i, (o, e1, e2) ->
-        fun at(u: Float, v: Float) = Offset(o.x + e1.x * u + e2.x * v, o.y + e1.y * u + e2.y * v)
-        val s = at(0f, 0f)
-        path.lineTo(s.x, s.y)
-        val x1 = k.a + k.b + k.c
-        val h1 = at(k.a, 0f); val h2 = at(k.a + k.b, 0f); val m1 = at(x1, k.d)
-        path.cubicTo(h1.x, h1.y, h2.x, h2.y, m1.x, m1.y)
+    for (i in 0 until 4) {
+        val ox: Float
+        val oy: Float
+        val e1x: Float
+        val e1y: Float
+        val e2x: Float
+        val e2y: Float
+        val edgeDeg: Float
+        when (i) {
+            0 -> { ox = rect.right - k.p; oy = rect.top; e1x = 1f; e1y = 0f; e2x = 0f; e2y = 1f; edgeDeg = 0f }
+            1 -> { ox = rect.right; oy = rect.bottom - k.p; e1x = 0f; e1y = 1f; e2x = -1f; e2y = 0f; edgeDeg = 90f }
+            2 -> { ox = rect.left + k.p; oy = rect.bottom; e1x = -1f; e1y = 0f; e2x = 0f; e2y = -1f; edgeDeg = 180f }
+            else -> { ox = rect.left; oy = rect.top + k.p; e1x = 0f; e1y = -1f; e2x = 1f; e2y = 0f; edgeDeg = 270f }
+        }
+        path.lineTo(ox, oy)
+        path.cubicTo(
+            ox + e1x * k.a, oy + e1y * k.a,
+            ox + e1x * (k.a + k.b), oy + e1y * (k.a + k.b),
+            ox + e1x * x1 + e2x * k.d, oy + e1y * x1 + e2y * k.d,
+        )
         // The circle in the middle: its centre sits one radius in from both edges.
-        val centre = at(k.p - k.radius, k.radius)
-        path.arcTo(Rect(centre, k.radius), edgeDeg[i] + k.startDeg, k.arcDeg, false)
-        val qx = x1 + k.arcLen; val qy = k.d + k.arcLen
-        val h3 = at(qx + k.d, qy + k.c); val h4 = at(qx + k.d, qy + k.b + k.c); val e = at(qx + k.d, qy + x1)
-        path.cubicTo(h3.x, h3.y, h4.x, h4.y, e.x, e.y)
+        val cx = ox + e1x * (k.p - k.radius) + e2x * k.radius
+        val cy = oy + e1y * (k.p - k.radius) + e2y * k.radius
+        path.arcTo(Rect(cx - k.radius, cy - k.radius, cx + k.radius, cy + k.radius), edgeDeg + k.startDeg, k.arcDeg, false)
+        val u3 = qx + k.d
+        path.cubicTo(
+            ox + e1x * u3 + e2x * (qy + k.c), oy + e1y * u3 + e2y * (qy + k.c),
+            ox + e1x * u3 + e2x * (qy + k.b + k.c), oy + e1y * u3 + e2y * (qy + k.b + k.c),
+            ox + e1x * u3 + e2x * (qy + x1), oy + e1y * u3 + e2y * (qy + x1),
+        )
     }
     path.close()
     return path
@@ -345,6 +357,10 @@ fun rimAxis(bounds: Rect, swingDegrees: Float): Pair<Offset, Offset> {
         Offset(c.x + kotlin.math.sin(a) * reach, c.y + kotlin.math.cos(a) * reach)
 }
 
+private val floatingShadowPaint = ThreadLocal.withInitial {
+    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+}
+
 /**
  * Two-layer elevation shadow drawn straight onto the canvas, for shapes whose bounds animate
  * every frame. Where the system blur is active it clears these pixels inside the shape, so
@@ -355,12 +371,14 @@ fun DrawScope.drawFloatingShadow(rect: Rect, cornerRadius: Float, fill: Color, d
     val a = strength.coerceIn(0f, 1f)
     val k = (if (dark) 1.35f else 1f) * a
     drawIntoCanvas { canvas ->
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = fill.copy(alpha = a).toArgb() }
+        val paint = floatingShadowPaint.get()!!
+        paint.color = fill.copy(alpha = a).toArgb()
         val native = canvas.nativeCanvas
         paint.setShadowLayer(30f * density, 0f, 12f * density, Color.Black.copy(alpha = 0.22f * k).toArgb())
         native.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, cornerRadius, cornerRadius, paint)
         paint.setShadowLayer(3f * density, 0f, 1.5f * density, Color.Black.copy(alpha = 0.12f * k).toArgb())
         native.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, cornerRadius, cornerRadius, paint)
+        paint.clearShadowLayer()
     }
 }
 

@@ -342,7 +342,8 @@ object NowPlaying {
         }
         // Show the change straight away; the real state follows within a moment.
         _state.value = _state.value.copy(playing = !playing)
-        main.postDelayed({ if (current == null) _state.value = _state.value.copy(playing = audioActive(context)) }, 900)
+        val appCtx = context.applicationContext
+        main.postDelayed({ if (current == null) _state.value = _state.value.copy(playing = audioActive(appCtx)) }, 900)
     }
 
     /**

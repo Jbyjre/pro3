@@ -101,9 +101,9 @@ class AirPodsQSService : TileService() {
         super.onStartListening()
         Log.d("AirPodsQSService", "onStartListening")
 
-        DeviceChoice.load(this)
+        val chosen = DeviceChoice.load(this)
         val service = ServiceManager.getService()
-        isAirPodsConnected = BluetoothConnectionManager.aacpSocket?.isConnected == true
+        isAirPodsConnected = chosen.isAirPods && BluetoothConnectionManager.aacpSocket?.isConnected == true
         currentAncMode = CommandFeedback.pending ?: service?.getANC() ?: (NoiseControlMode.OFF.ordinal + 1)
 
         if (currentAncMode == NoiseControlMode.OFF.ordinal + 1 && !isOffModeEnabled()) {
@@ -279,7 +279,13 @@ class AirPodsQSService : TileService() {
     }
 
     private fun isOffModeEnabled(): Boolean {
-        return sharedPreferences.getBoolean("off_listening_mode", true)
+        val liveByte = ServiceManager.getService()?.aacpManager?.controlCommandStatusList?.find {
+            it.identifier == AACPManager.Companion.ControlCommandIdentifiers.ALLOW_OFF_OPTION
+        }?.value?.firstOrNull()
+        return me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget.resolveAllowOff(
+            liveByte,
+            sharedPreferences.getBoolean("off_listening_mode", true),
+        )
     }
 
     private fun getAvailableModes(): List<Int> =

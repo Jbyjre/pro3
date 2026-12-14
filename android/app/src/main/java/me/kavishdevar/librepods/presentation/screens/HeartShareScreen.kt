@@ -121,7 +121,6 @@ fun HeartShareScreen() {
     var copiedCode by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
     val now by me.kavishdevar.librepods.presentation.glint.rememberNow(5_000)
-    val clipboard = LocalClipboardManager.current
 
     androidx.compose.runtime.LaunchedEffect(jwr) {
         if (jwr) HeartLocal.ensureRunning(context)
@@ -220,7 +219,8 @@ fun HeartShareScreen() {
                             }
                         }.padding(vertical = 6.dp))
                         Text(if (copiedCode) "Copied" else "Copy code", style = action, modifier = Modifier.clickable {
-                            clipboard.setText(AnnotatedString(code))
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Pairing code", code))
                             copiedCode = true
                         }.padding(vertical = 6.dp))
                         Text(

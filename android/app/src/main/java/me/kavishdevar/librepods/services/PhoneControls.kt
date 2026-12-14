@@ -106,13 +106,31 @@ object PhoneControls {
 
     fun hasTorch(c: Context): Boolean = torchCamera(c) != null
 
+    private val probeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pro-torch-probe").apply { isDaemon = true }
+    }
+
     /** Starts following the torch (ref-counted so observers don't clobber each other). */
     @Synchronized
     fun watchTorch(c: Context) {
         val app = c.applicationContext
         val cm = app.getSystemService(CameraManager::class.java) ?: return
-        val id = torchCamera(app) ?: return
         torchWatchCount++
+        if (torchIdResolved) {
+            val id = torchId ?: return
+            attachTorchCallbackLocked(cm, id)
+        } else {
+            // Avoid synchronous cameraserver binder IPCs on the main thread during Phone tab open.
+            probeExecutor.execute {
+                val id = torchCamera(app) ?: return@execute
+                synchronized(this@PhoneControls) {
+                    if (torchWatchCount > 0) attachTorchCallbackLocked(cm, id)
+                }
+            }
+        }
+    }
+
+    private fun attachTorchCallbackLocked(cm: CameraManager, id: String) {
         if (torchCallback != null) {
             if (_torch.value && _torchMaxLevel.value > 1) {
                 runCatching { cm.getTorchStrengthLevel(id) }.getOrNull()

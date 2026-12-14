@@ -644,7 +644,7 @@ fun StyledSlider(
                                         .then(momentumAnimation.modifier)
                                         .drawBackdrop(
                                             rememberCombinedBackdrop(backdrop, sliderBackdrop),
-                                            { RoundedCornerShape(28.dp) },
+                                            remember { { RoundedCornerShape(28.dp) } },
                                             highlight = {
                                                 val progress = momentumAnimation.progress
                                                 GlintLight.rim(progress)
@@ -684,13 +684,15 @@ fun StyledSlider(
                                             },
                                             effects = {
                                                 val progress = momentumAnimation.progress
-                                                blur(8f.dp.toPx() * (1f - progress))
-                                                lens(
-                                                    refractionHeight = 6f.dp.toPx() * progress,
-                                                    refractionAmount = size.height / 2f * progress,
-                                                    depthEffect = true,
-                                                    chromaticAberration = !GlassBudget.light.value
-                                                )
+                                                if (progress > 0.001f) {
+                                                    blur(8f.dp.toPx() * (1f - progress))
+                                                    lens(
+                                                        refractionHeight = 6f.dp.toPx() * progress,
+                                                        refractionAmount = size.height / 2f * progress,
+                                                        depthEffect = true,
+                                                        chromaticAberration = !GlassBudget.light.value
+                                                    )
+                                                }
                                             }
                                         )
                                 } else {

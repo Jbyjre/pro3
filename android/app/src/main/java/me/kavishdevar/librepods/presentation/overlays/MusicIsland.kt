@@ -532,7 +532,7 @@ private fun SongBar(track: NowPlaying.Track, content: Color, secondary: Color, a
             )
             return@Row
         }
-        val at = drag?.let { (it * track.durationMs).toLong() } ?: pos!!
+        val at = drag?.let { (it * track.durationMs).toLong() } ?: pos
         Text(NowPlaying.clock(at), style = timeStyle, maxLines = 1, modifier = Modifier.width(44.dp))
         var widthPx by remember { mutableFloatStateOf(1f) }
         Canvas(

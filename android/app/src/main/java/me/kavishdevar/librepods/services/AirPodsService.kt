@@ -934,6 +934,19 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         val enabled = sharedPreferences.getBoolean(SmartAudioRules.PREF_CALL_TRANSPARENCY, true)
         val ears = earDetectionNotification.status
         val currentMode = CommandFeedback.pending ?: ancNotification.status
+        val handedOff = SmartAudioRules.handoffOneBudToCall(
+            callTransparencyEnabled = enabled,
+            modeBeforeOneBud = modeBeforeOneBud,
+            modeChangedManuallyDuringOneBud = modeChangedManuallyDuringOneBud,
+            currentMode = currentMode,
+        )
+        if (handedOff != null) {
+            modeBeforeCall = handedOff
+            modeChangedManuallyDuringCall = false
+            modeBeforeOneBud = null
+            modeChangedManuallyDuringOneBud = false
+            return
+        }
         if (SmartAudioRules.shouldSwitchToCallTransparency(
                 enabled = enabled,
                 currentMode = currentMode,
@@ -958,13 +971,25 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         modeChangedManuallyDuringCall = false
         if (!airPodsChosen() || BluetoothConnectionManager.aacpSocket?.isConnected != true) return
         val currentMode = CommandFeedback.pending ?: ancNotification.status
-        if (SmartAudioRules.shouldRestoreTemporaryMode(saved, currentMode, manuallyChanged)) {
-            lastAutoSentListeningMode = saved
-            aacpManager.sendControlCommand(
-                AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
-                saved,
+        if (!SmartAudioRules.shouldRestoreTemporaryMode(saved, currentMode, manuallyChanged)) return
+        val ears = earDetectionNotification.status
+        val oneBudEnabled = sharedPreferences.getBoolean(SmartAudioRules.PREF_ONE_BUD_TRANSPARENCY, false)
+        if (SmartAudioRules.shouldReturnCallModeToOneBud(
+                oneBudTransparencyEnabled = oneBudEnabled,
+                savedMode = saved,
+                leftInEar = ears.getOrNull(0) == 0x00.toByte(),
+                rightInEar = ears.getOrNull(1) == 0x00.toByte(),
             )
+        ) {
+            modeBeforeOneBud = saved
+            modeChangedManuallyDuringOneBud = false
+            return
         }
+        lastAutoSentListeningMode = saved
+        aacpManager.sendControlCommand(
+            AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
+            saved,
+        )
     }
 
     private fun airPodsChosen(): Boolean = DeviceChoice.followsAirPods(this)
@@ -1598,10 +1623,14 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 MediaController.cancelConversationDucking(restoreVolume = true)
                 modeBeforeOneBud = null
                 modeChangedManuallyDuringOneBud = false
+            } else if (voiceActive && modeBeforeCall == null && BluetoothConnectionManager.aacpSocket?.isConnected == true) {
+                // Inserted a bud while already on a call: apply Call Auto-Transparency now.
+                onCallAudioStarted()
             } else if (!voiceActive && modeBeforeCall == null && BluetoothConnectionManager.aacpSocket?.isConnected == true) {
                 val oneBudEnabled = sharedPreferences.getBoolean(SmartAudioRules.PREF_ONE_BUD_TRANSPARENCY, false)
                 val currentMode = CommandFeedback.pending ?: ancNotification.status
-                if (modeBeforeOneBud == null && SmartAudioRules.shouldSwitchToSingleBudTransparency(
+                val savedOneBud = modeBeforeOneBud
+                if (savedOneBud == null && SmartAudioRules.shouldSwitchToSingleBudTransparency(
                         enabled = oneBudEnabled,
                         currentMode = currentMode,
                         prevBothInEar = inEarData == listOf(true, true),
@@ -1616,16 +1645,15 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                         AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
                         SmartAudioRules.MODE_TRANSPARENCY,
                     )
-                } else if (modeBeforeOneBud != null && after == listOf(true, true)) {
-                    val saved = modeBeforeOneBud
+                } else if (savedOneBud != null && after == listOf(true, true)) {
                     val manual = modeChangedManuallyDuringOneBud
                     modeBeforeOneBud = null
                     modeChangedManuallyDuringOneBud = false
-                    if (SmartAudioRules.shouldRestoreTemporaryMode(saved, currentMode, manual)) {
-                        lastAutoSentListeningMode = saved
+                    if (SmartAudioRules.shouldRestoreTemporaryMode(savedOneBud, currentMode, manual)) {
+                        lastAutoSentListeningMode = savedOneBud
                         aacpManager.sendControlCommand(
                             AACPManager.Companion.ControlCommandIdentifiers.LISTENING_MODE.value,
-                            saved!!,
+                            savedOneBud,
                         )
                     }
                 }
@@ -1718,7 +1746,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                         BluetoothProfile.EXTRA_PREVIOUS_STATE, BluetoothProfile.STATE_DISCONNECTED
                     )
                     val changedDevice =
-                        intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
 
                     Log.d(
                         "MediaController",
@@ -3558,16 +3586,15 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                     IslandType.CONNECTED
                 )
 
-                CoroutineScope(Dispatchers.IO).launch {
+                serviceScope.launch(Dispatchers.IO) {
                     delay(500) // a2dp takes time, and so does taking control + AirPods pause it for no reason after connecting
                     if (takingOverFor == "music") {
                         Log.d(TAG, "Resuming music after taking control")
                         MediaController.sendPlay(replayWhenPaused = true)
                     } else if (startHeadTrackingAgain) {
                         Log.d(TAG, "Starting head tracking again after taking control")
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            startHeadTracking()
-                        }, 500)
+                        delay(500)
+                        kotlinx.coroutines.withContext(Dispatchers.Main) { startHeadTracking() }
                     }
                     delay(1000) // should ideally have a callback when it's taken over because for some reason android doesn't dispatch when it's paused
                     if (takingOverFor == "music") {

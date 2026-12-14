@@ -146,13 +146,38 @@ fun ConnectionStatusPanel(
         )
     }
 
+    val reduceMotion = rememberReduceMotion()
+    val reduceTransparency = rememberReduceTransparency()
+    val plan by me.kavishdevar.librepods.services.PowerPlan.level.collectAsState()
+    val cachedPath = remember { androidx.compose.ui.graphics.Path() }
+    val cachedSize = remember { object { var value = androidx.compose.ui.geometry.Size.Unspecified } }
+
     Column(
         modifier
             .fillMaxWidth()
             .drawBehind {
                 val r = 34.dp.toPx()
                 val rect = Rect(Offset.Zero, size)
-                drawGlass(roundRectPath(rect, r), rect, r, look, lightState.value, blur = null, blurredElsewhere = true)
+                if (cachedSize.value != size) {
+                    cachedPath.reset()
+                    cachedPath.addRoundRect(
+                        androidx.compose.ui.geometry.RoundRect(
+                            rect,
+                            androidx.compose.ui.geometry.CornerRadius(r.coerceAtMost(rect.minDimension / 2f))
+                        )
+                    )
+                    cachedSize.value = size
+                }
+                drawGlass(
+                    cachedPath,
+                    rect,
+                    r,
+                    look,
+                    lightState.value,
+                    blur = null,
+                    blurredElsewhere = true,
+                    solid = reduceTransparency,
+                )
             }
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -162,9 +187,10 @@ fun ConnectionStatusPanel(
         // On the stage: it turns with the tilt, catches the light, sits on a soft shadow, and a
         // finger can turn it.
         Box(Modifier.size(width = 146.dp, height = 96.dp), contentAlignment = Alignment.Center) {
-            // Only animate while busy: an infinite animation asks for a new frame every refresh
-            // for as long as it exists, and this panel can sit on screen for minutes.
-            val pulse: androidx.compose.runtime.State<Float> = if (panel.busy) {
+            // Only animate while busy and allowed: an infinite animation asks for a new frame every
+            // refresh for as long as it exists, and this panel can sit on screen for minutes.
+            val shouldPulse = panel.busy && !reduceMotion && plan != me.kavishdevar.librepods.services.PowerPlan.Level.Saver
+            val pulse: androidx.compose.runtime.State<Float> = if (shouldPulse) {
                 rememberInfiniteTransition(label = "pulse").animateFloat(
                     0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse"
                 )
@@ -176,7 +202,7 @@ fun ConnectionStatusPanel(
                     modifier = Modifier
                         .requiredSize(150.dp)
                         .offset(y = 6.dp)
-                        .graphicsLayer { alpha = if (panel.busy) 0.45f + 0.55f * pulse.value else 1f }
+                        .graphicsLayer { alpha = if (shouldPulse) 0.45f + 0.55f * pulse.value else 1f }
                 )
             }
         }

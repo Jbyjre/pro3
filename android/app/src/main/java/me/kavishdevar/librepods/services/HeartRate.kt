@@ -481,7 +481,7 @@ object HeartInsights {
             val count = end - start + 1
             if (s.timeMs - samples[start].timeMs >= windowMs - 15_000 && count >= minCount) {
                 val avg = sum.toDouble() / count
-                if (best == null || avg > best!!) best = avg
+                val top = best; if (top == null || avg > top) best = avg
             }
         }
         return best?.let { kotlin.math.round(it).toInt() }

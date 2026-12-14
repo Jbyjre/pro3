@@ -264,14 +264,25 @@ class BreathView(context: Context) : View(context) {
         }
 
         // Each side of the moving edge has its own accessible ink; no muddy text scrim or fade.
-        val inkBase = canvas.save()
-        canvas.clipOutPath(sheet)
-        drawWords(canvas, w, h, BreathPalette.BASE_INK, elapsed, tl)
-        canvas.restoreToCount(inkBase)
-        val inkSheet = canvas.save()
-        canvas.clipPath(sheet)
-        drawWords(canvas, w, h, palette.ink, elapsed, tl)
-        canvas.restoreToCount(inkSheet)
+        // Skip the dual clip+text pass whenever the sheet already covers the screen, hasn't
+        // entered yet, or shares the base ink color (identical output, half the Canvas work).
+        val edgeTop = front - kotlin.math.abs(bend)
+        val edgeBottom = front + kotlin.math.abs(bend)
+        when {
+            palette.ink == BreathPalette.BASE_INK -> drawWords(canvas, w, h, palette.ink, elapsed, tl)
+            edgeBottom <= 0f -> drawWords(canvas, w, h, palette.ink, elapsed, tl)
+            edgeTop >= h -> drawWords(canvas, w, h, BreathPalette.BASE_INK, elapsed, tl)
+            else -> {
+                val inkBase = canvas.save()
+                canvas.clipOutPath(sheet)
+                drawWords(canvas, w, h, BreathPalette.BASE_INK, elapsed, tl)
+                canvas.restoreToCount(inkBase)
+                val inkSheet = canvas.save()
+                canvas.clipPath(sheet)
+                drawWords(canvas, w, h, palette.ink, elapsed, tl)
+                canvas.restoreToCount(inkSheet)
+            }
+        }
         val progressBarY = progressY(h, d)
         drawProgress(canvas, w, progressBarY, t, d, if (front + bend < progressBarY) palette.ink else BreathPalette.BASE_INK)
         canvas.restoreToCount(content)
@@ -371,7 +382,7 @@ class BreathView(context: Context) : View(context) {
         val first = ((if (compact) 0.46f else 0.41f) * h - (lines - 1) * lineHeight * 0.5f)
             .coerceAtLeast(paddingTop + size)
         prewarmW = w.roundToInt(); prewarmH = h.roundToInt(); prewarmPad = padSignature()
-        return Words(size, noteSize, margin, first, lineHeight, inLines, outLines, saying.inNote, saying.outNote, size * 0.20f)
+        return Words(size, noteSize, margin, first, lineHeight, inLines, outLines, saying.inNote.uppercase(), saying.outNote.uppercase(), size * 0.20f)
     }
 
     private fun drawWords(canvas: Canvas, w: Float, h: Float, ink: Int, elapsed: Long, tl: BreathTimeline) {
@@ -402,11 +413,11 @@ class BreathView(context: Context) : View(context) {
         if (layout.inNote.isNotBlank()) {
             val rise = if (noteStays) inNote.rise else inNote.rise + leaving.rise
             val alpha = if (noteStays) inNote.alpha else inNote.alpha * leaving.alpha
-            drawLine(canvas, layout.inNote.uppercase(), layout.margin, noteY + rise * layout.lineHeight, alpha * NOTE_ALPHA)
+            drawLine(canvas, layout.inNote, layout.margin, noteY + rise * layout.lineHeight, alpha * NOTE_ALPHA)
         }
         if (showOut && !noteStays && layout.outNote.isNotBlank()) {
             val outNote = tl.arriving(elapsed, BreathTimeline.Phase.Out, BreathTimeline.NOTE_DELAY_MS)
-            drawLine(canvas, layout.outNote.uppercase(), layout.margin, noteY + outNote.rise * layout.lineHeight, outNote.alpha * NOTE_ALPHA)
+            drawLine(canvas, layout.outNote, layout.margin, noteY + outNote.rise * layout.lineHeight, outNote.alpha * NOTE_ALPHA)
         }
         if (options.showAppName && destination.isNotBlank()) {
             val available = (width - layout.margin - maxOf(paddingRight.toFloat(), layout.margin)).coerceAtLeast(1f)

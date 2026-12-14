@@ -222,11 +222,13 @@ object MediaController {
 
     @Synchronized
     fun getMusicActive(): Boolean {
+        if (!this::audioManager.isInitialized) return false
         return audioManager.isMusicActive
     }
 
     @Synchronized
     fun sendPlayPause() {
+        if (!this::audioManager.isInitialized) return
         if (audioManager.isMusicActive) {
             Log.d("MediaController", "Sending pause because music is active")
             sendPause()
@@ -293,6 +295,7 @@ object MediaController {
 
     @Synchronized
     fun sendPreviousTrack() {
+        if (!this::audioManager.isInitialized) return
         Log.d("MediaController", "Sending previous track")
         audioManager.dispatchMediaKeyEvent(
             KeyEvent(
@@ -311,6 +314,7 @@ object MediaController {
 
     @Synchronized
     fun sendNextTrack() {
+        if (!this::audioManager.isInitialized) return
         Log.d("MediaController", "Sending next track")
         audioManager.dispatchMediaKeyEvent(
             KeyEvent(
@@ -564,7 +568,8 @@ object MediaController {
         if (!youChangedIt && now != cappedStart) smoothVolumeTransition(now, cappedStart)
         val resumeConversation = pausedForConversation
         pausedForConversation = false
-        if (resumeConversation && !isVoiceOrCallActive()) sendPlay(force = true)
+        val budsWorn = ServiceManager.getService()?.isAnyBudInEar() ?: true
+        if (resumeConversation && budsWorn && !isVoiceOrCallActive()) sendPlay(force = true)
         initialVolume = null
         duckedTo = null
         volumeChangedByRamp = false
@@ -586,7 +591,7 @@ object MediaController {
         return target.coerceAtMost(cap).coerceIn(0, max)
     }
 
-    /** One volume step at a time on [ConversationTiming.rampDelays]; a new ramp replaces one in progress. */
+    /** One volume step at a time on [ConversationTiming.rampDelays]; yields immediately if the user changes volume mid-ramp. */
     private fun smoothVolumeTransition(fromVolume: Int, toVolume: Int) {
         Log.d("MediaController", "Smooth volume transition from $fromVolume to $toVolume")
         rampTask?.let { handler.removeCallbacks(it) }
@@ -594,6 +599,7 @@ object MediaController {
         if (delays.isEmpty()) { rampTask = null; return }
         val step = if (fromVolume < toVolume) 1 else -1
         var currentVolume = fromVolume
+        var expectedVolume = fromVolume
         var i = 0
         val task = object : Runnable {
             override fun run() {
@@ -604,9 +610,15 @@ object MediaController {
                         return
                     }
                     val before = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(currentVolume)
+                    if (i > 0 && ConversationTiming.shouldAbortRamp(expectedVolume, before)) {
+                        Log.d("MediaController", "User changed volume mid-ramp (expected $expectedVolume, actual $before); yielding")
+                        rampTask = null
+                        return
+                    }
                     currentVolume += step
                     runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) }
                     val after = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(currentVolume)
+                    expectedVolume = after
                     if (after != before) volumeChangedByRamp = true
                     if (currentVolume == toVolume || i + 1 >= delays.size) {
                         rampTask = null

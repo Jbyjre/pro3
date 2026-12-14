@@ -69,7 +69,7 @@ class NoiseControlWidget : AppWidgetProvider() {
                 service != null &&
                 BluetoothConnectionManager.aacpSocket?.isConnected == true
 
-            if (!connected || service == null) {
+            if (service == null || !connected) {
                 if (service != null && DeviceChoice.followsAirPods(context)) {
                     service.retryConnectionNow()
                 } else {
@@ -103,6 +103,10 @@ class NoiseControlWidget : AppWidgetProvider() {
         const val ACTION_SET_ANC_MODE = "ACTION_SET_ANC_MODE"
         const val EXTRA_ANC_MODE = "ANC_MODE"
 
+        /** Live AirPods ALLOW_OFF_OPTION wins when known; falls back to saved preference otherwise. */
+        internal fun resolveAllowOff(liveByte: Byte?, prefDefault: Boolean): Boolean =
+            if (liveByte != null) liveByte == 0x01.toByte() else prefDefault
+
         fun currentState(context: Context): RenderState {
             val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
             val service = ServiceManager.getService()
@@ -114,8 +118,10 @@ class NoiseControlWidget : AppWidgetProvider() {
             val allowOffValue = service?.aacpManager?.controlCommandStatusList?.find {
                 it.identifier == AACPManager.Companion.ControlCommandIdentifiers.ALLOW_OFF_OPTION
             }
-            val allowOff = allowOffValue?.value?.takeIf { it.isNotEmpty() }?.get(0) == 0x01.toByte() ||
-                prefs.getBoolean("off_listening_mode", true)
+            val allowOff = resolveAllowOff(
+                allowOffValue?.value?.firstOrNull(),
+                prefs.getBoolean("off_listening_mode", true),
+            )
             val adaptiveAllowed = service?.supportsAdaptiveAudio() ?: true
             return RenderState(
                 connected = connected,

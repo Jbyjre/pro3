@@ -62,11 +62,11 @@ import me.kavishdevar.librepods.services.AirPodsService
 import me.kavishdevar.librepods.utils.XposedState
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-private var activeServiceConnection: ServiceConnection? = null
-
 //@AndroidEntryPoint
 @ExperimentalMaterial3Api
 class MainActivity : ComponentActivity() {
+    private var activeServiceConnection: ServiceConnection? = null
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -88,19 +88,17 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) me.kavishdevar.librepods.presentation.navigation.AppLinks.handle(intent)
 
         setContent {
-            val sharedPreferences = LocalContext.current.getSharedPreferences("settings", MODE_PRIVATE)
-            val m3eEnabled = remember { mutableStateOf(sharedPreferences.getBoolean("m3e_enabled", false)) }
+            val context = LocalContext.current
+            val sharedPreferences = remember(context) { context.getSharedPreferences("settings", MODE_PRIVATE) }
+            val m3eEnabled = remember(sharedPreferences) { mutableStateOf(sharedPreferences.getBoolean("m3e_enabled", false)) }
 
-            val sharedPreferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
-                when (key) {
-                    "m3e_enabled" -> m3eEnabled.value = sharedPreferences.getBoolean(key, false)
+            DisposableEffect(sharedPreferences) {
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+                    if (key == "m3e_enabled") m3eEnabled.value = prefs.getBoolean(key, false)
                 }
-            }
-
-            DisposableEffect(Unit) {
-                sharedPreferences.registerOnSharedPreferenceChangeListener(sharedPreferenceChangeListener)
+                sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
                 onDispose {
-                    sharedPreferences.unregisterOnSharedPreferenceChangeListener(sharedPreferenceChangeListener)
+                    sharedPreferences.unregisterOnSharedPreferenceChangeListener(listener)
                 }
             }
             ProvideAppearance(this) {
@@ -123,7 +121,12 @@ class MainActivity : ComponentActivity() {
 //                windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSPARENT_BARS_BY_SWIPE
 //                windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
 
-                me.kavishdevar.librepods.presentation.theme.ThemeRevealHost { Main() }
+                me.kavishdevar.librepods.presentation.theme.ThemeRevealHost {
+                    Main(
+                        getActiveConnection = { activeServiceConnection },
+                        setActiveConnection = { activeServiceConnection = it },
+                    )
+                }
             }
             }
         }
@@ -169,9 +172,12 @@ class MainActivity : ComponentActivity() {
 @SuppressLint("MissingPermission", "InlinedApi", "UnspecifiedRegisterReceiverFlag")
 @OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun Main() {
+fun Main(
+    getActiveConnection: () -> ServiceConnection? = { null },
+    setActiveConnection: (ServiceConnection?) -> Unit = {},
+) {
     val context = LocalContext.current
-    val sharedPreferences = context.getSharedPreferences("settings", MODE_PRIVATE)
+    val sharedPreferences = remember(context) { context.getSharedPreferences("settings", MODE_PRIVATE) }
 
     val airPodsService = remember { mutableStateOf<AirPodsService?>(null) }
 
@@ -202,12 +208,18 @@ fun Main() {
         }
     }
 
-    val onboardingComplete = sharedPreferences.getBoolean("onboarding_complete", false)
+    val onboardingComplete = remember(sharedPreferences) {
+        mutableStateOf(sharedPreferences.getBoolean("onboarding_complete", false))
+    }
 
 
     fun bindService() {
-        if (activeServiceConnection != null) return
-        context.startForegroundService(Intent(context, AirPodsService::class.java))
+        if (getActiveConnection() != null) return
+        // Only start the foreground service if it isn't already running; when returning to the app
+        // while AirPodsService is live, bindService alone reconnects without extra onStartCommand IPC.
+        if (me.kavishdevar.librepods.services.ServiceManager.getService() == null) {
+            runCatching { context.startForegroundService(Intent(context, AirPodsService::class.java)) }
+        }
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                 val binder = service as AirPodsService.LocalBinder
@@ -216,7 +228,7 @@ fun Main() {
                 airPodsViewModel.init(
                     service = service,
                     controlRepo = ControlCommandRepository(service.aacpManager),
-                    sharedPreferences = context.getSharedPreferences("settings", MODE_PRIVATE),
+                    sharedPreferences = sharedPreferences,
                     appContext = context.applicationContext
                 )
 
@@ -231,7 +243,7 @@ fun Main() {
                 airPodsService.value = null
             }
         }
-        activeServiceConnection = conn
+        setActiveConnection(conn)
 
         val bound = runCatching {
             context.bindService(
@@ -240,13 +252,13 @@ fun Main() {
                 Context.BIND_AUTO_CREATE
             )
         }.getOrDefault(false)
-        if (!bound) activeServiceConnection = null
+        if (!bound) setActiveConnection(null)
     }
 
     // Bind each time the screen starts (MainActivity unbinds in onStop), instead of on every
     // recomposition as before, so the screen never holds a stale service after a restart.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, onboardingComplete) {
+    DisposableEffect(lifecycleOwner, onboardingComplete.value) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             // Read the flag fresh: after first-run setup finishes, this screen instance must
             // still re-bind when the app comes back to the front.
@@ -259,9 +271,10 @@ fun Main() {
     }
 
     NavigationRoot(
-        showOnboarding = !onboardingComplete,
+        showOnboarding = !onboardingComplete.value,
         onboardingComplete = {
             sharedPreferences.edit { putBoolean("onboarding_complete", true) }
+            onboardingComplete.value = true
             bindService()
         },
         airPodsViewModel = airPodsViewModel

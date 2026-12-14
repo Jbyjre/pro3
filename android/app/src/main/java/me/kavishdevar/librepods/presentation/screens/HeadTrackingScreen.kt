@@ -292,6 +292,8 @@ private fun Plot() {
         // Blue and orange: distinct for every kind of colour vision, readable in light and dark.
         val horizontalColor = if (darkTheme) Color(0xFF3987E5) else Color(0xFF2A78D6)
         val verticalColor = if (darkTheme) Color(0xFFD95926) else Color(0xFFEB6834)
+        val axisPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT } }
+        val legendPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.LEFT } }
 
         Box(
             modifier = Modifier
@@ -358,40 +360,26 @@ private fun Plot() {
                     }
                 }
 
+                val textColor = if (darkTheme) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                val textSizePx = 12.sp.toPx()
                 drawContext.canvas.nativeCanvas.apply {
-                    val paint = Paint().apply {
-                        color = if (darkTheme) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                        textSize = 12.sp.toPx()
-                        textAlign = Paint.Align.RIGHT
-                    }
-
-                    drawText("${maxAbs.toInt()}", 30.dp.toPx(), 20.dp.toPx(), paint)
-                    drawText("0", 30.dp.toPx(), height/2, paint)
-                    drawText("-${maxAbs.toInt()}", 30.dp.toPx(), height - 10.dp.toPx(), paint)
+                    axisPaint.color = textColor
+                    axisPaint.textSize = textSizePx
+                    drawText("${maxAbs.toInt()}", 30.dp.toPx(), 20.dp.toPx(), axisPaint)
+                    drawText("0", 30.dp.toPx(), height/2, axisPaint)
+                    drawText("-${maxAbs.toInt()}", 30.dp.toPx(), height - 10.dp.toPx(), axisPaint)
                 }
 
                 val legendY = 15.dp.toPx()
                 val textOffsetY = legendY + 5.dp.toPx() / 2
+                legendPaint.color = textColor
+                legendPaint.textSize = textSizePx
 
                 drawCircle(horizontalColor, 5.dp.toPx(), Offset(width - 150.dp.toPx(), legendY))
-                drawContext.canvas.nativeCanvas.apply {
-                    val paint = Paint().apply {
-                        color = if (darkTheme) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                        textSize = 12.sp.toPx()
-                        textAlign = Paint.Align.LEFT
-                    }
-                    drawText("Horizontal", width - 140.dp.toPx(), textOffsetY, paint)
-                }
+                drawContext.canvas.nativeCanvas.drawText("Horizontal", width - 140.dp.toPx(), textOffsetY, legendPaint)
 
                 drawCircle(verticalColor, 5.dp.toPx(), Offset(width - 70.dp.toPx(), legendY))
-                drawContext.canvas.nativeCanvas.apply {
-                    val paint = Paint().apply {
-                        color = if (darkTheme) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                        textSize = 12.sp.toPx()
-                        textAlign = Paint.Align.LEFT
-                    }
-                    drawText("Vertical", width - 60.dp.toPx(), textOffsetY, paint)
-                }
+                drawContext.canvas.nativeCanvas.drawText("Vertical", width - 60.dp.toPx(), textOffsetY, legendPaint)
             }
         }
     }

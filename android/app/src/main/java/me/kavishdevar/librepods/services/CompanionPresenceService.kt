@@ -32,6 +32,7 @@ import me.kavishdevar.librepods.utils.CompanionLink
  */
 class CompanionPresenceService : CompanionDeviceService() {
 
+    @Deprecated("Replaced by onDevicePresenceEvent on Android 16+")
     override fun onDeviceAppeared(associationInfo: AssociationInfo) {
         wake(associationInfo.deviceMacAddress?.toString())
     }

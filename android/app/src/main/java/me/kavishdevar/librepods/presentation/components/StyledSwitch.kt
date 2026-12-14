@@ -208,7 +208,7 @@ fun StyledSwitch(
                 ) else Modifier)
                 .drawBackdrop(
                     rememberCombinedBackdrop(backdrop, switchBackdrop),
-                    { RoundedCornerShape(thumbHeight / 2) },
+                    remember(thumbHeight) { { RoundedCornerShape(thumbHeight / 2) } },
                     highlight = {
                         val progress = progressAnimation.value
                         GlintLight.rim(progress)
@@ -228,17 +228,8 @@ fun StyledSwitch(
                         scaleY = scale
                     },
                     onDrawBackdrop = { drawScope ->
-                        drawIntoCanvas { canvas ->
-                            canvas.save()
-                            canvas.drawRect(
-                                left = 0f,
-                                top = 0f,
-                                right = size.width,
-                                bottom = size.height,
-                                paint = Paint().apply {
-                                    color = if (isDarkTheme) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
-                                }
-                            )
+                        if (progressAnimation.value > 0.001f) {
+                            drawRect(if (isDarkTheme) Color(0xFF1C1C1E) else Color(0xFFF2F2F7))
                             scale(0.7f) {
                                 drawScope()
                             }
@@ -246,40 +237,43 @@ fun StyledSwitch(
                     },
                     onDrawSurface = {
                         val progress = progressAnimation.value.fastCoerceIn(0f, 1f)
+                        if (progress > 0.001f) {
+                            val shape = RoundedCornerShape(thumbHeight / 2)
+                            val outline = shape.createOutline(size, layoutDirection, this)
+                            val innerShadowOffset = 4f.dp.toPx()
+                            val innerShadowBlurRadius = 4f.dp.toPx()
 
-                        val shape = RoundedCornerShape(thumbHeight / 2)
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        val innerShadowOffset = 4f.dp.toPx()
-                        val innerShadowBlurRadius = 4f.dp.toPx()
-
-                        innerShadowLayer.alpha = progress
-                        innerShadowLayer.renderEffect =
-                            BlurEffect(
-                                innerShadowBlurRadius,
-                                innerShadowBlurRadius,
-                                TileMode.Decal
-                            )
-                        innerShadowLayer.record {
-                            drawOutline(outline, Color.Black.copy(0.2f))
-                            translate(0f, innerShadowOffset) {
-                                drawOutline(
-                                    outline,
-                                    Color.Transparent,
-                                    blendMode = BlendMode.Clear
+                            innerShadowLayer.alpha = progress
+                            innerShadowLayer.renderEffect =
+                                BlurEffect(
+                                    innerShadowBlurRadius,
+                                    innerShadowBlurRadius,
+                                    TileMode.Decal
                                 )
+                            innerShadowLayer.record {
+                                drawOutline(outline, Color.Black.copy(0.2f))
+                                translate(0f, innerShadowOffset) {
+                                    drawOutline(
+                                        outline,
+                                        Color.Transparent,
+                                        blendMode = BlendMode.Clear
+                                    )
+                                }
                             }
+                            drawLayer(innerShadowLayer)
                         }
-                        drawLayer(innerShadowLayer)
 
                         drawRect(Color.White.copy(1f - progress))
                     },
                     effects = {
-                        lens(
-                            refractionHeight = 6f.dp.toPx(),
-                            refractionAmount = size.height / 2f,
-                            depthEffect = true,
-                            chromaticAberration = !GlassBudget.light.value
-                        )
+                        if (progressAnimation.value > 0.001f) {
+                            lens(
+                                refractionHeight = 6f.dp.toPx(),
+                                refractionAmount = size.height / 2f,
+                                depthEffect = true,
+                                chromaticAberration = !GlassBudget.light.value
+                            )
+                        }
                     }
                 )
                 .width(thumbWidth)

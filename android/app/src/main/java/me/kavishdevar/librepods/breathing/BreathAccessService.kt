@@ -557,8 +557,8 @@ class BreathAccessService : AccessibilityService() {
         val navBottom = tappable.bottom
         val full = bounds == null || (navLeft == 0 && navRight == 0 && navBottom == 0)
         return WindowManager.LayoutParams(
-            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds!!.width() - navLeft - navRight).coerceAtLeast(1),
-            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds!!.height() - navBottom).coerceAtLeast(1),
+            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds.width() - navLeft - navRight).coerceAtLeast(1),
+            if (full) WindowManager.LayoutParams.MATCH_PARENT else (bounds.height() - navBottom).coerceAtLeast(1),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,

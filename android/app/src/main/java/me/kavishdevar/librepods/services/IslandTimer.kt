@@ -372,8 +372,9 @@ object IslandTimer {
             }
         }.onFailure { Log.w(TAG, "Couldn't play the alarm sound", it) }.getOrNull() else null
         runCatching {
+            val vibAttrs = android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_ALARM)
             c.getSystemService(VibratorManager::class.java)?.defaultVibrator
-                ?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 450, 350, 450, 900), 0))
+                ?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 450, 350, 450, 900), 0), vibAttrs)
         }
     }
 

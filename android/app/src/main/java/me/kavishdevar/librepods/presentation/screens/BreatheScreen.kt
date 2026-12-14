@@ -92,15 +92,18 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
     }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(prefs, owner) {
-        fun refresh() {
+        fun refreshPrefs() {
             appearance = BreathPrefs.options(context)
             selected = BreathPrefs.selected(context).size
+        }
+        fun refreshOnResume() {
+            refreshPrefs()
             allowed = BreathAccess.enabled(context)
             resumeTick++
         }
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refresh() }
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshPrefs() }
         val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
-            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { refresh() }
+            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { refreshOnResume() }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         owner.lifecycle.addObserver(observer)

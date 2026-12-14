@@ -220,6 +220,36 @@ object SmartAudioRules {
     }
 
     /**
+     * When a phone/VoIP call starts while One-Bud Auto-Transparency already saved [modeBeforeOneBud],
+     * hand that saved mode over to call-transparency so ending the call (even after putting the
+     * second bud back in) restores the original mode instead of leaving it orphaned.
+     */
+    fun handoffOneBudToCall(
+        callTransparencyEnabled: Boolean,
+        modeBeforeOneBud: Int?,
+        modeChangedManuallyDuringOneBud: Boolean,
+        currentMode: Int?,
+    ): Int? {
+        if (!callTransparencyEnabled || modeBeforeOneBud == null || modeChangedManuallyDuringOneBud) return null
+        return if (currentMode == null || currentMode == MODE_TRANSPARENCY) modeBeforeOneBud else null
+    }
+
+    /**
+     * When a call ends while the user is still wearing only one bud and One-Bud Auto-Transparency
+     * is enabled, hand [savedMode] (when ANC) back to One-Bud tracking instead of re-enabling ANC
+     * on a single bud prematurely.
+     */
+    fun shouldReturnCallModeToOneBud(
+        oneBudTransparencyEnabled: Boolean,
+        savedMode: Int?,
+        leftInEar: Boolean,
+        rightInEar: Boolean,
+    ): Boolean {
+        if (!oneBudTransparencyEnabled || savedMode != MODE_ANC) return false
+        return leftInEar xor rightInEar
+    }
+
+    /**
      * Whether putting an AirPod back in should auto-resume playback that pro previously paused.
      * Never expires by time: putting your AirPods back in after 15 minutes or hours brings your
      * music right back unless a call or voice typing is currently using the microphone.

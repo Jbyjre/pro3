@@ -126,18 +126,17 @@ fun GlassTabBar(
 ) {
     val dark = isSystemInDarkTheme()
     val ink = if (dark) Color.White else Color.Black
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
-    val reduceTransparency = remember { GlintComfort.reduceTransparency(context) }
+    val reduce = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+    val reduceTransparency = me.kavishdevar.librepods.presentation.glint.rememberReduceTransparency()
     val haptics = LocalHapticFeedback.current
     val tabs = AppTab.entries
     val at = remember { Animatable(selected.ordinal.toFloat()) }
-    LaunchedEffect(selected) {
+    LaunchedEffect(selected, reduce) {
         if (reduce) at.snapTo(selected.ordinal.toFloat())
         else at.animateTo(selected.ordinal.toFloat(), spring(dampingRatio = 0.72f, stiffness = 420f))
     }
     var width by remember { mutableIntStateOf(0) }
-    val shape = RoundedCornerShape(TAB_BAR_HEIGHT / 2)
+    val shape = remember { RoundedCornerShape(TAB_BAR_HEIGHT / 2) }
     Box(
         modifier
             .fillMaxWidth()
@@ -147,13 +146,15 @@ fun GlassTabBar(
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
-                highlight = { GlintLight.rim(if (dark) 0.7f else 0.95f) },
+                highlight = { GlintLight.rim(if (reduceTransparency) 0f else if (dark) 0.7f else 0.95f) },
                 // Anchored along the bottom, not flying free: a soft, wide, faint shadow.
                 shadow = { Shadow(radius = 22.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.34f else 0.12f)) },
                 effects = {
-                    vibrancy()
-                    blur(if (GlassBudget.light.value) 6f.dp.toPx() else 10f.dp.toPx())
-                    lens(14f.dp.toPx(), 30f.dp.toPx(), depthEffect = true, chromaticAberration = !GlassBudget.light.value)
+                    if (!reduceTransparency) {
+                        vibrancy()
+                        blur(if (GlassBudget.light.value) 6f.dp.toPx() else 10f.dp.toPx())
+                        lens(14f.dp.toPx(), 30f.dp.toPx(), depthEffect = true, chromaticAberration = !GlassBudget.light.value)
+                    }
                 },
                 onDrawSurface = {
                     // Reduce transparency: nearly solid, so the words stay crisp over anything.

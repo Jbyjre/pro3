@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.presentation.MaterialIcons
@@ -94,7 +96,17 @@ fun NavigationRoot(
     // Mark the moment a screen opens (before its content composes) so its cards rise in.
     androidx.compose.runtime.remember(currentScreen) { me.kavishdevar.librepods.presentation.glint.GlintEnter.screenOpened(); 0 }
 
-    val state by airPodsViewModel.uiState.collectAsState()
+    val navHeaderFlow = remember(airPodsViewModel) {
+        airPodsViewModel.uiState
+            .map { Triple(it.isLocallyConnected, it.deviceName, it.headTrackingActive) }
+            .distinctUntilChanged()
+    }
+    val initialHeader = remember(airPodsViewModel) {
+        val s = airPodsViewModel.uiState.value
+        Triple(s.isLocallyConnected, s.deviceName, s.headTrackingActive)
+    }
+    val header by navHeaderFlow.collectAsState(initial = initialHeader)
+    val (isLocallyConnected, deviceName, headTrackingActive) = header
     val chosenDevice by me.kavishdevar.librepods.services.DeviceChoice.chosen.collectAsState()
 
     val m3eEnabled = LocalDesignSystem.current == DesignSystem.Material
@@ -106,7 +118,7 @@ fun NavigationRoot(
             AppTab.Breathe -> "Breathe"
             AppTab.Headphones -> when {
                 !chosenDevice.isAirPods -> chosenDevice.name
-                state.isLocallyConnected -> state.deviceName.ifBlank { "AirPods" }
+                isLocallyConnected -> deviceName.ifBlank { "AirPods" }
                 else -> "AirPods"
             }
         }
@@ -154,7 +166,7 @@ fun NavigationRoot(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Settings,
-                    contentDescription = "settings",
+                    contentDescription = "Settings",
                     modifier = Modifier.size(IconButtonDefaults.mediumIconSize)
                 )
             }
@@ -162,7 +174,8 @@ fun NavigationRoot(
             StyledIconButton(
                 onClick = { backStack.add(Screen.AppSettings) },
                 icon = "􀍟",
-                backdrop = scaffoldBackdrop
+                backdrop = scaffoldBackdrop,
+                contentDescription = "Settings",
             )
         }
     }
@@ -188,7 +201,8 @@ fun NavigationRoot(
                         StyledIconButton(
                             onClick = { backStack.add(Screen.Devices) },
                             icon = String(Character.toChars(me.kavishdevar.librepods.presentation.glint.GlintSymbols.HEADPHONES_CHAR)),
-                            backdrop = scaffoldBackdrop
+                            backdrop = scaffoldBackdrop,
+                            contentDescription = "Your devices",
                         )
                     }
                 },
@@ -203,7 +217,7 @@ fun NavigationRoot(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Settings,
-                                contentDescription = "settings",
+                                contentDescription = "Settings",
                                 modifier = Modifier.size(IconButtonDefaults.mediumIconSize)
                             )
                         }
@@ -211,7 +225,8 @@ fun NavigationRoot(
                         StyledIconButton(
                             onClick = { backStack.add(Screen.AppSettings) },
                             icon = "􀍟",
-                            backdrop = scaffoldBackdrop
+                            backdrop = scaffoldBackdrop,
+                            contentDescription = "Settings",
                         )
                     }
                 }
@@ -220,7 +235,7 @@ fun NavigationRoot(
             { scaffoldBackdrop ->
                 if (m3eEnabled) {
                     FilledTonalIconToggleButton(
-                        checked = state.headTrackingActive,
+                        checked = headTrackingActive,
                         onCheckedChange = { if (it) airPodsViewModel.startHeadTracking() else airPodsViewModel.stopHeadTracking() },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -228,15 +243,15 @@ fun NavigationRoot(
                         shape = IconButtonDefaults.mediumRoundShape
                     ) {
                         Icon(
-                            imageVector = if (state.headTrackingActive) MaterialIcons.pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
+                            imageVector = if (headTrackingActive) MaterialIcons.pause else Icons.Default.PlayArrow,
+                            contentDescription = if (headTrackingActive) "Pause head tracking" else "Start head tracking",
                             modifier = Modifier.size(IconButtonDefaults.mediumIconSize)
                         )
                     }
                 } else {
                     StyledIconButton(
                         onClick = {
-                            if (!state.headTrackingActive) {
+                            if (!headTrackingActive) {
                                 airPodsViewModel.startHeadTracking()
                                 Log.d("HeadTrackingScreen", "Head tracking started")
                             } else {
@@ -244,8 +259,9 @@ fun NavigationRoot(
                                 Log.d("HeadTrackingScreen", "Head tracking stopped")
                             }
                         },
-                        icon = if (state.headTrackingActive) "􀊅" else "􀊃",
-                        backdrop = scaffoldBackdrop
+                        icon = if (headTrackingActive) "􀊅" else "􀊃",
+                        backdrop = scaffoldBackdrop,
+                        contentDescription = if (headTrackingActive) "Pause head tracking" else "Start head tracking",
                     )
                 }
             }

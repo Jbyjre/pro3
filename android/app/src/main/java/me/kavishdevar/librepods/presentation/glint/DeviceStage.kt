@@ -68,8 +68,7 @@ fun DeviceStage(
     turn: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val context = LocalContext.current
-    val reduce = remember { GlintComfort.reduceMotion(context) }
+    val reduce = rememberReduceMotion()
     val arrive = remember { Animatable(if (enter && !reduce) 0f else 1f) }
     LaunchedEffect(Unit) { if (arrive.value < 1f) arrive.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 240f)) }
     val spinX = remember { Animatable(0f) }
@@ -126,7 +125,7 @@ fun DeviceStage(
                     // Barely rises (the eye shouldn't have to travel to follow it).
                     translationY = (1f - a) * 6f * density
                     alpha = a.coerceIn(0f, 1f)
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    if (sheen) compositingStrategy = CompositingStrategy.Offscreen
                 }
                 .drawWithContent {
                     drawContent()

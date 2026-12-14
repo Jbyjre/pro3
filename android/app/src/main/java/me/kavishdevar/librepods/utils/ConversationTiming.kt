@@ -72,6 +72,12 @@ object ConversationTiming {
         return (1..steps).map { (times[it] - times[it - 1]).coerceAtLeast(15L) }
     }
 
+    /**
+     * True when the phone's actual media volume diverged from what the ramp last wrote — meaning
+     * the user pressed the volume rocker mid-ramp and their choice should win immediately.
+     */
+    fun shouldAbortRamp(expectedVolume: Int, actualVolume: Int): Boolean = actualVolume != expectedVolume
+
     private val _talking = MutableStateFlow(false)
     /** True while Conversation Awareness has your music turned down or paused. */
     val talking: StateFlow<Boolean> = _talking.asStateFlow()

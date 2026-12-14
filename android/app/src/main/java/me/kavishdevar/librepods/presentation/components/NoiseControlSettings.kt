@@ -254,13 +254,18 @@ fun NoiseControlSettings(
                     if (!isDragging) dragOffset = with(density) { targetOffset.toPx() }
                 }
 
-                val animationSpec: AnimationSpec<Float> = SpringSpec(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                    visibilityThreshold = 0.01f
-                )
+                val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+                val animationSpec: AnimationSpec<Float> = if (reduceMotion) {
+                    androidx.compose.animation.core.snap()
+                } else {
+                    SpringSpec(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                        visibilityThreshold = 0.01f
+                    )
+                }
 
-                val animatedOffset by animateFloatAsState(
+                val animatedOffsetState = animateFloatAsState(
                     targetValue = with(density) {
                         if (isDragging) dragOffset else targetOffset.toPx()
                     },
@@ -308,19 +313,27 @@ fun NoiseControlSettings(
                         // Glint: a liquid thumb. It stretches along the direction it travels (more
                         // the further it still has to go), squashes a touch vertically like a drop,
                         // and lifts slightly while you drag it.
-                        val lift by animateFloatAsState(if (isDragging) 1f else 0f, SpringSpec(0.6f, 500f), label = "lift")
+                        val liftState = animateFloatAsState(
+                            if (isDragging && !reduceMotion) 1f else 0f,
+                            if (reduceMotion) androidx.compose.animation.core.snap() else SpringSpec(0.6f, 500f),
+                            label = "lift"
+                        )
                         Box(
                             modifier = Modifier
                                 .width(buttonWidth)
                                 .fillMaxHeight()
-                                .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                                 .graphicsLayer {
-                                    val travel = with(density) {
-                                        if (isDragging) 0f
-                                        else (kotlin.math.abs(targetOffset.toPx() - animatedOffset) / buttonWidth.toPx().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    val currentOffset = animatedOffsetState.value
+                                    translationX = currentOffset
+                                    if (!reduceMotion) {
+                                        val travel = with(density) {
+                                            if (isDragging) 0f
+                                            else (kotlin.math.abs(targetOffset.toPx() - currentOffset) / buttonWidth.toPx().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                        }
+                                        val lift = liftState.value
+                                        scaleX = 1f + 0.28f * travel + 0.05f * lift
+                                        scaleY = 1f - 0.07f * travel + 0.05f * lift
                                     }
-                                    scaleX = 1f + 0.28f * travel + 0.05f * lift
-                                    scaleY = 1f - 0.07f * travel + 0.05f * lift
                                 }
                                 .zIndex(0f)
                         ) {

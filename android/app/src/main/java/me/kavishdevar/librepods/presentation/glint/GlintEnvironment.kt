@@ -81,6 +81,9 @@ object GlintComfort {
     fun tiltLight(context: Context): Boolean =
         prefs(context).getBoolean(PREF_TILT_LIGHT, true) && !reduceMotion(context)
 
+    @Volatile private var lastSyncedElapsedMs = -1L
+    private const val SYNC_DEBOUNCE_MS = 250L
+
     /** Refreshes the reactive flows from current system + app settings. */
     fun sync(context: Context) {
         val rm = reduceMotion(context)
@@ -89,6 +92,15 @@ object GlintComfort {
         _reduceMotion.value = rm
         _reduceTransparency.value = rt
         _tiltLight.value = tl
+        lastSyncedElapsedMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /** Refreshes at most once per [SYNC_DEBOUNCE_MS] so multiple composables resuming together share one IPC pass. */
+    internal fun syncIfStale(context: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = lastSyncedElapsedMs
+        if (last >= 0L && now - last in 0 until SYNC_DEBOUNCE_MS) return
+        sync(context)
     }
 
     fun setReduceMotion(context: Context, on: Boolean) {
@@ -113,9 +125,9 @@ object GlintComfort {
 fun rememberReduceMotion(): Boolean {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    remember(context) { GlintComfort.sync(context); true }
+    remember(context) { GlintComfort.syncIfStale(context); true }
     DisposableEffect(owner, context) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.syncIfStale(context) }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
@@ -127,9 +139,9 @@ fun rememberReduceMotion(): Boolean {
 fun rememberReduceTransparency(): Boolean {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    remember(context) { GlintComfort.sync(context); true }
+    remember(context) { GlintComfort.syncIfStale(context); true }
     DisposableEffect(owner, context) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.syncIfStale(context) }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
@@ -141,9 +153,9 @@ fun rememberReduceTransparency(): Boolean {
 fun rememberTiltLightEnabled(): Boolean {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    remember(context) { GlintComfort.sync(context); true }
+    remember(context) { GlintComfort.syncIfStale(context); true }
     DisposableEffect(owner, context) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.sync(context) }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) GlintComfort.syncIfStale(context) }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
@@ -179,20 +191,32 @@ fun rememberTiltLight(enabled: Boolean): State<Offset> {
     return if (enabled) GlassLight.tilt else still
 }
 
-/** Small, purposeful haptics. Respects the system "Touch feedback" setting via the View. */
+/**
+ * Small, purposeful haptics. Uses [android.os.VibrationAttributes.USAGE_TOUCH] on Android 13+
+ * so compositions natively follow One UI's Touch Feedback toggle and vibration intensity slider.
+ */
 class GlintHaptics(private val view: View) {
+    private val touchAttrs: android.os.VibrationAttributes by lazy {
+        android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_TOUCH)
+    }
+
+    private fun defaultVibrator(): Vibrator? =
+        view.context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+
     fun appear() {
-        val vibrator = view.context.getSystemService(Vibrator::class.java)
+        val vibrator = defaultVibrator()
         if (vibrator != null && vibrator.hasVibrator() &&
-            vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, VibrationEffect.Composition.PRIMITIVE_CLICK) &&
-            hapticsEnabled()
+            vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, VibrationEffect.Composition.PRIMITIVE_CLICK)
         ) {
-            vibrator.vibrate(
-                VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.35f)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.6f, 40)
-                    .compose()
-            )
+            runCatching {
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.35f)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.6f, 40)
+                        .compose(),
+                    touchAttrs,
+                )
+            }
         } else {
             view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         }
@@ -205,9 +229,14 @@ class GlintHaptics(private val view: View) {
     fun confirm() = primitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f, HapticFeedbackConstants.CONFIRM)
 
     private fun primitive(id: Int, scale: Float, fallback: Int) {
-        val vibrator = view.context.getSystemService(Vibrator::class.java)
-        if (vibrator != null && vibrator.hasVibrator() && vibrator.areAllPrimitivesSupported(id) && hapticsEnabled()) {
-            runCatching { vibrator.vibrate(VibrationEffect.startComposition().addPrimitive(id, scale).compose()) }
+        val vibrator = defaultVibrator()
+        if (vibrator != null && vibrator.hasVibrator() && vibrator.areAllPrimitivesSupported(id)) {
+            runCatching {
+                vibrator.vibrate(
+                    VibrationEffect.startComposition().addPrimitive(id, scale).compose(),
+                    touchAttrs,
+                )
+            }
         } else {
             view.performHapticFeedback(fallback)
         }
@@ -217,8 +246,4 @@ class GlintHaptics(private val view: View) {
     fun tick() = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     fun dismiss() = view.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
     fun warn() = view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-
-    private fun hapticsEnabled(): Boolean = try {
-        Settings.System.getInt(view.context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0
-    } catch (_: Exception) { true }
 }

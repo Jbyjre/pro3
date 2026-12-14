@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -110,9 +111,10 @@ fun ControlCenterNoiseControlSegmentedButton(
         }
     }
 
-    val indicatorOffset: Dp by animateDpAsState(
-        targetValue = with(density) { targetIndicatorStartPx.toDp() },
-        animationSpec = spring(
+    val reduceMotion = me.kavishdevar.librepods.presentation.glint.rememberReduceMotion()
+    val indicatorOffsetPx = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = targetIndicatorStartPx,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMedium
         ),
@@ -144,7 +146,7 @@ fun ControlCenterNoiseControlSegmentedButton(
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
-                    .offset(x = indicatorOffset)
+                    .graphicsLayer { translationX = indicatorOffsetPx.value }
                     .size(IconAreaSize)
                     .clip(CircleShape)
                     .background(indicatorBackground)

@@ -150,7 +150,12 @@ fun HeartRateScreen(navigateToShare: () -> Unit = {}, navigateToHistory: () -> U
     var age by remember { mutableIntStateOf(prefs.getInt(PREF_HR_AGE, 0)) }
     val now by me.kavishdevar.librepods.presentation.glint.rememberNow(5_000)
     val historyVersion by HeartHistory.version.collectAsState()
-    val history = remember(historyVersion) { HeartRate.history(context) }
+    var history by remember { mutableStateOf<List<HeartInsights.Session>>(emptyList()) }
+    LaunchedEffect(historyVersion) {
+        history = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            HeartRate.history(context)
+        }
+    }
     val usual = remember(history) { HeartInsights.usualResting(history, System.currentTimeMillis()) ?: 0 }
     var index = 0
 

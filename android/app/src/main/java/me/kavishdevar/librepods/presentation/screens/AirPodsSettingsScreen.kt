@@ -142,6 +142,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.min
 import kotlin.time.Duration.Companion.seconds
 
+@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun AirPodsSettingsRoute(
     viewModel: AirPodsViewModel,
@@ -323,11 +324,11 @@ fun AirPodsSettingsScreen(
         activateDemoMode: () -> Unit,
         reconnectFromSavedMac: () -> Unit,
 ) {
-    val sharedPreferences = LocalContext.current.getSharedPreferences("settings", MODE_PRIVATE)
+    val context = LocalContext.current
+    val sharedPreferences = remember(context) { context.getSharedPreferences("settings", MODE_PRIVATE) }
 
     if (state.isLocallyConnected) {
         val capabilities = state.capabilities
-        val track by me.kavishdevar.librepods.services.NowPlaying.state.collectAsState()
 
         LazyColumn(
             modifier = Modifier
@@ -428,9 +429,14 @@ fun AirPodsSettingsScreen(
                 }
             }
 
-            if (track.playing || !track.title.isNullOrBlank()) {
-                item(key = "spacer_now_playing") { Spacer(modifier = Modifier.height(16.dp)) }
-                item(key = "now_playing") { NowPlayingCard(track) }
+            item(key = "now_playing") {
+                val track by me.kavishdevar.librepods.services.NowPlaying.state.collectAsState()
+                if (track.playing || !track.title.isNullOrBlank()) {
+                    Column {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        NowPlayingCard(track)
+                    }
+                }
             }
 
             item(key = "upgrade_button") {
