@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="flow_shortcut_label">Flow Dictation</string>
+    <string name="flow_qs_tile_label">Flow</string>
+    <string name="flow_channel_name">Flow voice dictation</string>
+    <string name="flow_channel_description">Shows while Flow is listening or sharpening your voice note.</string>
+</resources>

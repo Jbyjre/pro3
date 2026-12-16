@@ -225,4 +225,27 @@ class PhoneTabsUiTest {
         rule.onNode(hasText("Headphone pop-ups")).assertExists()
     }
 
+    @Test fun flowTabSwitchesAndBackReturnsToAirPods() {
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { NavigationRoot(airPodsViewModel = AirPodsViewModel()) } }
+        rule.waitForIdle()
+        tab("Flow").performClick()
+        rule.waitForIdle()
+        tab("Flow").assertIsSelected()
+        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertExists()
+        rule.onNode(hasText("Key Vault")).assertExists()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        tab("AirPods").assertIsSelected()
+        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertDoesNotExist()
+    }
+
+    @Test fun deepLinkToFlowTabOpensFlowPageDirectly() {
+        me.kavishdevar.librepods.presentation.navigation.AppLinks.pending.value =
+            me.kavishdevar.librepods.presentation.navigation.AppLinks.FLOW_TAB
+        rule.setContent { LibrePodsTheme(m3eEnabled = false) { NavigationRoot(airPodsViewModel = AirPodsViewModel()) } }
+        rule.waitForIdle()
+        tab("Flow").assertIsSelected()
+        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertExists()
+    }
+
 }

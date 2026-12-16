@@ -69,6 +69,10 @@ object AirPodsRecorder {
     private var currentFile: File? = null
     private var wroteAudioBytes = 0L
 
+    /** Optional live PCM tap (48 kHz mono PCM) consumed by Flow when AirPods native AAC-ELD mic is selected. */
+    @Volatile
+    var pcmTap: ((pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit)? = null
+
     fun folder(context: Context): File = File(context.filesDir, "recordings").apply { mkdirs() }
 
     fun recordings(context: Context): List<File> =
@@ -168,6 +172,7 @@ object AirPodsRecorder {
                         w.updateFormat(sampleRate, channels)
                         w.write(pcm)
                         wroteAudioBytes += pcm.size
+                        runCatching { pcmTap?.invoke(pcm, sampleRate, channels) }
                     }
                 } catch (e: Exception) {
                     Log.w("AirPodsRecorder", "decode: ${e.message}")
@@ -187,6 +192,7 @@ object AirPodsRecorder {
                     w.updateFormat(sampleRate, channels)
                     w.write(pcm)
                     wroteAudioBytes += pcm.size
+                    runCatching { pcmTap?.invoke(pcm, sampleRate, channels) }
                 }
             }
         } catch (_: Exception) {}

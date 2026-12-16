@@ -488,6 +488,23 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         }
 
         ServiceManager.setService(this)
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.airPodsMicBridge =
+            object : me.kavishdevar.librepods.flow.dictation.bridge.AirPodsMicBridge {
+                override fun isAirPodsConnected(): Boolean =
+                    BluetoothConnectionManager.aacpSocket?.isConnected == true
+
+                override fun startNativeMic(onPcm: (ByteArray, Int, Int) -> Unit): Boolean {
+                    AirPodsRecorder.pcmTap = onPcm
+                    val ok = startRecording()
+                    if (!ok) AirPodsRecorder.pcmTap = null
+                    return ok
+                }
+
+                override fun stopNativeMic() {
+                    AirPodsRecorder.pcmTap = null
+                    stopRecording()
+                }
+            }
         startForegroundNotification()
         serviceScope.launch { GlintStatus.link.collect { refreshNotification() } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1553,7 +1570,13 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             StemAction.PREVIOUS_TRACK -> MediaController.sendPreviousTrack()
             StemAction.NEXT_TRACK -> MediaController.sendNextTrack()
             StemAction.DIGITAL_ASSISTANT -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val flowTrigger = runCatching {
+                    me.kavishdevar.librepods.flow.dictation.controller.FlowEngineHub.get(this)
+                        .settingsStore.current.airPodsStemTriggersFlow
+                }.getOrDefault(false)
+                if (flowTrigger) {
+                    me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity.launchToggle(this)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val intent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -1564,6 +1587,10 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                         "Digital Assistant action is not supported on this Android version."
                     )
                 }
+            }
+
+            StemAction.FLOW_DICTATION -> {
+                me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity.launchToggle(this)
             }
 
             StemAction.CYCLE_NOISE_CONTROL_MODES -> {
@@ -4379,6 +4406,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             val app = applicationContext
             Thread({ runCatching { HeartHistory.save(app, openSamples) } }, "pro-hr-save").start()
         }
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.airPodsMicBridge = null
+        AirPodsRecorder.pcmTap = null
         if (AirPodsRecorder.state.value.recording) {
             AirPodsRecorder.endBlocking()
         }

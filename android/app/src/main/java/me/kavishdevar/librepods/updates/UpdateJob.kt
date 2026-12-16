@@ -47,7 +47,8 @@ class UpdateJob : JobService() {
                         audioMode = audio.mode,
                         timerActive = me.kavishdevar.librepods.services.IslandTimer.state.value != null,
                         heartLocalActive = jwrActive,
-                        recording = me.kavishdevar.librepods.audio.AirPodsRecorder.state.value.recording,
+                        recording = me.kavishdevar.librepods.audio.AirPodsRecorder.state.value.recording ||
+                            me.kavishdevar.librepods.flow.dictation.service.FlowDictationService.isRecording(this@UpdateJob),
                     )
                     if (!silently) UpdateNotice.readyToTap(this@UpdateJob)
                     else if (safeNow) UpdateInstaller.install(this@UpdateJob, automatic = true)

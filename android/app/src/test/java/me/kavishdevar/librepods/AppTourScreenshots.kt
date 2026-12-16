@@ -138,6 +138,9 @@ class AppTourScreenshots {
         RuntimeEnvironment.setQualifiers("w412dp-h5200dp-xxhdpi")
         tour("00d_island_tab_full", dark = false, stack = emptyList(), tab = islandTab)
     }
+    private val flowTab = me.kavishdevar.librepods.presentation.navigation.AppTab.Flow
+    @Test fun flowTab() = tour("00e_flow_tab", dark = false, stack = emptyList(), tab = flowTab)
+    @Test fun flowTabDark() = tour("00e_flow_tab", dark = true, stack = emptyList(), tab = flowTab)
 
     // ---- Beats Solo 4 (or other headphones) chosen ----
     private fun headphones(name: String, dark: Boolean, connected: Boolean, battery: Int? = 70, playing: Boolean = true) {

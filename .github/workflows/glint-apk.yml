@@ -86,7 +86,7 @@ jobs:
       - name: Unit tests
         if: github.event_name != 'schedule'
         working-directory: android
-        run: ./gradlew testFossDebugUnitTest
+        run: ./gradlew :core-asr:testDebugUnitTest :feature-dictation:testDebugUnitTest :app:testFossDebugUnitTest
 
       - name: Upload UI screenshots
         if: always() && github.event_name != 'schedule'

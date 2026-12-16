@@ -32,7 +32,7 @@ jobs:
         env:
           GRADLE_USER_HOME: ${{ runner.temp }}/gh
         run: |
-          ./gradlew --no-daemon --no-configuration-cache assembleFossDebug assembleFossRelease testFossDebugUnitTest lintFossDebug || true
+          ./gradlew --no-daemon --no-configuration-cache assembleFossDebug assembleFossRelease :core-asr:testDebugUnitTest :feature-dictation:testDebugUnitTest testFossDebugUnitTest lintFossDebug || true
       - name: Pack and publish snapshot
         env:
           GH_TOKEN: ${{ github.token }}

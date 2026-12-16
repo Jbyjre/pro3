@@ -1,0 +1,450 @@
+package me.kavishdevar.librepods.flow.asr.engine
+
+import me.kavishdevar.librepods.flow.asr.model.ApiVendor
+import me.kavishdevar.librepods.flow.asr.model.DictationPersona
+import me.kavishdevar.librepods.flow.asr.model.EngineTag
+import me.kavishdevar.librepods.flow.asr.model.FlowSettings
+import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * Outcome returned by batch transcription or post-polish HTTP clients, carrying HTTP status and
+ * optional Retry-After backoff so [me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault] can manage cooldowns.
+ */
+sealed interface CloudCallResult {
+    data class Success(
+        val text: String,
+        val engine: EngineTag,
+        val keyLabel: String,
+    ) : CloudCallResult
+
+    data class Failure(
+        val message: String,
+        val httpStatus: Int = 0,
+        val retryAfterMs: Long? = null,
+    ) : CloudCallResult
+}
+
+/**
+ * Builds strict, zero-chatter sharpening prompts tailored to the target app persona and custom vocabulary.
+ */
+object ContextPromptBuilder {
+    fun buildSystemPrompt(
+        persona: DictationPersona,
+        targetAppName: String?,
+        customVocabulary: List<String>,
+    ): String = buildString {
+        append("You are Flow, a precision voice-dictation sharpener. ")
+        append("Return ONLY the final cleaned text with zero preamble, zero explanation, and zero surrounding quotes.\n")
+        append("Core rules:\n")
+        append("- Remove spoken filler words (um, uh, like, you know), stumbles, and false starts.\n")
+        append("- Resolve spoken self-corrections (e.g. 'send it Tuesday, actually make that Wednesday' -> 'send it Wednesday').\n")
+        append("- Preserve every technical detail, nuance, number, code symbol, and speaker intent.\n")
+        append("- Style goal (${persona.label}): ${persona.instruction}\n")
+        if (!targetAppName.isNullOrBlank()) {
+            append("- Target app context: $targetAppName.\n")
+        }
+        val vocab = customVocabulary.take(80)
+        if (vocab.isNotEmpty()) {
+            append("- Preferred spelling for domain terms: ${vocab.joinToString(", ")}.\n")
+        }
+    }
+}
+
+/**
+ * Batch recovery transcription via Google Gemini Transcribe 1 (`gemini-transcribe-1`) Interactions API.
+ * Supports up to 8 hours via Gemini Files upload (or direct inline base64 under 15 MB).
+ */
+class GeminiBatchTranscribeClient(
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 120_000,
+) {
+    fun transcribeFile(
+        audioFile: File,
+        key: ApiKeyEntry,
+        smartMode: Boolean,
+        customVocabulary: List<String>,
+    ): CloudCallResult {
+        if (!audioFile.exists() || audioFile.length() <= 44L) {
+            return CloudCallResult.Failure("Audio recording file is empty or missing.")
+        }
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        return try {
+            val inputPart = if (audioFile.length() <= INLINE_LIMIT_BYTES) {
+                val b64 = Base64.getEncoder().encodeToString(audioFile.readBytes())
+                JSONObject()
+                    .put("type", "audio")
+                    .put("data", b64)
+                    .put("mime_type", "audio/wav")
+            } else {
+                val uploadedUri = uploadToFilesApi(audioFile, baseUrl, key.secret)
+                    ?: return CloudCallResult.Failure("Could not upload large recording to Gemini Files API.")
+                JSONObject()
+                    .put("type", "audio")
+                    .put("uri", uploadedUri)
+                    .put("mime_type", "audio/wav")
+            }
+
+            val vocab = customVocabulary
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(FlowSettings.MAX_CUSTOM_VOCABULARY)
+
+            val transcriptionConfig = JSONObject().apply {
+                put("mode", if (smartMode) "smart" else "verbatim")
+                if (vocab.isNotEmpty()) {
+                    put("custom_vocabulary", JSONArray(vocab))
+                }
+            }
+
+            val body = JSONObject()
+                .put("model", MODEL_ID)
+                .put("input", JSONArray().put(inputPart))
+                .put(
+                    "generation_config",
+                    JSONObject().put("transcription_config", transcriptionConfig)
+                )
+
+            val resp = postJson(
+                url = "$baseUrl/v1beta/interactions",
+                headers = mapOf("x-goog-api-key" to key.secret),
+                body = body.toString(),
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            )
+            if (resp.code !in 200..299) {
+                return CloudCallResult.Failure(
+                    message = extractErrorMessage(resp.body, "Gemini Transcribe 1 HTTP ${resp.code}"),
+                    httpStatus = resp.code,
+                    retryAfterMs = resp.retryAfterMs,
+                )
+            }
+            val text = parseInteractionText(resp.body)
+            if (text.isBlank()) {
+                CloudCallResult.Failure("Gemini Transcribe 1 returned an empty transcript.", resp.code)
+            } else {
+                CloudCallResult.Success(text = text, engine = EngineTag.GEMINI_BATCH_1, keyLabel = key.label)
+            }
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun uploadToFilesApi(file: File, baseUrl: String, apiKey: String): String? {
+        val startConn = (URL("$baseUrl/upload/v1beta/files").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("x-goog-api-key", apiKey)
+            setRequestProperty("X-Goog-Upload-Protocol", "resumable")
+            setRequestProperty("X-Goog-Upload-Command", "start")
+            setRequestProperty("X-Goog-Upload-Header-Content-Length", file.length().toString())
+            setRequestProperty("X-Goog-Upload-Header-Content-Type", "audio/wav")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        val meta = JSONObject().put("file", JSONObject().put("display_name", file.name)).toString()
+        startConn.outputStream.use { it.write(meta.toByteArray(Charsets.UTF_8)) }
+        if (startConn.responseCode !in 200..299) return null
+        val uploadUrl = startConn.getHeaderField("X-Goog-Upload-URL") ?: return null
+        startConn.disconnect()
+
+        val uploadConn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setFixedLengthStreamingMode(file.length())
+            setRequestProperty("Content-Length", file.length().toString())
+            setRequestProperty("X-Goog-Upload-Offset", "0")
+            setRequestProperty("X-Goog-Upload-Command", "upload, finalize")
+        }
+        uploadConn.outputStream.use { out ->
+            file.inputStream().use { input -> input.copyTo(out) }
+        }
+        val body = readResponseBody(uploadConn)
+        val ok = uploadConn.responseCode in 200..299
+        uploadConn.disconnect()
+        if (!ok) return null
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        return json.optJSONObject("file")?.optString("uri")?.takeIf { it.isNotBlank() }
+    }
+
+    companion object {
+        const val MODEL_ID = "gemini-transcribe-1"
+        private const val INLINE_LIMIT_BYTES = 15L * 1024L * 1024L
+
+        fun parseInteractionText(rawJson: String): String {
+            val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
+            json.optString("output_text").trim().takeIf { it.isNotEmpty() }?.let { return it }
+            json.optString("outputText").trim().takeIf { it.isNotEmpty() }?.let { return it }
+            val outputs = json.optJSONArray("outputs") ?: json.optJSONArray("steps")
+            if (outputs != null) {
+                val sb = StringBuilder()
+                for (i in 0 until outputs.length()) {
+                    val item = outputs.optJSONObject(i) ?: continue
+                    val direct = item.optString("text").trim()
+                    if (direct.isNotEmpty()) {
+                        if (sb.isNotEmpty()) sb.append('\n')
+                        sb.append(direct)
+                    }
+                    val content = item.optJSONArray("content")
+                    if (content != null) {
+                        for (j in 0 until content.length()) {
+                            val c = content.optJSONObject(j) ?: continue
+                            val t = c.optString("text").trim()
+                            if (t.isNotEmpty()) {
+                                if (sb.isNotEmpty()) sb.append('\n')
+                                sb.append(t)
+                            }
+                        }
+                    }
+                }
+                if (sb.isNotEmpty()) return sb.toString().trim()
+            }
+            return ""
+        }
+    }
+}
+
+/**
+ * Groq batch Whisper + fast context-aware sharpening client (`whisper-large-v3-turbo` & `qwen/qwen3.8-27b`),
+ * also compatible with generic OpenAI-style endpoints via [ApiKeyEntry.resolvedBaseUrl].
+ */
+class GroqAndOpenAiClient(
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 90_000,
+) {
+    fun transcribeWav(
+        audioFile: File,
+        key: ApiKeyEntry,
+        customVocabulary: List<String>,
+        model: String = GROQ_WHISPER_MODEL,
+    ): CloudCallResult {
+        if (!audioFile.exists() || audioFile.length() <= 44L) {
+            return CloudCallResult.Failure("Audio file is empty or missing.")
+        }
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        val boundary = "----FlowBoundary${UUID.randomUUID()}"
+        val endpoint = "$baseUrl/audio/transcriptions"
+        return try {
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("Authorization", "Bearer ${key.secret}")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            val payload = ByteArrayOutputStream()
+            fun addField(name: String, value: String) {
+                payload.write("--$boundary\r\n".toByteArray())
+                payload.write("Content-Disposition: form-data; name=\"$name\"\r\n\r\n".toByteArray())
+                payload.write(value.toByteArray(Charsets.UTF_8))
+                payload.write("\r\n".toByteArray())
+            }
+            addField("model", model)
+            addField("response_format", "json")
+            val promptBias = customVocabulary.take(40).joinToString(", ")
+            if (promptBias.isNotBlank()) {
+                addField("prompt", promptBias)
+            }
+            payload.write("--$boundary\r\n".toByteArray())
+            payload.write("Content-Disposition: form-data; name=\"file\"; filename=\"${audioFile.name}\"\r\n".toByteArray())
+            payload.write("Content-Type: audio/wav\r\n\r\n".toByteArray())
+            payload.write(audioFile.readBytes())
+            payload.write("\r\n--$boundary--\r\n".toByteArray())
+
+            conn.outputStream.use { it.write(payload.toByteArray()) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            val retryAfter = parseRetryAfterMs(conn.getHeaderField("Retry-After"))
+            conn.disconnect()
+
+            if (code !in 200..299) {
+                return CloudCallResult.Failure(
+                    message = extractErrorMessage(body, "Audio transcription HTTP $code"),
+                    httpStatus = code,
+                    retryAfterMs = retryAfter,
+                )
+            }
+            val text = runCatching { JSONObject(body).optString("text").trim() }.getOrDefault("")
+            if (text.isBlank()) {
+                CloudCallResult.Failure("Transcription endpoint returned empty text.", code)
+            } else {
+                val tag = if (key.vendor == ApiVendor.GROQ) EngineTag.GROQ_WHISPER else EngineTag.CUSTOM_ENDPOINT
+                CloudCallResult.Success(text = text, engine = tag, keyLabel = key.label)
+            }
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Batch transcription error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    fun polishTranscript(
+        rawTranscript: String,
+        persona: DictationPersona,
+        targetAppName: String?,
+        customVocabulary: List<String>,
+        key: ApiKeyEntry,
+    ): CloudCallResult {
+        if (rawTranscript.isBlank() || persona == DictationPersona.VERBATIM) {
+            return CloudCallResult.Success(rawTranscript.trim(), EngineTag.GROQ_POLISH, key.label)
+        }
+        val systemPrompt = ContextPromptBuilder.buildSystemPrompt(persona, targetAppName, customVocabulary)
+        return when (key.vendor) {
+            ApiVendor.GOOGLE_AI_STUDIO -> polishWithGemini(rawTranscript, systemPrompt, key)
+            ApiVendor.GROQ, ApiVendor.OPENAI_COMPATIBLE, ApiVendor.COHERE ->
+                polishWithChatCompletions(rawTranscript, systemPrompt, key)
+        }
+    }
+
+    private fun polishWithGemini(rawTranscript: String, systemPrompt: String, key: ApiKeyEntry): CloudCallResult {
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        val body = JSONObject()
+            .put("model", GEMINI_POLISH_MODEL)
+            .put("system_instruction", systemPrompt)
+            .put("input", rawTranscript)
+            .put("generation_config", JSONObject().put("temperature", 0.15))
+
+        return try {
+            val resp = postJson(
+                url = "$baseUrl/v1beta/interactions",
+                headers = mapOf("x-goog-api-key" to key.secret),
+                body = body.toString(),
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            )
+            if (resp.code !in 200..299) {
+                return CloudCallResult.Failure(
+                    message = extractErrorMessage(resp.body, "Gemini polish HTTP ${resp.code}"),
+                    httpStatus = resp.code,
+                    retryAfterMs = resp.retryAfterMs,
+                )
+            }
+            val cleaned = GeminiBatchTranscribeClient.parseInteractionText(resp.body).ifBlank { rawTranscript.trim() }
+            CloudCallResult.Success(cleaned, EngineTag.GEMINI_BATCH_1, key.label)
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Gemini polish error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun polishWithChatCompletions(rawTranscript: String, systemPrompt: String, key: ApiKeyEntry): CloudCallResult {
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        val model = when (key.vendor) {
+            ApiVendor.GROQ -> GROQ_POLISH_MODEL
+            ApiVendor.COHERE -> "command-a-03-2025"
+            else -> "gpt-4o-mini"
+        }
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", systemPrompt))
+            .put(JSONObject().put("role", "user").put("content", rawTranscript))
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("temperature", 0.15)
+        if (key.vendor == ApiVendor.GROQ) {
+            body.put("reasoning_effort", "none")
+        }
+
+        return try {
+            val resp = postJson(
+                url = "$baseUrl/chat/completions",
+                headers = mapOf("Authorization" to "Bearer ${key.secret}"),
+                body = body.toString(),
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            )
+            if (resp.code !in 200..299) {
+                return CloudCallResult.Failure(
+                    message = extractErrorMessage(resp.body, "${key.vendor.displayName} polish HTTP ${resp.code}"),
+                    httpStatus = resp.code,
+                    retryAfterMs = resp.retryAfterMs,
+                )
+            }
+            val cleaned = parseOpenAiChoiceText(resp.body).ifBlank { rawTranscript.trim() }
+            val tag = if (key.vendor == ApiVendor.GROQ) EngineTag.GROQ_POLISH else EngineTag.CUSTOM_ENDPOINT
+            CloudCallResult.Success(cleaned, tag, key.label)
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Polish error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+        const val GROQ_POLISH_MODEL = "qwen/qwen3.8-27b"
+        const val GEMINI_POLISH_MODEL = "gemini-3.5-flash"
+
+        fun parseOpenAiChoiceText(rawJson: String): String = runCatching {
+            val json = JSONObject(rawJson)
+            json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                .orEmpty()
+        }.getOrDefault("")
+    }
+}
+
+private data class SimpleHttpResponse(
+    val code: Int,
+    val body: String,
+    val retryAfterMs: Long?,
+)
+
+private fun postJson(
+    url: String,
+    headers: Map<String, String>,
+    body: String,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+): SimpleHttpResponse {
+    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = connectTimeoutMs
+        readTimeout = readTimeoutMs
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        for ((k, v) in headers) setRequestProperty(k, v)
+    }
+    try {
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val respBody = readResponseBody(conn)
+        val retryAfter = parseRetryAfterMs(conn.getHeaderField("Retry-After"))
+        return SimpleHttpResponse(code, respBody, retryAfter)
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun readResponseBody(conn: HttpURLConnection): String {
+    val stream = try {
+        if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+    } catch (_: IOException) {
+        conn.errorStream
+    } ?: return ""
+    return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+}
+
+private fun parseRetryAfterMs(header: String?): Long? {
+    val seconds = header?.trim()?.toLongOrNull() ?: return null
+    return (seconds * 1_000L).coerceIn(1_000L, 3_600_000L)
+}
+
+private fun extractErrorMessage(body: String, fallback: String): String = runCatching {
+    val json = JSONObject(body)
+    val err = json.optJSONObject("error")
+    err?.optString("message")?.takeIf { it.isNotBlank() }
+        ?: json.optString("message").takeIf { it.isNotBlank() }
+        ?: fallback
+}.getOrDefault(fallback)

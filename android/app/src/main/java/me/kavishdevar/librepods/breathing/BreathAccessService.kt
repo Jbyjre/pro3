@@ -141,8 +141,9 @@ class BreathAccessService : AccessibilityService() {
         super.onServiceConnected()
         acceptingEvents = true
         BreathAccess.presentationFailed.value = false
+        windowManager = windowManager ?: getSystemService(WindowManager::class.java)
+        registerFlowAccessibilityBridge()
         if (layer != null) { refresh(); return }
-        windowManager = getSystemService(WindowManager::class.java)
         BreathAccess.gate.onPause = { pkg, at ->
             val dur = session.durationMs
             scope.launch(Dispatchers.IO) { BreathHistory.record(applicationContext, pkg, at, dur) }
@@ -469,6 +470,7 @@ class BreathAccessService : AccessibilityService() {
 
     private fun enter(pkg: String) {
         if (!prepared) { pendingForeground = pkg; return }
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onForegroundAppChanged(pkg, labels[pkg])
         val mono = SystemClock.elapsedRealtime()
         val decision = BreathAccess.gate.enter(pkg, BreathAppGate.Kind.App, selected, mono, BreathAccess.wallClock(), ruleFor(pkg))
         if (pkg in selected && decision.why != BreathAppGate.Why.SameApp) {
@@ -631,6 +633,45 @@ class BreathAccessService : AccessibilityService() {
         if (attached) runCatching { windowManager?.updateViewLayout(layer, overlayParams()) }
     }
 
+    private fun registerFlowAccessibilityBridge() {
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.apply {
+            accessibilityWindowManager = { windowManager }
+            pasteIntoFocusedField = { text, keepOnClipboard -> performCursorSafePaste(text, keepOnClipboard) }
+            onAccessibilityConnectionChanged(true)
+        }
+    }
+
+    /**
+     * Lazily checks `findFocus(FOCUS_INPUT)` ONLY at dictation stop/paste time (never while browsing).
+     * Refuses password fields, uses cursor-safe `ClipboardManager` + `ACTION_PASTE`, and falls back
+     * cleanly to Artifact Mode clipboard retention when no editable field is focused.
+     */
+    private fun performCursorSafePaste(
+        text: String,
+        keepOnClipboard: Boolean,
+    ): me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val focused = runCatching { findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val canPaste = focused != null && focused.isEditable && !focused.isPassword
+        if (!canPaste) {
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text))
+            return me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.COPIED_ARTIFACT_MODE
+        }
+        val previousClip = if (!keepOnClipboard) runCatching { clipboard?.primaryClip }.getOrNull() else null
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text))
+        val pasted = runCatching {
+            focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
+        if (!keepOnClipboard && pasted && previousClip != null) {
+            main.postDelayed({ runCatching { clipboard?.setPrimaryClip(previousClip) } }, 280L)
+        }
+        return if (pasted) {
+            me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.INSERTED
+        } else {
+            me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.COPIED_ARTIFACT_MODE
+        }
+    }
+
     override fun onInterrupt() { interruptPending(resetEntry = true) }
     override fun onUnbind(intent: Intent?): Boolean {
         acceptingEvents = false
@@ -640,6 +681,7 @@ class BreathAccessService : AccessibilityService() {
         hide()
         BreathAccess.connection.value = false
         BreathAccess.presentationFailed.value = false
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onAccessibilityConnectionChanged(false)
         return super.onUnbind(intent)
     }
     override fun onDestroy() {
@@ -649,6 +691,7 @@ class BreathAccessService : AccessibilityService() {
         scope.cancel()
         BreathAccess.connection.value = false
         BreathAccess.presentationFailed.value = false
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onAccessibilityConnectionChanged(false)
         BreathAccess.gate.reset()
         BreathAccess.gate.onPause = null
         BreathPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)

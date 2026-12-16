@@ -122,12 +122,13 @@ class PhoneIslandTest {
     // ---- Tabs ----
 
     @Test fun theHeadphonesTabIsNamedAfterTheChosenDevice() {
-        assertEquals(listOf(AppTab.Headphones, AppTab.Phone, AppTab.Breathe), AppTab.entries.toList())
+        assertEquals(listOf(AppTab.Headphones, AppTab.Phone, AppTab.Breathe, AppTab.Flow), AppTab.entries.toList())
         assertEquals(AppTab.Headphones, AppTab.Home)
         assertEquals("AirPods", AppTab.Headphones.label(ChosenDevice(DeviceKind.AIRPODS, "", "Jake's AirPods Pro")))
         assertEquals("Beats", AppTab.Headphones.label(ChosenDevice(DeviceKind.BEATS_SOLO_4, "x", "Beats Solo 4")))
         assertEquals("Headphones", AppTab.Headphones.label(ChosenDevice(DeviceKind.HEADPHONES, "x", "Car audio")))
         assertEquals("Phone", AppTab.Phone.label(ChosenDevice(DeviceKind.AIRPODS, "", "")))
+        assertEquals("Flow", AppTab.Flow.label(ChosenDevice(DeviceKind.AIRPODS, "", "")))
     }
 
     @Test fun phoneStatusParsesPowerSourceAndClampsTemperature() {

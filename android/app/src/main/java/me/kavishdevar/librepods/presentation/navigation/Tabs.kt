@@ -79,14 +79,15 @@ import me.kavishdevar.librepods.services.ChosenDevice
 import me.kavishdevar.librepods.services.DeviceKind
 
 /**
- * pro's three main pages, along the bottom: your headphones (first, the home tab the app opens on;
- * AirPods or Beats, whichever you chose), the phone itself, and the Dynamic Island's own page.
- * (Jake, 2026-11-13: open on the AirPods tab. It was Phone first from 2026-10-07.)
+ * pro's four main pages, along the bottom: your headphones (first, the home tab the app opens on;
+ * AirPods or Beats, whichever you chose), the phone itself, Breathe, and Flow (cross-app voice dictation).
+ * (Jake, 2026-11-13: open on the AirPods tab; 2026-12-16: added Flow tab.)
  */
 enum class AppTab(val title: String) {
     Headphones("Headphones"),
     Phone("Phone"),
-    Breathe("Breathe");
+    Breathe("Breathe"),
+    Flow("Flow");
 
     companion object {
         /** The tab pro opens on, and the one Back returns to from the others. */
@@ -140,7 +141,7 @@ fun GlassTabBar(
     Box(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 22.dp)
+            .padding(horizontal = 16.dp)
             .height(TAB_BAR_HEIGHT)
             .onSizeChanged { width = it.width }
             .drawBackdrop(
@@ -237,5 +238,23 @@ private fun DrawScope.tabGlyph(tab: AppTab, device: ChosenDevice, color: Color, 
         }
         AppTab.Headphones -> if (device.isAirPods) drawBudPair(c, u * 1.7f, color)
         else drawHeadphones(c, u * 0.78f, color)
+        AppTab.Flow -> {
+            // Five clean rounded voice bars matching Flow's waveform identity.
+            val heights = floatArrayOf(0.42f, 0.78f, 1.08f, 0.74f, 0.42f)
+            val barW = u * 0.19f
+            val step = u * 0.34f
+            val startX = c.x - step * 2f
+            for (i in heights.indices) {
+                val h = u * heights[i]
+                val x = startX + i * step - barW / 2f
+                val alpha = if (on || i == 2) 1f else 0.78f
+                drawRoundRect(
+                    color = color.copy(alpha = color.alpha * alpha),
+                    topLeft = Offset(x, c.y - h / 2f),
+                    size = Size(barW, h),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                )
+            }
+        }
     }
 }

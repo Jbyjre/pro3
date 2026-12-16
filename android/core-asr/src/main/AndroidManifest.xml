@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Isolated on-demand local ASR worker process: unloads when idle so 8 GB devices keep RAM for foreground apps. -->
+        <service
+            android:name=".local.LocalAsrProcessService"
+            android:exported="false"
+            android:process=":asr" />
+    </application>
+</manifest>

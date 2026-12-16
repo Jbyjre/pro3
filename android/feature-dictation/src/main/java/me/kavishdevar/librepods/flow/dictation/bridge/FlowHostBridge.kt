@@ -1,0 +1,77 @@
+package me.kavishdevar.librepods.flow.dictation.bridge
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.view.WindowManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Outcome of delivering a finalized Flow transcript to the active foreground app.
+ */
+enum class PasteOutcome {
+    /** Inserted cleanly at the cursor via ClipboardManager + ACTION_PASTE into a focused editable node. */
+    INSERTED,
+    /** No editable field was focused (e.g., reading a Claude Artifact): text is saved on clipboard for 1-tap paste. */
+    COPIED_ARTIFACT_MODE,
+    /** Accessibility auto-paste wasn't connected or was disabled: text is safely on the clipboard. */
+    COPIED_ONLY,
+}
+
+/**
+ * Optional experimental AirPods Pro 3 native AAC-ELD microphone bridge injected by `:app`.
+ */
+interface AirPodsMicBridge {
+    fun isAirPodsConnected(): Boolean
+    fun startNativeMic(onPcm: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit): Boolean
+    fun stopNativeMic()
+}
+
+/**
+ * Decoupled bridge connecting `:feature-dictation` to host `:app` services (`BreathAccessService`,
+ * `AirPodsService`, `MainActivity`, and `BreathInteraction`) without circular module dependencies.
+ */
+object FlowHostBridge {
+    private val _targetPackage = MutableStateFlow<String?>(null)
+    val targetPackage: StateFlow<String?> = _targetPackage.asStateFlow()
+
+    private val _targetAppName = MutableStateFlow<String?>(null)
+    val targetAppName: StateFlow<String?> = _targetAppName.asStateFlow()
+
+    private val _accessibilityConnected = MutableStateFlow(false)
+    val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
+
+    @Volatile var pasteIntoFocusedField: ((text: String, keepOnClipboard: Boolean) -> PasteOutcome)? = null
+    @Volatile var accessibilityWindowManager: (() -> WindowManager?)? = null
+    @Volatile var isOverlaySuppressed: () -> Boolean = { false }
+    @Volatile var airPodsMicBridge: AirPodsMicBridge? = null
+    @Volatile var openFlowTabIntent: ((Context) -> Intent)? = null
+    @Volatile var openAccessibilitySettings: ((Context) -> Unit)? = null
+    @Volatile var isReduceMotionEnabled: (Context) -> Boolean = { false }
+    @Volatile var isReduceTransparencyEnabled: (Context) -> Boolean = { false }
+
+    /** Called by `BreathAccessService` on real foreground app changes (ignores `pro` itself & system transients). */
+    fun onForegroundAppChanged(packageName: String?, appLabel: String?) {
+        if (packageName.isNullOrBlank()) return
+        _targetPackage.value = packageName
+        _targetAppName.value = appLabel?.takeIf { it.isNotBlank() } ?: packageName.substringAfterLast('.')
+    }
+
+    fun onAccessibilityConnectionChanged(connected: Boolean) {
+        _accessibilityConnected.value = connected
+        if (!connected) {
+            pasteIntoFocusedField = null
+            accessibilityWindowManager = null
+        }
+    }
+
+    /** Copies [text] to the Android clipboard safely, returning true on success. */
+    fun copyToClipboard(context: Context, text: String, label: String = "Flow transcript"): Boolean = runCatching {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        true
+    }.getOrDefault(false)
+}

@@ -165,6 +165,8 @@ android {
 }
 
 dependencies {
+    implementation(project(":core-asr"))
+    implementation(project(":feature-dictation"))
     implementation("com.android.tools.build:apksig:9.2.1")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.accompanist.permissions)

@@ -27,5 +27,5 @@ Rules worth remembering when changing this folder:
 - **Record "this app has paused" only at the first drawn frame**, never at attach, so a layer that failed to draw cannot use up an app's turn.
 - **Nothing is measured, allocated for the first time or rebuilt while it animates.** Prepare it in `refresh()` or `BreathView`'s caches.
 - **No timers or polling.** Every rule is a timestamp or a remembered window, compared only when a window opens.
-- **Do not turn on screen-content access** (`canRetrieveWindowContent`). Jake chose to keep it off; it is the only thing that would reveal a closed app exactly.
+- **Breathe never reads screen content or text.** `canRetrieveWindowContent="true"` is declared solely so the multiplexed **Flow** dictation module can lazily call `findFocus(FOCUS_INPUT)` at dictation stop/paste time (refusing `isPassword` nodes) for cursor-safe `ACTION_PASTE` without registering a second AccessibilityService on One UI 9. Breathe's own `onAccessibilityEvent` remains strictly `TYPE_WINDOW_STATE_CHANGED` only.
 - Fonts are Barlow Condensed (SIL Open Font License, `res/raw/barlow_condensed_license.txt`).

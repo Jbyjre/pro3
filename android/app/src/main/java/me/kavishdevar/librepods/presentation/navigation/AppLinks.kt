@@ -31,6 +31,8 @@ object AppLinks {
     const val ISLAND_TAB = "island_tab"
     /** The Phone tab (from an active timer notification). */
     const val PHONE_TAB = "phone_tab"
+    /** The Flow voice dictation tab (from the active dictation notification or permission prompt). */
+    const val FLOW_TAB = "flow_tab"
     /** Troubleshooting (freeze and crash reports). */
     const val TROUBLESHOOTING = "troubleshooting"
 

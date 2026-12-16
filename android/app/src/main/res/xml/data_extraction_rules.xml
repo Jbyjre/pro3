@@ -7,6 +7,8 @@
         <exclude domain="file" path="logs" />
         <exclude domain="file" path="recordings" />
         <exclude domain="file" path="exports" />
+        <!-- flow/ (vault, WAVs, local models) is excluded here; domain="database" (flow_sessions.db) is excluded automatically by omission from <include>. -->
+        <exclude domain="file" path="flow" />
         <exclude domain="sharedpref" path="updates.xml" />
     </cloud-backup>
     <device-transfer>
@@ -15,6 +17,7 @@
         <exclude domain="file" path="updates" />
         <exclude domain="file" path="logs" />
         <exclude domain="file" path="exports" />
+        <exclude domain="file" path="flow" />
         <exclude domain="sharedpref" path="updates.xml" />
     </device-transfer>
 </data-extraction-rules>

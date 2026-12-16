@@ -116,6 +116,18 @@ fun LongPress(viewModel: AirPodsViewModel, name: String, navigateToPurchase: () 
                 },
                 enabled = state.isPremium
             )
+
+            StyledListItem(
+                name = "Flow dictation",
+                selected = longPressAction == StemAction.FLOW_DICTATION,
+                onClick = {
+                    viewModel.setLongPressAction(
+                        name,
+                        StemAction.FLOW_DICTATION
+                    )
+                },
+                enabled = state.isPremium
+            )
         }
 
         if (!state.isPremium) {

@@ -13,8 +13,12 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
@@ -129,6 +133,15 @@ fun AppNavGraph(
                                         navigateToApps = { navigate(Screen.Apps) },
                                     )
                                     AppTab.Breathe -> BreatheScreen(navigateToApps = { navigate(Screen.Apps) })
+                                    AppTab.Flow -> {
+                                        val topSpace = if (m3eEnabled) 12.dp
+                                            else androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+                                        me.kavishdevar.librepods.flow.dictation.ui.FlowScreen(
+                                            topBarSpace = topSpace,
+                                            bottomBarSpace = LocalTabBarSpace.current,
+                                            reduceMotion = reduce,
+                                        )
+                                    }
                                     AppTab.Headphones -> {
                                         // Don't cover the page with a full-screen spinner while the
                                         // background service binds in the first moment: the waiting

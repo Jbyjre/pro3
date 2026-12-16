@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application>
+        <!-- Android 17 WIU-safe foreground dictation service (persists across apps & dismissed keyboard). -->
+        <service
+            android:name=".service.FlowDictationService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 1-frame translucent WIU trampoline for One Hand Operation+, Side Button, RegiStar, overlays & AirPods. -->
+        <activity
+            android:name=".service.FlowTriggerActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:finishOnTaskLaunch="true"
+            android:label="@string/flow_shortcut_label"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.FlowTrampoline">
+            <intent-filter>
+                <action android:name="io.github.jbyjre.glint.action.TOGGLE_FLOW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- One UI Quick Settings tile for 1-tap system-wide dictation toggle. -->
+        <service
+            android:name=".service.FlowQSTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_flow_qs"
+            android:label="@string/flow_qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

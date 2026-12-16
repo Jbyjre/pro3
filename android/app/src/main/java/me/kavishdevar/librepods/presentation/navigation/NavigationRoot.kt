@@ -80,6 +80,11 @@ fun NavigationRoot(
                 tab = AppTab.Phone
                 return@collect
             }
+            if (target == AppLinks.FLOW_TAB) {
+                while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                tab = AppTab.Flow
+                return@collect
+            }
             val page = when (target) {
                 AppLinks.HEART -> listOf(Screen.HeartRate)
                 AppLinks.TROUBLESHOOTING -> listOf(Screen.AppSettings, Screen.Troubleshooting)
@@ -116,6 +121,7 @@ fun NavigationRoot(
         Screen.AirPodsSettings -> when (tab) {
             AppTab.Phone -> "pro"
             AppTab.Breathe -> "Breathe"
+            AppTab.Flow -> "Flow"
             AppTab.Headphones -> when {
                 !chosenDevice.isAirPods -> chosenDevice.name
                 isLocallyConnected -> deviceName.ifBlank { "AirPods" }
