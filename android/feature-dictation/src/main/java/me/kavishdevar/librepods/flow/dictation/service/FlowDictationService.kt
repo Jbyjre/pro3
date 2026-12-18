@@ -50,7 +50,7 @@ class FlowDictationService : Service() {
         super.onCreate()
         hub = FlowEngineHub.get(this)
         ensureChannel()
-        overlay = FlowOverlayController(this, hub.controller)
+        overlay = FlowOverlayController(this, hub.controller, hub.settingsStore)
         scope.launch {
             hub.controller.uiState.collect { state ->
                 if (state.phase != FlowPhase.IDLE) {
@@ -59,6 +59,7 @@ class FlowDictationService : Service() {
                 if (hub.settingsStore.current.floatingPillEnabled) {
                     if (state.phase != FlowPhase.IDLE) {
                         overlay?.show()
+                        overlay?.updateGhostPreview()
                     } else {
                         overlay?.dismiss()
                     }

@@ -6,11 +6,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.kavishdevar.librepods.flow.asr.model.AudioSourceKind
+import me.kavishdevar.librepods.flow.asr.model.CohereSpeechModel
+import me.kavishdevar.librepods.flow.asr.model.CohereTextModel
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
 import me.kavishdevar.librepods.flow.asr.model.ExecutionMode
+import me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle
 import me.kavishdevar.librepods.flow.asr.model.FlowSettings
+import me.kavishdevar.librepods.flow.asr.model.FlowStudioStyle
 import me.kavishdevar.librepods.flow.asr.model.LocalModelKind
+import me.kavishdevar.librepods.flow.asr.model.OverlayAnchorEdge
+import me.kavishdevar.librepods.flow.asr.model.PolishBrainChoice
 import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
+import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
+import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
+import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +53,9 @@ class FlowSettingsStore(private val file: File) {
             .take(FlowSettings.MAX_CUSTOM_VOCABULARY),
         localThreadCount = s.localThreadCount.coerceIn(2, 6),
         localIdleUnloadSeconds = s.localIdleUnloadSeconds.coerceIn(15, 600),
+        chunkCadenceMs = s.chunkCadenceMs.coerceIn(FlowSettings.MIN_CHUNK_CADENCE_MS, FlowSettings.MAX_CHUNK_CADENCE_MS),
+        overlayYFraction = s.overlayYFraction.coerceIn(0.04f, 0.86f),
+        speechLanguage = s.speechLanguage.trim().ifBlank { "en" }.lowercase(),
     )
 
     private fun loadFromDisk(): FlowSettings {
@@ -52,10 +64,16 @@ class FlowSettingsStore(private val file: File) {
             val raw = AtomicFile(file).readFully().toString(Charsets.UTF_8)
             val json = JSONObject(raw)
             val vocabArr = json.optJSONArray("customVocabulary")
-            val vocab = if (vocabArr != null) {
+            val loadedVocab = if (vocabArr != null) {
                 List(vocabArr.length()) { i -> vocabArr.optString(i) }.filter { it.isNotBlank() }
             } else {
                 FlowSettings.DEFAULT_VOCABULARY
+            }
+            // Upgrade legacy 15-term starter list once without losing user-added custom terms.
+            val vocab = if (json.optInt("vocabPackVersion", 0) < VOCAB_PACK_VERSION) {
+                VocabularyPacks.migrateIfLegacy(loadedVocab)
+            } else {
+                loadedVocab
             }
             val overridesObj = json.optJSONObject("personaOverrides")
             val overrides = buildMap {
@@ -89,6 +107,21 @@ class FlowSettingsStore(private val file: File) {
                     localThreadCount = json.optInt("localThreadCount", FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS),
                     localIdleUnloadSeconds = json.optInt("localIdleUnloadSeconds", FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC),
                     personaOverrides = overrides,
+                    speechProvider = enumOrDefault(json.optString("speechProvider"), SpeechProviderChoice.AUTO),
+                    polishBrain = enumOrDefault(json.optString("polishBrain"), PolishBrainChoice.AUTO),
+                    cohereSpeechModel = enumOrDefault(json.optString("cohereSpeechModel"), CohereSpeechModel.POWER_2B),
+                    cohereTextModel = enumOrDefault(json.optString("cohereTextModel"), CohereTextModel.COMMAND_R7B_LIGHT),
+                    speechLanguage = json.optString("speechLanguage", "en"),
+                    chunkedQueueEnabled = json.optBoolean("chunkedQueueEnabled", true),
+                    chunkCadenceMs = json.optInt("chunkCadenceMs", FlowSettings.DEFAULT_CHUNK_CADENCE_MS),
+                    studioStyle = enumOrDefault(json.optString("studioStyle"), FlowStudioStyle.APPLE_GLASS),
+                    floatingUiStyle = enumOrDefault(json.optString("floatingUiStyle"), FloatingUiStyle.DYNAMIC_PILL),
+                    showLiveWordTicker = json.optBoolean("showLiveWordTicker", true),
+                    ghostPreviewEnabled = json.optBoolean("ghostPreviewEnabled", false),
+                    persistentEdgeBubbleEnabled = json.optBoolean("persistentEdgeBubbleEnabled", false),
+                    overlayAnchorEdge = enumOrDefault(json.optString("overlayAnchorEdge"), OverlayAnchorEdge.TOP_CENTER),
+                    overlayYFraction = json.optDouble("overlayYFraction", FlowSettings.DEFAULT_OVERLAY_Y_FRACTION.toDouble()).toFloat(),
+                    volumeShortcutMode = enumOrDefault(json.optString("volumeShortcutMode"), VolumeShortcutMode.OFF),
                 )
             )
         }.getOrDefault(FlowSettings())
@@ -97,6 +130,7 @@ class FlowSettingsStore(private val file: File) {
     private fun saveToDisk(s: FlowSettings) {
         file.parentFile?.mkdirs()
         val json = JSONObject().apply {
+            put("vocabPackVersion", VOCAB_PACK_VERSION)
             put("executionMode", s.executionMode.name)
             put("racingStrategy", s.racingStrategy.name)
             put("graceWindowMs", s.graceWindowMs)
@@ -118,6 +152,21 @@ class FlowSettingsStore(private val file: File) {
             put("personaOverrides", JSONObject().apply {
                 for ((k, v) in s.personaOverrides) put(k, v.name)
             })
+            put("speechProvider", s.speechProvider.name)
+            put("polishBrain", s.polishBrain.name)
+            put("cohereSpeechModel", s.cohereSpeechModel.name)
+            put("cohereTextModel", s.cohereTextModel.name)
+            put("speechLanguage", s.speechLanguage)
+            put("chunkedQueueEnabled", s.chunkedQueueEnabled)
+            put("chunkCadenceMs", s.chunkCadenceMs)
+            put("studioStyle", s.studioStyle.name)
+            put("floatingUiStyle", s.floatingUiStyle.name)
+            put("showLiveWordTicker", s.showLiveWordTicker)
+            put("ghostPreviewEnabled", s.ghostPreviewEnabled)
+            put("persistentEdgeBubbleEnabled", s.persistentEdgeBubbleEnabled)
+            put("overlayAnchorEdge", s.overlayAnchorEdge.name)
+            put("overlayYFraction", s.overlayYFraction.toDouble())
+            put("volumeShortcutMode", s.volumeShortcutMode.name)
         }
         val atomic = AtomicFile(file)
         val out = atomic.startWrite()
@@ -132,4 +181,8 @@ class FlowSettingsStore(private val file: File) {
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =
         raw?.takeIf { it.isNotBlank() }?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: default
+
+    companion object {
+        private const val VOCAB_PACK_VERSION = 2
+    }
 }

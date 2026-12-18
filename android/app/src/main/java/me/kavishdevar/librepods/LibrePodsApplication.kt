@@ -57,6 +57,7 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
             isOverlaySuppressed = { me.kavishdevar.librepods.breathing.BreathInteraction.active }
             isReduceMotionEnabled = { ctx -> me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceMotion(ctx) }
             isReduceTransparencyEnabled = { ctx -> me.kavishdevar.librepods.presentation.glint.GlintComfort.reduceTransparency(ctx) }
+            edgeMarginDpProvider = { me.kavishdevar.librepods.services.PhoneProfile.edgeDp }
         }
 
         // Android keeps a note of why pro last stopped (a freeze, a crash): save a readable copy

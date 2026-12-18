@@ -10,18 +10,32 @@ import me.kavishdevar.librepods.flow.asr.audio.AudioFormatSpec
 import me.kavishdevar.librepods.flow.asr.audio.PcmFanOutBus
 import me.kavishdevar.librepods.flow.asr.audio.PcmResampler
 import me.kavishdevar.librepods.flow.asr.audio.WhisperNormalizer
+import me.kavishdevar.librepods.flow.asr.controller.VolumeShortcutDetector
+import me.kavishdevar.librepods.flow.asr.engine.ChunkedTranscriptionPipeline
+import me.kavishdevar.librepods.flow.asr.engine.CohereChatPolishClient
+import me.kavishdevar.librepods.flow.asr.engine.CohereTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiBatchTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveConfig
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GroqAndOpenAiClient
+import me.kavishdevar.librepods.flow.asr.engine.LiveWordTicker
+import me.kavishdevar.librepods.flow.asr.engine.OpenRouterTranscribeClient
+import me.kavishdevar.librepods.flow.asr.engine.OverlapTranscriptStitcher
+import me.kavishdevar.librepods.flow.asr.engine.RollingChunkSlicer
+import me.kavishdevar.librepods.flow.asr.local.BsgzUnpacker
+import me.kavishdevar.librepods.flow.asr.local.CohereMelFrontend
 import me.kavishdevar.librepods.flow.asr.local.EnergyVadChunker
+import me.kavishdevar.librepods.flow.asr.local.SentencePieceBpeDecoder
 import me.kavishdevar.librepods.flow.asr.model.ApiVendor
+import me.kavishdevar.librepods.flow.asr.model.CohereSpeechModel
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
 import me.kavishdevar.librepods.flow.asr.model.EngineTag
 import me.kavishdevar.librepods.flow.asr.model.KeyCapability
 import me.kavishdevar.librepods.flow.asr.model.KeyPolicy
 import me.kavishdevar.librepods.flow.asr.model.PersonaResolver
 import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
+import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
+import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocket
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketFactory
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketListener
@@ -31,7 +45,11 @@ import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
 import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
 import me.kavishdevar.librepods.flow.asr.vault.VaultCipher
 import me.kavishdevar.librepods.flow.asr.vault.VaultStorage
+import android.view.KeyEvent
 import org.json.JSONObject
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -345,6 +363,349 @@ class FlowCoreAsrTest {
             PersonaResolver.resolve("com.anthropic.claude", DictationPersona.AUTO, mapOf("com.anthropic.claude" to DictationPersona.VERBATIM)),
         )
     }
+
+    // ---- 5. Flow v2: Cohere, OpenRouter, Gemini 3.5 / Gemma 4 polish ----
+
+    @Test
+    fun cohereAndOpenRouterAndGeminiPolishBuildersAndParsersWork() {
+        val fakeWav = ByteArray(100) { (it % 7).toByte() }
+        val multipart = CohereTranscribeClient.buildMultipartPayload(
+            boundary = "test-boundary",
+            wavBytes = fakeWav,
+            modelId = CohereSpeechModel.POWER_2B.modelId,
+            language = "en",
+            cleanMode = true,
+        ).toString(Charsets.UTF_8)
+        assertTrue(multipart.contains("name=\"model\"\r\n\r\ncohere-transcribe-2.0"))
+        assertTrue(multipart.contains("name=\"language\"\r\n\r\nen"))
+        assertTrue(multipart.contains("name=\"transcript_mode\"\r\n\r\nclean"))
+        assertTrue(multipart.contains("filename=\"audio.wav\""))
+        assertEquals("Clean Cohere text", CohereTranscribeClient.parseTranscriptionText("""{"text":"Clean Cohere text"}"""))
+
+        val orJson = JSONObject(OpenRouterTranscribeClient.buildRequestJson(fakeWav, CohereSpeechModel.LIGHT_NANO.openRouterId))
+        assertEquals("cohere/transcribe-2-nano", orJson.getString("model"))
+        assertEquals("wav", orJson.getJSONObject("input_audio").getString("format"))
+        assertTrue(orJson.getJSONObject("input_audio").getString("data").isNotBlank())
+
+        val chatReq = JSONObject(CohereChatPolishClient.buildChatRequestJson("Be crisp.", "um hello world", "command-r7b-12-2024"))
+        assertEquals("command-r7b-12-2024", chatReq.getString("model"))
+        assertEquals(
+            "Hello world.",
+            CohereChatPolishClient.parseChatResponseText("""{"message":{"content":[{"type":"text","text":"Hello world."}]}}"""),
+        )
+        assertEquals(
+            "Fallback text.",
+            CohereChatPolishClient.parseChatResponseText("""{"choices":[{"message":{"content":"Fallback text."}}]}"""),
+        )
+
+        val gem35 = JSONObject(GroqAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemini-3.5-flash-lite"))
+        assertEquals("MINIMAL", gem35.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertTrue(gem35.has("systemInstruction"))
+        assertEquals(
+            "Test.",
+            GroqAndOpenAiClient.parseGenerateContentText(
+                """{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"},{"text":"Test."}]}}]}"""
+            ),
+        )
+
+        val gemma = JSONObject(GroqAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemma-4-26b-a4b-it"))
+        assertFalse("Gemma must omit systemInstruction", gemma.has("systemInstruction"))
+        assertFalse("Gemma must omit thinkingConfig", gemma.getJSONObject("generationConfig").has("thinkingConfig"))
+        val gemmaUser = gemma.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(gemmaUser.contains("Polish cleanly."))
+        assertTrue(gemmaUser.contains("um test"))
+    }
+
+    // ---- 6. Six-key Google AI Studio bulk import, failover, cooldown clear & round-robin ----
+
+    @Test
+    fun keyVaultBulkImportsSixGoogleKeysAndTraversesAllOnFailover() {
+        var now = 5_000_000L
+        val vault = FlowKeyVault(cipher = TestXorCipher(), storage = InMemoryVaultStorage(), clock = { now })
+        val rawPaste = """
+            AIzaKeyNumber0001
+            AIzaKeyNumber0002, AIzaKeyNumber0003
+            AIzaKeyNumber0002
+            AIzaKeyNumber0004
+            AIzaKeyNumber0005
+            AIzaKeyNumber0006
+        """.trimIndent()
+
+        val added = vault.bulkImportKeys(ApiVendor.GOOGLE_AI_STUDIO, rawPaste)
+        assertEquals(6, added.size)
+        assertEquals(6, vault.current.keys.size)
+        assertEquals(KeyPolicy.EXPLICIT_FAILOVER, vault.current.policy)
+        assertEquals("Google AI Studio 1", vault.current.keys[0].label)
+        assertEquals("Google AI Studio 6", vault.current.keys[5].label)
+
+        // Fail keys 1..5 with HTTP 429 and confirm key 6 is selected.
+        val seq = vault.resolveKeySequence(KeyCapability.AI_POLISH, ApiVendor.GOOGLE_AI_STUDIO)
+        assertEquals(6, seq.size)
+        for (i in 0 until 5) {
+            vault.recordFailure(seq[i].entry.id, httpStatus = 429, reason = "RPM hit", retryAfterMs = 60_000L)
+        }
+        val survivor = vault.resolveKey(KeyCapability.AI_POLISH, ApiVendor.GOOGLE_AI_STUDIO)
+        assertNotNull(survivor)
+        assertEquals(seq[5].entry.id, survivor!!.entry.id)
+        assertTrue(survivor.usedFailover)
+
+        vault.clearAllCooldowns()
+        val afterClear = vault.resolveKey(KeyCapability.AI_POLISH, ApiVendor.GOOGLE_AI_STUDIO)
+        assertEquals(seq[0].entry.id, afterClear?.entry?.id)
+
+        // Pool rotation visits every single one of the 6 keys across 6 consecutive calls.
+        vault.setPolicy(KeyPolicy.ROUND_ROBIN_POOL)
+        val visited = (1..6).mapNotNull {
+            vault.resolveKey(KeyCapability.AI_POLISH, ApiVendor.GOOGLE_AI_STUDIO)?.entry?.id
+        }.toSet()
+        assertEquals(6, visited.size)
+    }
+
+    // ---- 7. Custom Vocabulary Pack migration ----
+
+    @Test
+    fun vocabularyMigrationExpandsLegacyTermsWhilePreservingCustomOnes() {
+        val legacy = listOf("LibrePods", "Claude Code")
+        val migrated = VocabularyPacks.migrateIfLegacy(legacy)
+        assertTrue(migrated.contains("LibrePods"))
+        assertTrue(migrated.size >= VocabularyPacks.DEFAULT_TERMS.size)
+
+        val customized = listOf("LibrePods", "MyCustomProjectWord")
+        assertEquals(customized, VocabularyPacks.migrateIfLegacy(customized))
+    }
+
+    // ---- 8. Whisperian BSGZ unpacker, Cohere Mel frontend & SentencePiece BPE decoder ----
+
+    @Test
+    fun bsgzUnpackerRestoresOriginalBytesAndRejectsCorruption() {
+        val original = ByteArray(1030) { i -> ((i * 37) and 0xFF).toByte() }
+        val expectedSha = sha256Hex(original)
+        val shuffled = shuffleBlock(original)
+        val packed = tempFolder.newFile("test.bsgz")
+        GZIPOutputStream(FileOutputStream(packed)).use { it.write(shuffled) }
+
+        val target = tempFolder.newFile("restored.bin")
+        BsgzUnpacker.unpack(
+            packedFile = packed,
+            targetFile = target,
+            expectedBytes = original.size.toLong(),
+            expectedSha256 = expectedSha,
+            blockBytes = 512,
+        )
+        assertTrue(original.contentEquals(target.readBytes()))
+
+        val badTarget = tempFolder.newFile("bad.bin")
+        var threw = false
+        try {
+            BsgzUnpacker.unpack(
+                packedFile = packed,
+                targetFile = badTarget,
+                expectedBytes = original.size.toLong(),
+                expectedSha256 = "0".repeat(64),
+                blockBytes = 512,
+            )
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+        assertTrue("Expected checksum mismatch to throw", threw)
+    }
+
+    @Test
+    fun cohereMelFrontendComputesExpectedShapeNormalizationAndQuietLift() {
+        val fftSize = 512
+        val windowSize = 400
+        val hopSize = 160
+        val bins = 128
+        val specBins = fftSize / 2 + 1
+        val window = FloatArray(windowSize) { 0.54f }
+        val mel = FloatArray(bins * specBins) { 0.01f }
+        val frontend = CohereMelFrontend(window, mel, fftSize, windowSize, hopSize, bins)
+
+        val pcm = generateTonePcm(sampleRate = 16_000, frames = 16_000, amplitude = 240)
+        val res = frontend.computeFromPcm16(pcm, applyQuietClipLift = true)
+        val expectedFrames = 1 + 16_000 / hopSize
+        assertEquals(expectedFrames, res.frameCount)
+        assertEquals(expectedFrames * bins, res.features.size)
+        assertTrue(res.attentionMask[0])
+        assertTrue(res.attentionMask[expectedFrames - 2])
+        assertFalse(res.attentionMask[expectedFrames - 1])
+
+        // Confirm per-bin zero mean across valid frames.
+        val valid = 16_000 / hopSize
+        var sum = 0.0
+        for (t in 0 until valid) sum += res.features[t * bins]
+        assertEquals(0.0, sum / valid, 1e-3)
+
+        // Quiet 1 s clip lifted vs unlifted produces finite non-identical features when dither=0.
+        val noDither = CohereMelFrontend(window, mel, fftSize, windowSize, hopSize, bins, dither = 0f)
+        val lifted = noDither.computeFromPcm16(pcm, applyQuietClipLift = true)
+        val unlifted = noDither.computeFromPcm16(pcm, applyQuietClipLift = false)
+        assertTrue(lifted.features.all { it.isFinite() })
+        assertTrue(unlifted.features.all { it.isFinite() })
+        assertFalse(lifted.features.contentEquals(unlifted.features))
+    }
+
+    @Test
+    fun sentencePieceBpeDecoderHandlesSpacesByteFallbackAndSpecialTokens() {
+        val json = """
+            {
+              "model": {
+                "vocab": {
+                  "<bos>": 0,
+                  "<eos>": 3,
+                  "▁Hello": 10,
+                  "▁world": 11,
+                  "<0xE2>": 12,
+                  "<0x80>": 13,
+                  "<0x94>": 14,
+                  "!": 15
+                }
+              },
+              "added_tokens": [
+                {"id": 0, "content": "<bos>", "special": true},
+                {"id": 3, "content": "<eos>", "special": true}
+              ]
+            }
+        """.trimIndent()
+        val dec = SentencePieceBpeDecoder.fromJson(json)
+        assertEquals("Hello world—!", dec.decode(intArrayOf(0, 10, 11, 12, 13, 14, 15, 3)))
+    }
+
+    // ---- 9. Rolling 2-second chunked pipeline & live 1-3 word ticker ----
+
+    @Test
+    fun rollingChunkSlicerStitcherTickerAndPipelinePreserveOrder() = runBlocking {
+        val slicer = RollingChunkSlicer(targetChunkMs = 2_000, minChunkMs = 1_500, maxChunkMs = 2_600, overlapMs = 200)
+        val speech100ms = generateTonePcm(16_000, 1_600, 4_000)
+        val emitted = mutableListOf<ByteArray>()
+        repeat(28) {
+            slicer.feed(speech100ms)?.let { emitted.add(it) }
+        }
+        assertTrue("Expected at least 1 rolling chunk during 2.8s speech", emitted.isNotEmpty())
+        slicer.flush()?.let { emitted.add(it) }
+
+        val stitched = OverlapTranscriptStitcher.stitch(
+            listOf("Hey Claude please review", "please review the Android build", "Android build and push main")
+        )
+        assertEquals("Hey Claude please review the Android build and push main", stitched)
+        assertEquals("and push main", LiveWordTicker.extractTailWords(stitched, maxWords = 3))
+
+        // Out-of-order completion still re-assembles cleanly in sequence order.
+        val liveUpdates = CopyOnWriteArrayList<Pair<String, String>>()
+        val pipeline = ChunkedTranscriptionPipeline(
+            scope = this,
+            targetChunkMs = 2_000,
+            maxConcurrency = 2,
+            transcribeChunk = { idx, _ ->
+                if (idx == 0) delay(80L) else delay(10L)
+                when (idx) {
+                    0 -> "first second third"
+                    1 -> "second third fourth"
+                    else -> "fourth fifth"
+                }
+            },
+            onLiveTextUpdate = { s, w -> liveUpdates.add(s to w) },
+        )
+        repeat(45) { pipeline.feedPcm(speech100ms) }
+        val finalText = pipeline.finishAndJoin(timeoutMs = 2_000L)
+        assertTrue(finalText.startsWith("first second third fourth"))
+        assertTrue(liveUpdates.isNotEmpty())
+    }
+
+    // ---- 10. Hardware volume-key shortcut detector ----
+
+    @Test
+    fun volumeShortcutDetectorSupportsChordHoldReplayDoublePressAndBypass() {
+        var now = 1_000L
+        var triggers = 0
+        val volumeAdjusts = mutableListOf<Int>()
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        val scheduler = object : VolumeShortcutDetector.DelayedScheduler {
+            override fun postDelayed(delayMs: Long, action: () -> Unit): Any {
+                val entry = (now + delayMs) to action
+                scheduled.add(entry)
+                return entry
+            }
+            override fun cancel(token: Any) {
+                scheduled.remove(token)
+            }
+        }
+        var mode = VolumeShortcutMode.OFF
+        var intercept = true
+        val detector = VolumeShortcutDetector(
+            modeProvider = { mode },
+            shouldIntercept = { intercept },
+            onTrigger = { triggers++ },
+            onShortTapVolumeAdjust = { volumeAdjusts.add(it) },
+            clockMs = { now },
+            scheduler = scheduler,
+        )
+
+        // OFF bypasses completely.
+        assertFalse(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+
+        // BOTH_VOLUME_KEYS chord within 220 ms triggers once.
+        mode = VolumeShortcutMode.BOTH_VOLUME_KEYS
+        detector.handle(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
+        now += 100L
+        assertTrue(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+        assertEquals(1, triggers)
+        detector.handle(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
+
+        // HOLD_VOLUME_DOWN: short tap replays volume down; 500 ms hold triggers Flow.
+        mode = VolumeShortcutMode.HOLD_VOLUME_DOWN
+        assertTrue(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+        now += 120L
+        assertTrue(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP))
+        assertEquals(listOf(-1), volumeAdjusts)
+        assertEquals(1, triggers)
+
+        assertTrue(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+        assertEquals(1, scheduled.size)
+        scheduled.removeAt(0).second.invoke()
+        assertEquals(2, triggers)
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
+
+        // DOUBLE_PRESS_VOLUME_DOWN within 350 ms triggers Flow.
+        mode = VolumeShortcutMode.DOUBLE_PRESS_VOLUME_DOWN
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
+        now += 50L
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
+        now += 150L
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
+        now += 50L
+        assertTrue(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP))
+        assertEquals(3, triggers)
+
+        // shouldIntercept = false disables shortcut safely (calls / Breathe / screen off).
+        intercept = false
+        assertFalse(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+    }
+
+    private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {
+        val out = ByteArray(input.size)
+        var offset = 0
+        while (offset < input.size) {
+            val len = minOf(blockBytes, input.size - offset)
+            val aligned = (len / 4) * 4
+            val stride = aligned / 4
+            for (i in 0 until stride) {
+                out[offset + i] = input[offset + i * 4]
+                out[offset + stride + i] = input[offset + i * 4 + 1]
+                out[offset + stride * 2 + i] = input[offset + i * 4 + 2]
+                out[offset + stride * 3 + i] = input[offset + i * 4 + 3]
+            }
+            if (aligned < len) {
+                System.arraycopy(input, offset + aligned, out, offset + aligned, len - aligned)
+            }
+            offset += len
+        }
+        return out
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun generateTonePcm(sampleRate: Int, frames: Int, amplitude: Int): ByteArray {
         val out = ByteArray(frames * 2)

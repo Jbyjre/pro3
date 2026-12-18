@@ -162,6 +162,20 @@ android {
     ndkVersion = providers.gradleProperty("ndkVersion").getOrElse("30.0.14904198")
 
     flavorDimensions += "env"
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += setOf(
+                "lib/x86/libonnxruntime.so",
+                "lib/x86/libonnxruntime4j_jni.so",
+                "lib/x86_64/libonnxruntime.so",
+                "lib/x86_64/libonnxruntime4j_jni.so",
+                "lib/armeabi-v7a/libonnxruntime.so",
+                "lib/armeabi-v7a/libonnxruntime4j_jni.so",
+            )
+        }
+    }
 }
 
 dependencies {

@@ -288,6 +288,127 @@ class FlowKeyVault(
         primary?.let { KeyResolution(it, usedFailover = false, policyUsed = snap.policy) }
     }
 
+    /**
+     * Returns ALL enabled keys for [preferredVendor] ordered by the active [KeyPolicy]
+     * (healthy non-cooling keys first, followed by cooling keys only if every key is cooling).
+     * Lets live handshake, 2 s chunk queues, batch recovery, and LLM polish traverse all 6 Google keys smoothly.
+     */
+    fun resolveKeySequence(
+        capability: KeyCapability,
+        preferredVendor: ApiVendor? = null,
+    ): List<KeyResolution> = synchronized(lock) {
+        val snap = _state.value
+        val now = clock()
+        val enabled = snap.keys.filter {
+            it.enabled && it.secret.isNotBlank() && (preferredVendor == null || it.vendor == preferredVendor)
+        }
+        if (enabled.isEmpty()) return emptyList()
+
+        val healthy = enabled.filterNot { it.isCoolingDown(now) }
+        val cooling = enabled.filter { it.isCoolingDown(now) }
+
+        val orderedHealthy: List<ApiKeyEntry> = when (snap.policy) {
+            KeyPolicy.ROUND_ROBIN_POOL -> {
+                if (healthy.isEmpty()) {
+                    emptyList()
+                } else {
+                    val bucket = preferredVendor ?: healthy.first().vendor
+                    val start = roundRobinCursor.getOrDefault(bucket, 0) % healthy.size
+                    roundRobinCursor[bucket] = (start + 1) % healthy.size
+                    List(healthy.size) { offset -> healthy[(start + offset) % healthy.size] }
+                }
+            }
+            KeyPolicy.PER_CAPABILITY -> {
+                val boundId = snap.capabilityBindings[capability]
+                val first = boundId?.let { id -> healthy.firstOrNull { it.id == id } }
+                    ?: selectActive(snap, healthy, preferredVendor)
+                if (first != null) listOf(first) + healthy.filterNot { it.id == first.id } else healthy
+            }
+            KeyPolicy.MANUAL_ACTIVE, KeyPolicy.EXPLICIT_FAILOVER -> {
+                val first = selectActive(snap, healthy, preferredVendor)
+                if (first != null) listOf(first) + healthy.filterNot { it.id == first.id } else healthy
+            }
+        }
+
+        val result = ArrayList<KeyResolution>(enabled.size)
+        orderedHealthy.forEachIndexed { idx, entry ->
+            result.add(KeyResolution(entry, usedFailover = idx > 0, policyUsed = snap.policy))
+        }
+        // Only fall back to cooling keys when zero healthy keys remain (e.g. cooldown expired early).
+        if (result.isEmpty()) {
+            val activeFirst = selectActive(snap, cooling, preferredVendor)
+            val orderedCooling = if (activeFirst != null) {
+                listOf(activeFirst) + cooling.filterNot { it.id == activeFirst.id }
+            } else {
+                cooling
+            }
+            orderedCooling.forEachIndexed { idx, entry ->
+                result.add(KeyResolution(entry, usedFailover = idx > 0, policyUsed = snap.policy))
+            }
+        }
+        result
+    }
+
+    /**
+     * Imports multiple API keys pasted together (newline, comma, semicolon, or whitespace separated),
+     * deduplicates against existing secrets, auto-labels sequentially (`Google AI Studio 1..6`), and
+     * optionally switches [KeyPolicy.MANUAL_ACTIVE] to [KeyPolicy.EXPLICIT_FAILOVER] when >=2 keys exist.
+     */
+    fun bulkImportKeys(
+        vendor: ApiVendor,
+        rawSecretsText: String,
+        labelPrefix: String = vendor.displayName,
+        paidTier: Boolean = false,
+        zdrEnabled: Boolean = false,
+        autoEnableFailover: Boolean = true,
+    ): List<ApiKeyEntry> {
+        val parsed = rawSecretsText
+            .split(Regex("[\\s,;]+"))
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.length >= 10 }
+            .distinct()
+        if (parsed.isEmpty()) return emptyList()
+
+        val imported = mutableListOf<ApiKeyEntry>()
+        mutate { snap ->
+            val existingSecrets = snap.keys.filter { it.vendor == vendor }.map { it.secret.trim() }.toMutableSet()
+            var nextNum = snap.keys.count { it.vendor == vendor } + 1
+            val added = mutableListOf<ApiKeyEntry>()
+            for (secret in parsed) {
+                if (!existingSecrets.add(secret)) continue
+                val entry = ApiKeyEntry(
+                    vendor = vendor,
+                    label = "$labelPrefix $nextNum",
+                    secret = secret,
+                    paidTier = paidTier,
+                    zdrEnabled = zdrEnabled,
+                )
+                nextNum++
+                added.add(entry)
+                imported.add(entry)
+            }
+            if (added.isEmpty()) return@mutate snap
+            val updatedKeys = snap.keys + added
+            val active = snap.activeKeyByVendor.toMutableMap()
+            if (active[vendor] == null) {
+                active[vendor] = added.first().id
+            }
+            val totalForVendor = updatedKeys.count { it.vendor == vendor }
+            val nextPolicy = if (autoEnableFailover && totalForVendor >= 2 && snap.policy == KeyPolicy.MANUAL_ACTIVE) {
+                KeyPolicy.EXPLICIT_FAILOVER
+            } else {
+                snap.policy
+            }
+            snap.copy(keys = updatedKeys, activeKeyByVendor = active, policy = nextPolicy)
+        }
+        return imported
+    }
+
+    /** Clears cooldowns on all keys (useful after quota reset or switching Wi-Fi). */
+    fun clearAllCooldowns() = mutate { snap ->
+        snap.copy(keys = snap.keys.map { it.copy(cooldownUntilMs = 0L, lastError = null) })
+    }
+
     /** Records successful use and clears stale errors on the winning key. */
     fun recordSuccess(keyId: String) = mutate { snap ->
         val now = clock()

@@ -51,6 +51,7 @@ dependencies {
     }
     implementation(libs.androidx.core.ktx)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

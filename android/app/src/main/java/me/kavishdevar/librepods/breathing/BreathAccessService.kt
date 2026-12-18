@@ -637,8 +637,31 @@ class BreathAccessService : AccessibilityService() {
         me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.apply {
             accessibilityWindowManager = { windowManager }
             pasteIntoFocusedField = { text, keepOnClipboard -> performCursorSafePaste(text, keepOnClipboard) }
+            focusedInputBounds = { queryFocusedEditableBounds() }
             onAccessibilityConnectionChanged(true)
         }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        // Never intercept hardware keys during a Breathe pause, phone/VoIP call, or while screen is off.
+        if (attached || isPhoneCallActive()) return super.onKeyEvent(event)
+        val interactive = runCatching {
+            getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        }.getOrDefault(true)
+        if (!interactive) return super.onKeyEvent(event)
+        val handled = me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onHardwareKeyEvent?.invoke(event) ?: false
+        return if (handled) true else super.onKeyEvent(event)
+    }
+
+    /** Lazily returns screen bounds of the focused editable input box for smart overlay avoidance & ghost preview. */
+    private fun queryFocusedEditableBounds(): android.graphics.Rect? {
+        val focused = runCatching {
+            findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull() ?: return null
+        if (!focused.isEditable || focused.isPassword) return null
+        val rect = android.graphics.Rect()
+        focused.getBoundsInScreen(rect)
+        return rect.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 }
     }
 
     /**

@@ -95,12 +95,14 @@ interface LocalAsrRuntime {
     val isAvailable: Boolean
     fun load(model: LocalModelKind, modelFile: File, threadCount: Int): Boolean
     fun transcribePcm16(pcm16Le: ByteArray): String?
+    fun transcribePcm16(pcm16Le: ByteArray, language: String, cleanMode: Boolean): String? =
+        transcribePcm16(pcm16Le)
     fun unload()
 }
 
 /**
- * Discovers an installed native runtime (`sherpa-onnx` or `ggml`) if bundled in the APK, or reports
- * honest availability so Flow preserves recordings safely for cloud/recovery instead of faking results.
+ * Discovers the active native runtime (`CohereNanoOnnxRuntime` ARM64) or reports honest availability
+ * on non-ARM64/test environments so Flow preserves recordings safely instead of faking results.
  */
 object LocalRuntimeRegistry {
     @Volatile
@@ -112,32 +114,16 @@ object LocalRuntimeRegistry {
 
     fun currentRuntime(): LocalAsrRuntime {
         overrideRuntime?.let { return it }
-        val hasSherpa = runCatching {
-            Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
-            true
-        }.getOrDefault(false)
-        if (hasSherpa) {
-            return ReflectiveSherpaRuntime()
+        if (CohereNanoOnnxRuntime.checkRuntimeAvailable()) {
+            return CohereNanoOnnxRuntime()
         }
         return UnbundledLocalRuntime
     }
 }
 
 private object UnbundledLocalRuntime : LocalAsrRuntime {
-    override val runtimeName: String = "ONNX / GGML runtime (not bundled yet)"
+    override val runtimeName: String = "ONNX Runtime ARM64 (phone only)"
     override val isAvailable: Boolean = false
-    override fun load(model: LocalModelKind, modelFile: File, threadCount: Int): Boolean = false
-    override fun transcribePcm16(pcm16Le: ByteArray): String? = null
-    override fun unload() = Unit
-}
-
-/**
- * Placeholder reflective adapter ready for dropping in `sherpa-onnx` 2.0.x+ ARM64 `.aar`/`.so` binaries
- * in a follow-up session without modifying `:core-asr` orchestration or `:feature-dictation` UI.
- */
-private class ReflectiveSherpaRuntime : LocalAsrRuntime {
-    override val runtimeName: String = "sherpa-onnx ARM64"
-    override val isAvailable: Boolean = false // Flips to true once JNI decoder invocation is wired to matching .so ABI.
     override fun load(model: LocalModelKind, modelFile: File, threadCount: Int): Boolean = false
     override fun transcribePcm16(pcm16Le: ByteArray): String? = null
     override fun unload() = Unit

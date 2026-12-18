@@ -45,6 +45,9 @@ object FlowHostBridge {
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
     @Volatile var pasteIntoFocusedField: ((text: String, keepOnClipboard: Boolean) -> PasteOutcome)? = null
+    @Volatile var focusedInputBounds: (() -> android.graphics.Rect?)? = null
+    @Volatile var onHardwareKeyEvent: ((android.view.KeyEvent) -> Boolean)? = null
+    @Volatile var edgeMarginDpProvider: (() -> Float)? = null
     @Volatile var accessibilityWindowManager: (() -> WindowManager?)? = null
     @Volatile var isOverlaySuppressed: () -> Boolean = { false }
     @Volatile var airPodsMicBridge: AirPodsMicBridge? = null
@@ -64,6 +67,7 @@ object FlowHostBridge {
         _accessibilityConnected.value = connected
         if (!connected) {
             pasteIntoFocusedField = null
+            focusedInputBounds = null
             accessibilityWindowManager = null
         }
     }

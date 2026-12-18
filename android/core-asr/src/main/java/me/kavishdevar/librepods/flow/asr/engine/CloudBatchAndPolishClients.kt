@@ -41,6 +41,7 @@ object ContextPromptBuilder {
         persona: DictationPersona,
         targetAppName: String?,
         customVocabulary: List<String>,
+        fromChunkedStream: Boolean = false,
     ): String = buildString {
         append("You are Flow, a precision voice-dictation sharpener. ")
         append("Return ONLY the final cleaned text with zero preamble, zero explanation, and zero surrounding quotes.\n")
@@ -48,11 +49,14 @@ object ContextPromptBuilder {
         append("- Remove spoken filler words (um, uh, like, you know), stumbles, and false starts.\n")
         append("- Resolve spoken self-corrections (e.g. 'send it Tuesday, actually make that Wednesday' -> 'send it Wednesday').\n")
         append("- Preserve every technical detail, nuance, number, code symbol, and speaker intent.\n")
+        if (fromChunkedStream) {
+            append("- The input was stitched from short rolling audio chunks: smoothly remove any duplicated edge words or awkward mid-sentence punctuation breaks using full context.\n")
+        }
         append("- Style goal (${persona.label}): ${persona.instruction}\n")
         if (!targetAppName.isNullOrBlank()) {
             append("- Target app context: $targetAppName.\n")
         }
-        val vocab = customVocabulary.take(80)
+        val vocab = customVocabulary.take(100)
         if (vocab.isNotEmpty()) {
             append("- Preferred spelling for domain terms: ${vocab.joinToString(", ")}.\n")
         }
@@ -67,6 +71,36 @@ class GeminiBatchTranscribeClient(
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 120_000,
 ) {
+    fun transcribePcm16(
+        pcm16Le: ByteArray,
+        key: ApiKeyEntry,
+        smartMode: Boolean,
+        customVocabulary: List<String>,
+    ): CloudCallResult {
+        if (pcm16Le.isEmpty()) return CloudCallResult.Failure("Audio chunk is empty.")
+        return transcribeWavBytes(WavEncoding.pcm16ToWavBytes(pcm16Le), key, smartMode, customVocabulary)
+    }
+
+    fun transcribeWavBytes(
+        wavBytes: ByteArray,
+        key: ApiKeyEntry,
+        smartMode: Boolean,
+        customVocabulary: List<String>,
+    ): CloudCallResult {
+        if (wavBytes.size <= 44) return CloudCallResult.Failure("Audio chunk is empty.")
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        return try {
+            val b64 = Base64.getEncoder().encodeToString(wavBytes)
+            val inputPart = JSONObject()
+                .put("type", "audio")
+                .put("data", b64)
+                .put("mime_type", "audio/wav")
+            submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
     fun transcribeFile(
         audioFile: File,
         key: ApiKeyEntry,
@@ -92,7 +126,20 @@ class GeminiBatchTranscribeClient(
                     .put("uri", uploadedUri)
                     .put("mime_type", "audio/wav")
             }
+            submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
 
+    private fun submitInteraction(
+        baseUrl: String,
+        inputPart: JSONObject,
+        key: ApiKeyEntry,
+        smartMode: Boolean,
+        customVocabulary: List<String>,
+    ): CloudCallResult {
+        return try {
             val vocab = customVocabulary
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -224,6 +271,16 @@ class GroqAndOpenAiClient(
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 90_000,
 ) {
+    fun transcribePcm16(
+        pcm16Le: ByteArray,
+        key: ApiKeyEntry,
+        customVocabulary: List<String>,
+        model: String = GROQ_WHISPER_MODEL,
+    ): CloudCallResult {
+        if (pcm16Le.isEmpty()) return CloudCallResult.Failure("Audio chunk is empty.")
+        return transcribeWavBytes(WavEncoding.pcm16ToWavBytes(pcm16Le), "chunk.wav", key, customVocabulary, model)
+    }
+
     fun transcribeWav(
         audioFile: File,
         key: ApiKeyEntry,
@@ -233,6 +290,20 @@ class GroqAndOpenAiClient(
         if (!audioFile.exists() || audioFile.length() <= 44L) {
             return CloudCallResult.Failure("Audio file is empty or missing.")
         }
+        val wavBytes = runCatching { audioFile.readBytes() }.getOrElse {
+            return CloudCallResult.Failure("Could not read audio file: ${it.message}")
+        }
+        return transcribeWavBytes(wavBytes, audioFile.name, key, customVocabulary, model)
+    }
+
+    fun transcribeWavBytes(
+        wavBytes: ByteArray,
+        fileName: String,
+        key: ApiKeyEntry,
+        customVocabulary: List<String>,
+        model: String = GROQ_WHISPER_MODEL,
+    ): CloudCallResult {
+        if (wavBytes.size <= 44) return CloudCallResult.Failure("Audio file is empty or missing.")
         val baseUrl = key.resolvedBaseUrl().trimEnd('/')
         val boundary = "----FlowBoundary${UUID.randomUUID()}"
         val endpoint = "$baseUrl/audio/transcriptions"
@@ -259,9 +330,9 @@ class GroqAndOpenAiClient(
                 addField("prompt", promptBias)
             }
             payload.write("--$boundary\r\n".toByteArray())
-            payload.write("Content-Disposition: form-data; name=\"file\"; filename=\"${audioFile.name}\"\r\n".toByteArray())
+            payload.write("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\n".toByteArray())
             payload.write("Content-Type: audio/wav\r\n\r\n".toByteArray())
-            payload.write(audioFile.readBytes())
+            payload.write(wavBytes)
             payload.write("\r\n--$boundary--\r\n".toByteArray())
 
             conn.outputStream.use { it.write(payload.toByteArray()) }
@@ -295,31 +366,57 @@ class GroqAndOpenAiClient(
         targetAppName: String?,
         customVocabulary: List<String>,
         key: ApiKeyEntry,
+        modelOverride: String? = null,
+        fromChunkedStream: Boolean = false,
     ): CloudCallResult {
         if (rawTranscript.isBlank() || persona == DictationPersona.VERBATIM) {
             return CloudCallResult.Success(rawTranscript.trim(), EngineTag.GROQ_POLISH, key.label)
         }
-        val systemPrompt = ContextPromptBuilder.buildSystemPrompt(persona, targetAppName, customVocabulary)
+        val systemPrompt = ContextPromptBuilder.buildSystemPrompt(
+            persona = persona,
+            targetAppName = targetAppName,
+            customVocabulary = customVocabulary,
+            fromChunkedStream = fromChunkedStream,
+        )
         return when (key.vendor) {
-            ApiVendor.GOOGLE_AI_STUDIO -> polishWithGemini(rawTranscript, systemPrompt, key)
-            ApiVendor.GROQ, ApiVendor.OPENAI_COMPATIBLE, ApiVendor.COHERE ->
-                polishWithChatCompletions(rawTranscript, systemPrompt, key)
+            ApiVendor.GOOGLE_AI_STUDIO -> polishWithGemini(
+                rawTranscript = rawTranscript,
+                systemPrompt = systemPrompt,
+                key = key,
+                modelId = modelOverride ?: GEMINI_POLISH_MODEL,
+            )
+            ApiVendor.COHERE -> {
+                val cohereModel = me.kavishdevar.librepods.flow.asr.model.CohereTextModel.entries
+                    .firstOrNull { it.modelId == modelOverride }
+                    ?: me.kavishdevar.librepods.flow.asr.model.CohereTextModel.COMMAND_R7B_LIGHT
+                CohereChatPolishClient(connectTimeoutMs, readTimeoutMs).polishTranscript(
+                    rawTranscript = rawTranscript,
+                    persona = persona,
+                    targetAppName = targetAppName,
+                    customVocabulary = customVocabulary,
+                    key = key,
+                    model = cohereModel,
+                    fromChunkedStream = fromChunkedStream,
+                )
+            }
+            ApiVendor.GROQ, ApiVendor.OPENAI_COMPATIBLE, ApiVendor.OPENROUTER ->
+                polishWithChatCompletions(rawTranscript, systemPrompt, key, modelOverride)
         }
     }
 
-    private fun polishWithGemini(rawTranscript: String, systemPrompt: String, key: ApiKeyEntry): CloudCallResult {
+    private fun polishWithGemini(
+        rawTranscript: String,
+        systemPrompt: String,
+        key: ApiKeyEntry,
+        modelId: String = GEMINI_POLISH_MODEL,
+    ): CloudCallResult {
         val baseUrl = key.resolvedBaseUrl().trimEnd('/')
-        val body = JSONObject()
-            .put("model", GEMINI_POLISH_MODEL)
-            .put("system_instruction", systemPrompt)
-            .put("input", rawTranscript)
-            .put("generation_config", JSONObject().put("temperature", 0.15))
-
+        val body = buildGeminiGenerateContentJson(rawTranscript, systemPrompt, modelId)
         return try {
             val resp = postJson(
-                url = "$baseUrl/v1beta/interactions",
+                url = "$baseUrl/v1beta/models/$modelId:generateContent",
                 headers = mapOf("x-goog-api-key" to key.secret),
-                body = body.toString(),
+                body = body,
                 connectTimeoutMs = connectTimeoutMs,
                 readTimeoutMs = readTimeoutMs,
             )
@@ -330,18 +427,25 @@ class GroqAndOpenAiClient(
                     retryAfterMs = resp.retryAfterMs,
                 )
             }
-            val cleaned = GeminiBatchTranscribeClient.parseInteractionText(resp.body).ifBlank { rawTranscript.trim() }
-            CloudCallResult.Success(cleaned, EngineTag.GEMINI_BATCH_1, key.label)
+            val cleaned = parseGenerateContentText(resp.body)
+                .ifBlank { GeminiBatchTranscribeClient.parseInteractionText(resp.body) }
+                .ifBlank { rawTranscript.trim() }
+            CloudCallResult.Success(cleaned, EngineTag.GEMINI_POLISH, key.label)
         } catch (t: Throwable) {
             CloudCallResult.Failure("Gemini polish error: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
-    private fun polishWithChatCompletions(rawTranscript: String, systemPrompt: String, key: ApiKeyEntry): CloudCallResult {
+    private fun polishWithChatCompletions(
+        rawTranscript: String,
+        systemPrompt: String,
+        key: ApiKeyEntry,
+        modelOverride: String?,
+    ): CloudCallResult {
         val baseUrl = key.resolvedBaseUrl().trimEnd('/')
-        val model = when (key.vendor) {
+        val model = modelOverride?.takeIf { it.isNotBlank() } ?: when (key.vendor) {
             ApiVendor.GROQ -> GROQ_POLISH_MODEL
-            ApiVendor.COHERE -> "command-a-03-2025"
+            ApiVendor.OPENROUTER -> "google/gemini-2.5-flash-lite"
             else -> "gpt-4o-mini"
         }
         val messages = JSONArray()
@@ -356,9 +460,13 @@ class GroqAndOpenAiClient(
         }
 
         return try {
+            val headers = buildMap {
+                put("Authorization", "Bearer ${key.secret}")
+                if (key.vendor == ApiVendor.OPENROUTER) put("X-Title", "pro Flow")
+            }
             val resp = postJson(
                 url = "$baseUrl/chat/completions",
-                headers = mapOf("Authorization" to "Bearer ${key.secret}"),
+                headers = headers,
                 body = body.toString(),
                 connectTimeoutMs = connectTimeoutMs,
                 readTimeoutMs = readTimeoutMs,
@@ -381,7 +489,76 @@ class GroqAndOpenAiClient(
     companion object {
         const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
         const val GROQ_POLISH_MODEL = "qwen/qwen3.8-27b"
-        const val GEMINI_POLISH_MODEL = "gemini-3.5-flash"
+        const val GEMINI_POLISH_MODEL = "gemini-3.5-flash-lite"
+
+        /**
+         * Ordered high-quota Gemini/Gemma polish cascade tried per Google key on 429/quota exhaustion.
+         * Combined with 6 Google AI Studio keys this unlocks 3,000+ Flash Lite + 86K+ Gemma 4 requests/day.
+         */
+        val GEMINI_POLISH_CASCADE: List<String> = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemma-4-26b-a4b-it",
+        )
+
+        fun buildGeminiGenerateContentJson(
+            rawTranscript: String,
+            systemPrompt: String,
+            modelId: String,
+        ): String {
+            val isGemma = modelId.startsWith("gemma-", ignoreCase = true)
+            val genConfig = JSONObject().put("temperature", 0.15)
+            // Minimal thinking on Gemini 3.5 Flash Lite gives fastest cleanup turnaround.
+            if (modelId.startsWith("gemini-3.5-flash-lite", ignoreCase = true)) {
+                genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+            }
+            val root = JSONObject().put("generationConfig", genConfig)
+            if (isGemma) {
+                // Inline system instructions for maximum compatibility with Gemma 4 instruction-tuned endpoints.
+                val combined = "$systemPrompt\n\nTranscript to clean:\n$rawTranscript"
+                root.put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", combined)))
+                    )
+                )
+            } else {
+                root.put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                )
+                root.put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", rawTranscript)))
+                    )
+                )
+            }
+            return root.toString()
+        }
+
+        fun parseGenerateContentText(rawJson: String): String = runCatching {
+            val json = JSONObject(rawJson)
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: return@runCatching ""
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.optString("text").trim()
+                if (t.isNotEmpty()) {
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(t)
+                }
+            }
+            sb.toString().trim()
+        }.getOrDefault("")
 
         fun parseOpenAiChoiceText(rawJson: String): String = runCatching {
             val json = JSONObject(rawJson)

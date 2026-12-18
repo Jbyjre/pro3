@@ -12,4 +12,9 @@
   (`connected_poster.webp`, `island_poster.png`) are single frames taken from those clips.
 - The Glint icon and the replacements for Apple's SF Symbols (`presentation/glint/GlintSymbols.kt`) are
   original work for this project (GPL-3.0).
+- **Microsoft ONNX Runtime** (`com.microsoft.onnxruntime:onnxruntime-android`), MIT License. Bundled for
+  ARM64 (`arm64-v8a`) on-device speech inference inside the isolated `:asr` process.
+- **Cohere Transcribe 2.0 Nano** (`CohereLabs/cohere-transcribe-2.0-nano`) and **Whisperian ONNX**
+  quantized mobile bundle (`whisperian/cohere-transcribe-2.0-nano-onnx`), Apache License 2.0. Downloaded
+  on demand into app-private storage only when the user enables offline local dictation; not bundled inside the APK.
 - "AirPods" is a trademark of Apple Inc.; Glint is not affiliated with Apple or with LibrePods.

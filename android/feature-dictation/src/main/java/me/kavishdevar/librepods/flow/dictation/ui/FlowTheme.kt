@@ -3,7 +3,6 @@ package me.kavishdevar.librepods.flow.dictation.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -11,12 +10,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 /**
- * Cohesive dark-first Material 3 Expressive / One UI 9 color palette matching `pro`'s Breathe & Phone tabs.
+ * Product-aligned color palette derived directly from `pro`'s [MaterialTheme.colorScheme]
+ * so the Flow tab blends 1:1 with the AirPods & Phone tabs in Apple Glass dark/light AND M3E themes.
  */
 @Immutable
 data class FlowPalette(
@@ -37,41 +38,62 @@ data class FlowPalette(
 
 @Composable
 fun rememberFlowPalette(): FlowPalette {
-    val surfaceLum = MaterialTheme.colorScheme.surface.luminance()
-    val dark = surfaceLum < 0.5f || isSystemInDarkTheme() && surfaceLum < 0.6f
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
     return if (dark) {
         FlowPalette(
             dark = true,
-            background = Color(0xFF0A0C10),
-            surface = Color(0xFF141820),
-            surfaceElevated = Color(0xFF1C222D),
-            ink = Color(0xFFF5F7FB),
-            secondary = Color(0xFF9AA4B5),
-            line = Color(0xFF252C38),
-            accent = Color(0xFF56B4FF),
-            accentSoft = Color(0x2656B4FF),
-            privacyGreen = Color(0xFF4ADE80),
-            warningAmber = Color(0xFFFBBF24),
-            dangerRed = Color(0xFFF87171),
-            polishViolet = Color(0xFFB39DFF),
+            background = scheme.surfaceContainer,
+            surface = scheme.surface,
+            surfaceElevated = scheme.surfaceContainerHigh,
+            ink = scheme.onSurface,
+            secondary = scheme.onSurfaceVariant,
+            line = scheme.outlineVariant,
+            accent = scheme.primary,
+            accentSoft = scheme.primary.copy(alpha = 0.18f),
+            privacyGreen = Color(0xFF34C759),
+            warningAmber = Color(0xFFFF9F0A),
+            dangerRed = Color(0xFFFF453A),
+            polishViolet = Color(0xFFBF5AF2),
         )
     } else {
         FlowPalette(
             dark = false,
-            background = Color(0xFFF4F6FA),
-            surface = Color(0xFFFFFFFF),
-            surfaceElevated = Color(0xFFEBF0F7),
-            ink = Color(0xFF0F131A),
-            secondary = Color(0xFF576275),
-            line = Color(0xFFDDE3EC),
-            accent = Color(0xFF0B6EFD),
-            accentSoft = Color(0x1A0B6EFD),
-            privacyGreen = Color(0xFF16A34A),
+            background = scheme.surfaceContainer,
+            surface = scheme.surface,
+            surfaceElevated = scheme.surfaceContainerHigh,
+            ink = scheme.onSurface,
+            secondary = scheme.onSurfaceVariant,
+            line = scheme.outlineVariant,
+            accent = scheme.primary,
+            accentSoft = scheme.primary.copy(alpha = 0.12f),
+            privacyGreen = Color(0xFF28A745),
             warningAmber = Color(0xFFD97706),
-            dangerRed = Color(0xFFDC2626),
-            polishViolet = Color(0xFF6D28D9),
+            dangerRed = Color(0xFFFF3B30),
+            polishViolet = Color(0xFF8B5CF6),
         )
     }
+}
+
+/**
+ * Calm ambient studio radial backdrop mirroring `PhoneScreen`'s `drawStudio` Liquid Glass hero stage.
+ */
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFlowStudioBackdrop(dark: Boolean, accent: Color) {
+    val baseTop = if (dark) Color(0xFF141518) else Color(0xFFFFFFFF)
+    val baseBottom = if (dark) Color(0xFF0A0A0D) else Color(0xFFF3F4F8)
+    drawRect(
+        brush = Brush.verticalGradient(listOf(baseTop, baseBottom)),
+        size = size,
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = if (dark) 0.18f else 0.10f), Color.Transparent),
+            center = Offset(size.width * 0.5f, size.height * 0.18f),
+            radius = size.maxDimension * 0.72f,
+        ),
+        center = Offset(size.width * 0.5f, size.height * 0.18f),
+        radius = size.maxDimension * 0.72f,
+    )
 }
 
 /**

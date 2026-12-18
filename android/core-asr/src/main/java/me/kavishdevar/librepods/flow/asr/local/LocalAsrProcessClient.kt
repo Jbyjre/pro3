@@ -14,12 +14,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.flow.asr.model.FlowSettings
 import me.kavishdevar.librepods.flow.asr.model.LocalModelKind
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * On-demand IPC client communicating with [LocalAsrProcessService] inside the isolated `:asr` process.
- * Never binds during Cloud-Primary sessions unless offline fallback or Dual-Engine Racing is needed.
+ * Automatically spills PCM payloads > 128 KB to temp files and passes full WAV recordings by path
+ * so Android's 1 MB Binder limit (`TransactionTooLargeException`) can never fail long dictations.
  */
 class LocalAsrProcessClient(private val context: Context) {
 
@@ -80,8 +82,69 @@ class LocalAsrProcessClient(private val context: Context) {
         model: LocalModelKind,
         threads: Int = FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS,
         idleUnloadSeconds: Int = FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
-        timeoutMs: Long = 15_000L,
+        language: String = "en",
+        cleanMode: Boolean = true,
+        timeoutMs: Long = 20_000L,
     ): LocalChunkResult {
+        val messenger = ensureBound() ?: return LocalChunkResult(error = "Could not bind :asr worker service")
+        val reqId = nextRequestId.getAndIncrement()
+        val deferred = CompletableDeferred<LocalChunkResult>()
+        pending[reqId] = deferred
+
+        var tempFile: File? = null
+        val bundle = Bundle().apply {
+            putLong(LocalAsrProcessService.KEY_REQUEST_ID, reqId)
+            putString(LocalAsrProcessService.KEY_MODEL, model.name)
+            putInt(LocalAsrProcessService.KEY_THREADS, threads)
+            putInt(LocalAsrProcessService.KEY_IDLE_UNLOAD_SEC, idleUnloadSeconds)
+            putString(LocalAsrProcessService.KEY_LANGUAGE, language)
+            putBoolean(LocalAsrProcessService.KEY_CLEAN_MODE, cleanMode)
+            if (pcm16Le.size > INLINE_IPC_LIMIT_BYTES) {
+                val f = File(appContext.cacheDir, "flow_ipc_$reqId.pcm")
+                runCatching { f.writeBytes(pcm16Le) }.getOrElse {
+                    pending.remove(reqId)
+                    return LocalChunkResult(error = "Could not stage PCM for :asr: ${it.message}")
+                }
+                tempFile = f
+                putString(LocalAsrProcessService.KEY_PCM_FILE_PATH, f.absolutePath)
+                putBoolean(LocalAsrProcessService.KEY_IS_WAV_FILE, false)
+                putBoolean(LocalAsrProcessService.KEY_DELETE_TEMP_FILE, true)
+            } else {
+                putByteArray(LocalAsrProcessService.KEY_PCM, pcm16Le)
+            }
+        }
+
+        val msg = Message.obtain(null, LocalAsrProcessService.MSG_TRANSCRIBE_CHUNK).apply {
+            replyTo = replyMessenger
+            data = bundle
+        }
+        val sent = runCatching { messenger.send(msg); true }.getOrDefault(false)
+        if (!sent) {
+            pending.remove(reqId)
+            runCatching { tempFile?.delete() }
+            return LocalChunkResult(error = "Failed sending PCM chunk to :asr process")
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?: run {
+                pending.remove(reqId)
+                runCatching { tempFile?.delete() }
+                LocalChunkResult(error = "Local :asr chunk timed out")
+            }
+    }
+
+    /** Passes a saved WAV recording directly by file path across Binder (zero RAM copy, zero 1 MB limit). */
+    suspend fun transcribeWavFile(
+        wavFile: File,
+        model: LocalModelKind,
+        threads: Int = FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS,
+        idleUnloadSeconds: Int = FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
+        language: String = "en",
+        cleanMode: Boolean = true,
+        timeoutMs: Long = 120_000L,
+    ): LocalChunkResult {
+        if (!wavFile.isFile || wavFile.length() <= 44L) {
+            return LocalChunkResult(error = "Audio recording file is empty or missing.")
+        }
         val messenger = ensureBound() ?: return LocalChunkResult(error = "Could not bind :asr worker service")
         val reqId = nextRequestId.getAndIncrement()
         val deferred = CompletableDeferred<LocalChunkResult>()
@@ -94,18 +157,22 @@ class LocalAsrProcessClient(private val context: Context) {
                 putString(LocalAsrProcessService.KEY_MODEL, model.name)
                 putInt(LocalAsrProcessService.KEY_THREADS, threads)
                 putInt(LocalAsrProcessService.KEY_IDLE_UNLOAD_SEC, idleUnloadSeconds)
-                putByteArray(LocalAsrProcessService.KEY_PCM, pcm16Le)
+                putString(LocalAsrProcessService.KEY_LANGUAGE, language)
+                putBoolean(LocalAsrProcessService.KEY_CLEAN_MODE, cleanMode)
+                putString(LocalAsrProcessService.KEY_PCM_FILE_PATH, wavFile.absolutePath)
+                putBoolean(LocalAsrProcessService.KEY_IS_WAV_FILE, true)
+                putBoolean(LocalAsrProcessService.KEY_DELETE_TEMP_FILE, false)
             }
         }
         val sent = runCatching { messenger.send(msg); true }.getOrDefault(false)
         if (!sent) {
             pending.remove(reqId)
-            return LocalChunkResult(error = "Failed sending PCM chunk to :asr process")
+            return LocalChunkResult(error = "Failed sending WAV path to :asr process")
         }
         return withTimeoutOrNull(timeoutMs) { deferred.await() }
             ?: run {
                 pending.remove(reqId)
-                LocalChunkResult(error = "Local :asr chunk timed out")
+                LocalChunkResult(error = "Local :asr transcription timed out")
             }
     }
 
@@ -147,5 +214,9 @@ class LocalAsrProcessClient(private val context: Context) {
             }
         }
         return withTimeoutOrNull(3_000L) { deferred.await() }
+    }
+
+    companion object {
+        private const val INLINE_IPC_LIMIT_BYTES = 128 * 1024
     }
 }

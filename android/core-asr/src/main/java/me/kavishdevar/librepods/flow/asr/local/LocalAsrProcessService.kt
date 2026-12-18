@@ -6,10 +6,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
+import me.kavishdevar.librepods.flow.asr.engine.WavEncoding
 import me.kavishdevar.librepods.flow.asr.model.FlowSettings
 import me.kavishdevar.librepods.flow.asr.model.LocalModelKind
 import java.io.File
@@ -17,9 +17,9 @@ import java.io.File
 /**
  * Isolated on-demand local ASR worker running in `android:process=":asr"`.
  *
- * Keeps model memory strictly outside the main `pro` process and unloads automatically after
- * [idleUnloadMs] so 8 GB Galaxy S26 FE devices retain comfortable RAM headroom for foreground apps
- * like Claude during long rambles.
+ * Keeps ONNX model memory strictly outside the main `pro` process and unloads automatically after
+ * [idleUnloadMs] so 8 GB devices retain comfortable RAM headroom for foreground apps.
+ * Supports Binder-safe file-path passing for audio >128 KB and full WAV re-transcription.
  */
 class LocalAsrProcessService : Service() {
 
@@ -85,12 +85,33 @@ class LocalAsrProcessService : Service() {
             .getOrDefault(LocalModelKind.COHERE_TRANSCRIBE_NANO)
         val threads = data.getInt(KEY_THREADS, FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS).coerceIn(2, 6)
         val idleSec = data.getInt(KEY_IDLE_UNLOAD_SEC, FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC).coerceIn(15, 600)
+        val language = data.getString(KEY_LANGUAGE) ?: "en"
+        val cleanMode = data.getBoolean(KEY_CLEAN_MODE, true)
         idleUnloadMs = idleSec * 1_000L
-        val pcm = data.getByteArray(KEY_PCM)
         val requestId = data.getLong(KEY_REQUEST_ID, 0L)
+        val deleteTemp = data.getBoolean(KEY_DELETE_TEMP_FILE, false)
+        val filePath = data.getString(KEY_PCM_FILE_PATH)
+        val isWav = data.getBoolean(KEY_IS_WAV_FILE, false)
 
-        val runtime = LocalRuntimeRegistry.currentRuntime()
-        val modelFile = LocalModelManager(applicationContext).modelFile(modelKind)
+        val pcm: ByteArray? = when {
+            !filePath.isNullOrBlank() -> {
+                val f = File(filePath)
+                try {
+                    if (!f.isFile) null
+                    else {
+                        val raw = f.readBytes()
+                        if (isWav) WavEncoding.extractPcm16(raw) else raw
+                    }
+                } finally {
+                    if (deleteTemp) runCatching { f.delete() }
+                }
+            }
+            else -> data.getByteArray(KEY_PCM)
+        }
+
+        val manager = LocalModelManager(applicationContext)
+        val runtime = activeRuntime ?: LocalRuntimeRegistry.currentRuntime()
+        val modelTarget = manager.modelFile(modelKind)
         val replyBundle = Bundle().apply { putLong(KEY_REQUEST_ID, requestId) }
 
         when {
@@ -100,25 +121,29 @@ class LocalAsrProcessService : Service() {
             !runtime.isAvailable -> {
                 replyBundle.putString(
                     KEY_ERROR,
-                    "Local ${modelKind.displayName} native runtime (${runtime.runtimeName}) is not bundled yet; recording kept safely on disk."
+                    "Local ${modelKind.displayName} requires an ARM64 Android phone (${runtime.runtimeName})."
                 )
             }
-            !modelFile.exists() -> {
+            !manager.isInstalled(modelKind) -> {
                 replyBundle.putString(KEY_ERROR, "Model ${modelKind.displayName} is not downloaded yet.")
             }
             else -> {
-                if (loadedModel != modelKind || activeRuntime !== runtime) {
+                if (loadedModel != modelKind || activeRuntime == null) {
                     unloadModel()
-                    if (runtime.load(modelKind, modelFile, threads)) {
+                    if (runtime.load(modelKind, modelTarget, threads)) {
                         activeRuntime = runtime
                         loadedModel = modelKind
+                    } else {
+                        replyBundle.putString(KEY_ERROR, "Could not load ${modelKind.displayName} into ONNX Runtime.")
                     }
                 }
-                val text = activeRuntime?.transcribePcm16(pcm)
-                if (!text.isNullOrBlank()) {
-                    replyBundle.putString(KEY_TEXT, text.trim())
-                } else {
-                    replyBundle.putString(KEY_ERROR, "Local engine returned no speech")
+                if (activeRuntime != null) {
+                    val text = activeRuntime?.transcribePcm16(pcm, language = language, cleanMode = cleanMode)
+                    if (!text.isNullOrBlank()) {
+                        replyBundle.putString(KEY_TEXT, text.trim())
+                    } else {
+                        replyBundle.putString(KEY_ERROR, "Local engine returned no speech")
+                    }
                 }
             }
         }
@@ -159,6 +184,11 @@ class LocalAsrProcessService : Service() {
         const val KEY_THREADS = "threads"
         const val KEY_IDLE_UNLOAD_SEC = "idle_unload_sec"
         const val KEY_PCM = "pcm"
+        const val KEY_PCM_FILE_PATH = "pcm_file_path"
+        const val KEY_IS_WAV_FILE = "is_wav_file"
+        const val KEY_DELETE_TEMP_FILE = "delete_temp_file"
+        const val KEY_LANGUAGE = "language"
+        const val KEY_CLEAN_MODE = "clean_mode"
         const val KEY_REQUEST_ID = "request_id"
         const val KEY_TEXT = "text"
         const val KEY_ERROR = "error"
