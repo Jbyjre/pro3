@@ -14,13 +14,16 @@ import me.kavishdevar.librepods.flow.asr.controller.VolumeShortcutDetector
 import me.kavishdevar.librepods.flow.asr.engine.ChunkedTranscriptionPipeline
 import me.kavishdevar.librepods.flow.asr.engine.CohereChatPolishClient
 import me.kavishdevar.librepods.flow.asr.engine.CohereTranscribeClient
+import me.kavishdevar.librepods.flow.asr.engine.CursorTextSplicer
 import me.kavishdevar.librepods.flow.asr.engine.GeminiBatchTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveConfig
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GroqAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.LiveWordTicker
+import me.kavishdevar.librepods.flow.asr.engine.LocalTranscriptCleaner
 import me.kavishdevar.librepods.flow.asr.engine.OpenRouterTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.OverlapTranscriptStitcher
+import me.kavishdevar.librepods.flow.asr.engine.PolishFidelityGuard
 import me.kavishdevar.librepods.flow.asr.engine.RollingChunkSlicer
 import me.kavishdevar.librepods.flow.asr.local.BsgzUnpacker
 import me.kavishdevar.librepods.flow.asr.local.CohereMelFrontend
@@ -29,23 +32,29 @@ import me.kavishdevar.librepods.flow.asr.local.SentencePieceBpeDecoder
 import me.kavishdevar.librepods.flow.asr.model.ApiVendor
 import me.kavishdevar.librepods.flow.asr.model.CohereSpeechModel
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
+import me.kavishdevar.librepods.flow.asr.model.DictationSession
 import me.kavishdevar.librepods.flow.asr.model.EngineTag
+import me.kavishdevar.librepods.flow.asr.model.ExecutionMode
 import me.kavishdevar.librepods.flow.asr.model.KeyCapability
 import me.kavishdevar.librepods.flow.asr.model.KeyPolicy
 import me.kavishdevar.librepods.flow.asr.model.PersonaResolver
 import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
+import me.kavishdevar.librepods.flow.asr.model.SessionStatus
 import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocket
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketFactory
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketListener
 import me.kavishdevar.librepods.flow.asr.storage.AppendOnlyWavWriter
+import me.kavishdevar.librepods.flow.asr.storage.FlowInsightsCalculator
 import me.kavishdevar.librepods.flow.asr.storage.WavHeaderRepair
 import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
 import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
 import me.kavishdevar.librepods.flow.asr.vault.VaultCipher
 import me.kavishdevar.librepods.flow.asr.vault.VaultStorage
 import android.view.KeyEvent
+import java.time.Instant
+import java.time.ZoneOffset
 import org.json.JSONObject
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -355,12 +364,16 @@ class FlowCoreAsrTest {
     @Test
     fun personaResolverMapsAppsAccurately() {
         assertEquals(DictationPersona.CLAUDE_PROMPT, PersonaResolver.resolve("com.anthropic.claude", DictationPersona.AUTO))
-        assertEquals(DictationPersona.CASUAL_CHAT, PersonaResolver.resolve("com.whatsapp", DictationPersona.AUTO))
-        assertEquals(DictationPersona.EMAIL, PersonaResolver.resolve("com.google.android.gm", DictationPersona.AUTO))
-        assertEquals(DictationPersona.STRUCTURED_NOTES, PersonaResolver.resolve("md.obsidian", DictationPersona.AUTO))
+        assertEquals(DictationPersona.CLAUDE_PROMPT, PersonaResolver.resolve("com.whatsapp", DictationPersona.AUTO))
+        assertEquals(DictationPersona.CLAUDE_PROMPT, PersonaResolver.resolve("com.google.android.gm", DictationPersona.AUTO))
+        assertEquals(DictationPersona.CLAUDE_PROMPT, PersonaResolver.resolve("md.obsidian", DictationPersona.AUTO))
         assertEquals(
             DictationPersona.VERBATIM,
             PersonaResolver.resolve("com.anthropic.claude", DictationPersona.AUTO, mapOf("com.anthropic.claude" to DictationPersona.VERBATIM)),
+        )
+        assertEquals(
+            DictationPersona.EMAIL,
+            PersonaResolver.resolve("com.google.android.gm", DictationPersona.AUTO, mapOf("com.google.android.gm" to DictationPersona.EMAIL)),
         )
     }
 
@@ -681,6 +694,252 @@ class FlowCoreAsrTest {
         // shouldIntercept = false disables shortcut safely (calls / Breathe / screen off).
         intercept = false
         assertFalse(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN))
+    }
+
+    // ---- 11. Flow v3: Local cleaner, no-rewrite/no-reorder guard, splicer, live turn merge, insights ----
+
+    @Test
+    fun localTranscriptCleanerRemovesFillersStuttersPreservesERAndAnchorSelfCorrections() {
+        assertEquals(
+            "I want to ship Gemini Robotics ER 2 today.",
+            LocalTranscriptCleaner.clean("um, uh, I, uh, want to ship Gemini Robotics ER 2 today."),
+        )
+        assertEquals(
+            "Ship the app right now.",
+            LocalTranscriptCleaner.clean("er, ship the the app right now."),
+        )
+        assertEquals(
+            "He had had enough.",
+            LocalTranscriptCleaner.clean("he had had enough."),
+        )
+        assertEquals(
+            "I want to use Wednesday.",
+            LocalTranscriptCleaner.clean("I want to use Tuesday, wait no, use Wednesday."),
+        )
+        assertEquals(
+            "Make the orb green.",
+            LocalTranscriptCleaner.clean("Make the orb blue, wait no, green."),
+        )
+        assertEquals(
+            "Wait 10 minutes before running it.",
+            LocalTranscriptCleaner.clean("Wait 5 minutes, scratch that, 10 minutes before running it."),
+        )
+        assertEquals(
+            "Deploy LibrePods on Android with OpenRouter.",
+            LocalTranscriptCleaner.clean(
+                "deploy librepods on android with openrouter.",
+                customVocabulary = listOf("LibrePods", "OpenRouter", "Android"),
+            ),
+        )
+    }
+
+    @Test
+    fun polishFidelityGuardBlocksReorderingParaphrasingBloatAndPreamble() {
+        val raw = "um First check the database logs. Second restart the background worker service."
+        val expectedFallback = LocalTranscriptCleaner.clean(raw)
+
+        // Valid light cleanup passes unchanged.
+        val good = "First check the database logs. Second restart the background worker service."
+        assertEquals(good, PolishFidelityGuard.validate(raw, good, DictationPersona.CLAUDE_PROMPT))
+
+        // Reordered sentences MUST be rejected.
+        val reordered = "Second restart the background worker service. First check the database logs."
+        assertEquals(expectedFallback, PolishFidelityGuard.validate(raw, reordered, DictationPersona.CLAUDE_PROMPT))
+
+        // Synonym rewrite / paraphrasing MUST be rejected.
+        val paraphrased = "Initially inspect telemetry storage entries. Subsequently reboot asynchronous daemon processes."
+        assertEquals(expectedFallback, PolishFidelityGuard.validate(raw, paraphrased, DictationPersona.CLAUDE_PROMPT))
+
+        // Conversational preamble MUST be rejected.
+        val withPreamble = "Here is the cleaned transcript: $good"
+        assertEquals(expectedFallback, PolishFidelityGuard.validate(raw, withPreamble, DictationPersona.CLAUDE_PROMPT))
+
+        // Unrequested markdown bullets/headings MUST be rejected for Exact Clean.
+        val withMarkdown = "# Tasks\n- First check the database logs.\n- Second restart the background worker service."
+        assertEquals(expectedFallback, PolishFidelityGuard.validate(raw, withMarkdown, DictationPersona.CLAUDE_PROMPT))
+
+        // Bloated output MUST be rejected.
+        val bloated = "$good Please make sure to verify every single metric carefully afterwards and notify everyone."
+        assertEquals(expectedFallback, PolishFidelityGuard.validate(raw, bloated, DictationPersona.CLAUDE_PROMPT))
+    }
+
+    @Test
+    fun cursorTextSplicerHandlesEmptyMiddleEndSelectionAndInvalidIndices() {
+        val emptyRes = CursorTextSplicer.splice("", 0, 0, "hello world")
+        assertNotNull(emptyRes)
+        assertEquals("hello world", emptyRes!!.text)
+        assertEquals(11, emptyRes.cursorOffset)
+
+        val midRes = CursorTextSplicer.splice("hello world", 5, 5, "there")
+        assertNotNull(midRes)
+        assertEquals("hello there world", midRes!!.text)
+        assertEquals(11, midRes.cursorOffset)
+
+        val replaceRes = CursorTextSplicer.splice("hello bad world", 6, 9, "good")
+        assertNotNull(replaceRes)
+        assertEquals("hello good world", replaceRes!!.text)
+        assertEquals(10, replaceRes.cursorOffset)
+
+        val endRes = CursorTextSplicer.splice("hello", 5, 5, "world")
+        assertNotNull(endRes)
+        assertEquals("hello world", endRes!!.text)
+        assertEquals(11, endRes.cursorOffset)
+
+        assertNull(CursorTextSplicer.splice("hello", -1, -1, "world"))
+        assertNull(CursorTextSplicer.splice("hello", 2, 99, "world"))
+    }
+
+    @Test
+    fun geminiLiveMergeSmartTurnPreservesEarlierTurnsEvenWithSameOpeningWordsAndCompletesOnTurnComplete() = runBlocking {
+        // Same cumulative revision -> isNewTurn = false.
+        val (newSame, mergedSame) = GeminiLiveTranscribeClient.mergeSmartTurn(
+            "I want to build a voice app",
+            "I want to build a voice app for Android",
+        )
+        assertFalse(newSame)
+        assertEquals("I want to build a voice app for Android", mergedSame)
+
+        // Distinct second turn starting with same 2 common words ("I want") -> isNewTurn = true!
+        val (newDistinct, mergedDistinct) = GeminiLiveTranscribeClient.mergeSmartTurn(
+            "I want to deploy the release APK tonight after running checks.",
+            "I want something totally different tomorrow morning about calendar invites.",
+        )
+        assertTrue(newDistinct)
+        assertEquals("I want something totally different tomorrow morning about calendar invites.", mergedDistinct)
+
+        // Verify turnComplete immediately resolves finishAndAwaitFinal while stopping.
+        var capturedListener: FlowWebSocketListener? = null
+        val ws = object : FlowWebSocket {
+            override fun sendText(text: String): Boolean = true
+            override fun close(code: Int, reason: String) = Unit
+        }
+        val factory = object : FlowWebSocketFactory {
+            override fun connect(url: String, headers: Map<String, String>, listener: FlowWebSocketListener): FlowWebSocket {
+                capturedListener = listener
+                listener.onOpen(ws)
+                return ws
+            }
+        }
+        val client = GeminiLiveTranscribeClient(GeminiLiveConfig(apiKey = "k"), factory)
+        client.start()
+        val activeListener = checkNotNull(capturedListener)
+        activeListener.onText(ws, """{"setupComplete":{}}""")
+        activeListener.onText(ws, """{"serverContent":{"interimInputTranscription":{"text":"final spoken clause"}}}""")
+        val job = async { client.finishAndAwaitFinal(finalizeTimeoutMs = 2_000L) }
+        delay(30L)
+        activeListener.onText(ws, """{"serverContent":{"turnComplete":true}}""")
+        assertEquals("final spoken clause", job.await())
+    }
+
+    @Test
+    fun geminiBatchBuildAudioGenerateContentJsonContainsInlineWavAndNoRewritePrompt() {
+        val wav = ByteArray(64) { 3 }
+        val json = JSONObject(
+            GeminiBatchTranscribeClient.buildAudioGenerateContentJson(
+                wavBytes = wav,
+                smartMode = true,
+                customVocabulary = listOf("LibrePods", "Cohere"),
+            )
+        )
+        assertEquals(0.0, json.getJSONObject("generationConfig").getDouble("temperature"), 1e-6)
+        val parts = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        val prompt = parts.getJSONObject(0).getString("text")
+        assertTrue(prompt.contains("never rewrite"))
+        assertTrue(prompt.contains("LibrePods"))
+        assertEquals("audio/wav", parts.getJSONObject(1).getJSONObject("inlineData").getString("mimeType"))
+    }
+
+    @Test
+    fun singleEmissionArbiterFastestValidEmitsLocalImmediatelyWithoutWaitingForCloud() = runBlocking {
+        val arbiter = SingleEmissionArbiter(
+            sessionId = 99L,
+            strategy = RacingStrategy.FASTEST_VALID,
+            graceWindowMs = 500L,
+        )
+        val resolver = async { arbiter.resolveRace(totalTimeoutMs = 2_000L) }
+        delay(25L)
+        arbiter.submit(TranscriptCandidate(99L, EngineTag.LOCAL_COHERE_NANO, isCloud = false, text = "Instant local win."))
+        val decision = resolver.await()
+        assertNotNull(decision)
+        assertEquals(EngineTag.LOCAL_COHERE_NANO, decision!!.winner.engine)
+    }
+
+    @Test
+    fun chunkedPipelineTracksChunkFailuresAndExtractsSixWordTicker() = runBlocking {
+        val speech100ms = generateTonePcm(16_000, 1_600, 4_000)
+        assertEquals(
+            "one two three four five six",
+            LiveWordTicker.extractTailWords("zero one two three four five six", maxWords = 6),
+        )
+        var callCount = 0
+        val pipeline = ChunkedTranscriptionPipeline(
+            scope = this,
+            targetChunkMs = 2_000,
+            maxConcurrency = 1,
+            transcribeChunk = { idx, _ ->
+                callCount++
+                if (idx == 0) "hello world" else null
+            },
+        )
+        repeat(45) { pipeline.feedPcm(speech100ms) }
+        pipeline.finishAndJoin(timeoutMs = 2_000L)
+        assertTrue(callCount >= 2)
+        assertTrue(pipeline.hasChunkFailures)
+        assertEquals(1, pipeline.succeededChunkCount)
+        assertTrue(pipeline.failedChunkCount >= 1)
+    }
+
+    @Test
+    fun volumeShortcutDetectorIgnoresHoldBeforeSingleTapInDoublePress() {
+        var now = 1_000L
+        var triggers = 0
+        val detector = VolumeShortcutDetector(
+            modeProvider = { VolumeShortcutMode.DOUBLE_PRESS_VOLUME_DOWN },
+            onTrigger = { triggers++ },
+            clockMs = { now },
+        )
+        // Hold down (repeatCount > 0) then release.
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN, repeatCount = 0)
+        now += 400L
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN, repeatCount = 1)
+        now += 50L
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP, repeatCount = 0)
+        // Single quick tap immediately after hold must NOT falsely trigger double-press!
+        now += 100L
+        assertFalse(detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN, repeatCount = 0))
+        detector.handle(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP, repeatCount = 0)
+        assertEquals(0, triggers)
+    }
+
+    @Test
+    fun flowInsightsCalculatorComputesWordsWpmTimeSavedAndSevenDayBuckets() {
+        val nowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli()
+        val s1 = DictationSession(
+            id = 1L,
+            createdAtMs = nowMs - 3_600_000L,
+            updatedAtMs = nowMs,
+            durationMs = 30_000L,
+            audioPath = "/tmp/a.wav",
+            audioBytes = 960_000L,
+            targetPackage = "com.anthropic.claude",
+            targetAppName = "Claude",
+            persona = DictationPersona.CLAUDE_PROMPT,
+            executionMode = ExecutionMode.CLOUD_PRIMARY,
+            status = SessionStatus.COMPLETED,
+            rawTranscript = List(80) { "word" }.joinToString(" "),
+            polishedTranscript = List(80) { "word" }.joinToString(" "),
+            winningEngine = EngineTag.COHERE_TRANSCRIBE_2,
+        )
+        val insights = FlowInsightsCalculator.compute(listOf(s1), nowMs = nowMs, zoneId = ZoneOffset.UTC)
+        assertEquals(80, insights.totalWords)
+        assertEquals(80, insights.todayWords)
+        assertEquals(80, insights.weekWords)
+        assertEquals(1, insights.totalSessions)
+        assertEquals(160, insights.averageWpm)
+        assertEquals(1.5, insights.estimatedMinutesSaved, 0.01)
+        assertEquals(7, insights.dailyWordCounts.size)
+        assertEquals("Claude", insights.topApps.first().first)
+        assertEquals(EngineTag.COHERE_TRANSCRIBE_2.label, insights.topEngines.first().first)
     }
 
     private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {

@@ -338,7 +338,7 @@ class CohereChatPolishClient(
         fun buildChatRequestJson(systemPrompt: String, rawTranscript: String, modelId: String): String =
             JSONObject()
                 .put("model", modelId)
-                .put("temperature", 0.15)
+                .put("temperature", 0.0)
                 .put(
                     "messages",
                     JSONArray()

@@ -25,7 +25,7 @@ class RollingChunkSlicer(
     private val targetChunkMs: Int = 2_000,
     private val minChunkMs: Int = 1_500,
     private val maxChunkMs: Int = 2_600,
-    private val overlapMs: Int = 200,
+    private val overlapMs: Int = 350,
     private val speechRmsThreshold: Float = 0.007f,
 ) {
     private val buffer = ByteArrayOutputStream()
@@ -95,12 +95,12 @@ class RollingChunkSlicer(
 }
 
 /**
- * Joins ordered transcripts produced from overlapping 2-second chunks, removing duplicated
- * 1-to-3 word boundary overlaps (normalized lowercase, punctuation-insensitive).
+ * Joins ordered transcripts produced from overlapping chunks, removing duplicated
+ * 1-to-6 word boundary overlaps (normalized lowercase, punctuation-insensitive) for fast speech.
  */
 object OverlapTranscriptStitcher {
     fun stitch(orderedChunks: List<String>): String {
-        var acc = mutableListOf<String>()
+        val acc = mutableListOf<String>()
         for (raw in orderedChunks) {
             val nextWords = raw.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             if (nextWords.isEmpty()) continue
@@ -108,7 +108,7 @@ object OverlapTranscriptStitcher {
                 acc.addAll(nextWords)
                 continue
             }
-            val overlap = findOverlapLength(acc, nextWords, maxOverlap = 3)
+            val overlap = findOverlapLength(acc, nextWords, maxOverlap = 6)
             for (i in overlap until nextWords.size) {
                 acc.add(nextWords[i])
             }
@@ -138,16 +138,16 @@ object OverlapTranscriptStitcher {
 }
 
 /**
- * Extracts the crisp last 1-to-3 spoken words for the floating popup's live enunciation monitor.
+ * Extracts the crisp last 5-to-6 spoken words for the floating popup's live preview window.
  */
 object LiveWordTicker {
-    fun extractTailWords(text: String, maxWords: Int = 3): String {
+    fun extractTailWords(text: String, maxWords: Int = 6): String {
         val words = text.trim()
             .split(Regex("\\s+"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return ""
-        val take = maxWords.coerceIn(1, 5)
+        val take = maxWords.coerceIn(1, 8)
         return words.takeLast(take).joinToString(" ")
     }
 }
@@ -155,9 +155,9 @@ object LiveWordTicker {
 /**
  * Bounded concurrent pre-transcription queue fed by [RollingChunkSlicer].
  *
- * Slices live dictation every ~2 seconds while Jake is still talking, runs up to [maxConcurrency]
- * workers (2 for Cloud APIs, 1 for local ONNX `:asr`), re-assembles chunks in strict sequence order
- * regardless of completion order, and streams live 1–3 word ticker updates immediately.
+ * Slices live dictation every ~2 seconds with 350 ms overlap while Jake is still talking,
+ * tracks chunk failures so Flow can automatically trigger full-WAV recovery with zero cutoffs,
+ * and streams live 5–6 word ticker updates immediately.
  */
 class ChunkedTranscriptionPipeline(
     private val scope: CoroutineScope,
@@ -170,12 +170,19 @@ class ChunkedTranscriptionPipeline(
         targetChunkMs = targetChunkMs.coerceIn(1_500, 4_000),
         minChunkMs = (targetChunkMs - 500).coerceAtLeast(1_000),
         maxChunkMs = (targetChunkMs + 600).coerceAtMost(4_500),
-        overlapMs = 200,
+        overlapMs = 350,
     )
     private val semaphore = Semaphore(permits = maxConcurrency.coerceIn(1, 4))
     private val nextIndex = AtomicInteger(0)
+    private val failedChunks = AtomicInteger(0)
+    private val succeededChunks = AtomicInteger(0)
     private val results = ConcurrentHashMap<Int, String>()
     private val jobs = CopyOnWriteArrayList<Job>()
+
+    val totalChunkCount: Int get() = nextIndex.get()
+    val succeededChunkCount: Int get() = succeededChunks.get()
+    val failedChunkCount: Int get() = failedChunks.get()
+    val hasChunkFailures: Boolean get() = failedChunks.get() > 0
 
     /** Feeds one 100 ms PCM frame; immediately enqueues a worker when a ~2 s slice completes. */
     fun feedPcm(pcm16Le: ByteArray) {
@@ -183,12 +190,16 @@ class ChunkedTranscriptionPipeline(
         enqueueSlice(slice)
     }
 
-    /** Flushes the final <2 s tail, awaits in-flight workers, and returns the ordered stitched transcript. */
-    suspend fun finishAndJoin(timeoutMs: Long = 10_000L): String {
+    /** Flushes the final tail, awaits in-flight workers, and returns the ordered stitched transcript. */
+    suspend fun finishAndJoin(timeoutMs: Long = 15_000L): String {
         slicer.flush()?.let { enqueueSlice(it) }
         val pending = jobs.toList()
-        withTimeoutOrNull(timeoutMs) {
+        val finishedInTime = withTimeoutOrNull(timeoutMs) {
             pending.joinAll()
+            true
+        } ?: false
+        if (!finishedInTime) {
+            failedChunks.incrementAndGet()
         }
         return buildOrderedTranscript()
     }
@@ -211,9 +222,12 @@ class ChunkedTranscriptionPipeline(
             }
             if (!text.isNullOrBlank()) {
                 results[idx] = text
+                succeededChunks.incrementAndGet()
                 val stitched = buildOrderedTranscript()
-                val ticker = LiveWordTicker.extractTailWords(text, maxWords = 3)
+                val ticker = LiveWordTicker.extractTailWords(stitched, maxWords = 6)
                 onLiveTextUpdate(stitched, ticker)
+            } else {
+                failedChunks.incrementAndGet()
             }
         }
         jobs.add(job)

@@ -38,6 +38,7 @@ class VolumeShortcutDetector(
 
     private var lastVolDownUpAt = 0L
     private var suppressNextVolDownUp = false
+    private var volDownRepeated = false
 
     /** Returns `true` to consume the event, `false` to pass it through to Android normally. */
     fun onKeyEvent(event: KeyEvent): Boolean =
@@ -70,6 +71,7 @@ class VolumeShortcutDetector(
         chordTriggered = false
         lastVolDownUpAt = 0L
         suppressNextVolDownUp = false
+        volDownRepeated = false
     }
 
     private fun handleChord(keyCode: Int, action: Int, repeatCount: Int, now: Long): Boolean {
@@ -137,7 +139,12 @@ class VolumeShortcutDetector(
 
     private fun handleDoublePress(keyCode: Int, action: Int, repeatCount: Int, now: Long): Boolean {
         if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (repeatCount > 0) {
+                volDownRepeated = true
+                return suppressNextVolDownUp
+            }
+            volDownRepeated = false
             if (lastVolDownUpAt > 0L && now - lastVolDownUpAt <= DOUBLE_PRESS_WINDOW_MS) {
                 lastVolDownUpAt = 0L
                 suppressNextVolDownUp = true
@@ -149,7 +156,13 @@ class VolumeShortcutDetector(
         if (action == KeyEvent.ACTION_UP) {
             if (suppressNextVolDownUp) {
                 suppressNextVolDownUp = false
+                volDownRepeated = false
                 return true
+            }
+            if (volDownRepeated) {
+                volDownRepeated = false
+                lastVolDownUpAt = 0L
+                return false
             }
             lastVolDownUpAt = now
             return false

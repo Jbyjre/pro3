@@ -86,6 +86,30 @@ class FlowSettingsStore(private val file: File) {
                     }
                 }
             }
+            val settingsVersion = json.optInt("settingsVersion", 1)
+            val keepClip = if (settingsVersion < SETTINGS_VERSION) {
+                false
+            } else {
+                json.optBoolean("keepOnClipboardAfterPaste", false)
+            }
+            val ghostEnabled = if (settingsVersion < SETTINGS_VERSION) {
+                false
+            } else {
+                json.optBoolean("ghostPreviewEnabled", false)
+            }
+            val quickBubble = if (settingsVersion < SETTINGS_VERSION) {
+                false
+            } else {
+                json.optBoolean("showQuickBubbleOnTextFocus", false)
+            }
+            val rawPolishBrain = json.optString("polishBrain")
+            val migratedPolishBrain = if (settingsVersion < SETTINGS_VERSION &&
+                (rawPolishBrain.isBlank() || rawPolishBrain == PolishBrainChoice.AUTO.name)
+            ) {
+                PolishBrainChoice.LOCAL_CLEAN
+            } else {
+                enumOrDefault(rawPolishBrain, PolishBrainChoice.LOCAL_CLEAN)
+            }
             sanitize(
                 FlowSettings(
                     executionMode = enumOrDefault(json.optString("executionMode"), ExecutionMode.CLOUD_PRIMARY),
@@ -98,7 +122,7 @@ class FlowSettingsStore(private val file: File) {
                     postPolishEnabled = json.optBoolean("postPolishEnabled", true),
                     defaultPersona = enumOrDefault(json.optString("defaultPersona"), DictationPersona.AUTO),
                     autoPasteEnabled = json.optBoolean("autoPasteEnabled", true),
-                    keepOnClipboardAfterPaste = json.optBoolean("keepOnClipboardAfterPaste", true),
+                    keepOnClipboardAfterPaste = keepClip,
                     floatingPillEnabled = json.optBoolean("floatingPillEnabled", true),
                     airPodsStemTriggersFlow = json.optBoolean("airPodsStemTriggersFlow", false),
                     silenceDurationMs = json.optInt("silenceDurationMs", FlowSettings.DEFAULT_SILENCE_MS),
@@ -108,7 +132,7 @@ class FlowSettingsStore(private val file: File) {
                     localIdleUnloadSeconds = json.optInt("localIdleUnloadSeconds", FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC),
                     personaOverrides = overrides,
                     speechProvider = enumOrDefault(json.optString("speechProvider"), SpeechProviderChoice.AUTO),
-                    polishBrain = enumOrDefault(json.optString("polishBrain"), PolishBrainChoice.AUTO),
+                    polishBrain = migratedPolishBrain,
                     cohereSpeechModel = enumOrDefault(json.optString("cohereSpeechModel"), CohereSpeechModel.POWER_2B),
                     cohereTextModel = enumOrDefault(json.optString("cohereTextModel"), CohereTextModel.COMMAND_R7B_LIGHT),
                     speechLanguage = json.optString("speechLanguage", "en"),
@@ -117,7 +141,8 @@ class FlowSettingsStore(private val file: File) {
                     studioStyle = enumOrDefault(json.optString("studioStyle"), FlowStudioStyle.APPLE_GLASS),
                     floatingUiStyle = enumOrDefault(json.optString("floatingUiStyle"), FloatingUiStyle.DYNAMIC_PILL),
                     showLiveWordTicker = json.optBoolean("showLiveWordTicker", true),
-                    ghostPreviewEnabled = json.optBoolean("ghostPreviewEnabled", false),
+                    ghostPreviewEnabled = ghostEnabled,
+                    showQuickBubbleOnTextFocus = quickBubble,
                     persistentEdgeBubbleEnabled = json.optBoolean("persistentEdgeBubbleEnabled", false),
                     overlayAnchorEdge = enumOrDefault(json.optString("overlayAnchorEdge"), OverlayAnchorEdge.TOP_CENTER),
                     overlayYFraction = json.optDouble("overlayYFraction", FlowSettings.DEFAULT_OVERLAY_Y_FRACTION.toDouble()).toFloat(),
@@ -131,6 +156,7 @@ class FlowSettingsStore(private val file: File) {
         file.parentFile?.mkdirs()
         val json = JSONObject().apply {
             put("vocabPackVersion", VOCAB_PACK_VERSION)
+            put("settingsVersion", SETTINGS_VERSION)
             put("executionMode", s.executionMode.name)
             put("racingStrategy", s.racingStrategy.name)
             put("graceWindowMs", s.graceWindowMs)
@@ -163,6 +189,7 @@ class FlowSettingsStore(private val file: File) {
             put("floatingUiStyle", s.floatingUiStyle.name)
             put("showLiveWordTicker", s.showLiveWordTicker)
             put("ghostPreviewEnabled", s.ghostPreviewEnabled)
+            put("showQuickBubbleOnTextFocus", s.showQuickBubbleOnTextFocus)
             put("persistentEdgeBubbleEnabled", s.persistentEdgeBubbleEnabled)
             put("overlayAnchorEdge", s.overlayAnchorEdge.name)
             put("overlayYFraction", s.overlayYFraction.toDouble())
@@ -184,5 +211,6 @@ class FlowSettingsStore(private val file: File) {
 
     companion object {
         private const val VOCAB_PACK_VERSION = 2
+        private const val SETTINGS_VERSION = 3
     }
 }

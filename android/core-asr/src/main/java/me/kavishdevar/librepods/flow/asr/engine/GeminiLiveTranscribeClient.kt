@@ -50,7 +50,7 @@ data class GeminiLiveConfig(
     val smartMode: Boolean = true,
     val customVocabulary: List<String> = emptyList(),
     val silenceDurationMs: Int = FlowSettings.DEFAULT_SILENCE_MS,
-    val prefixPaddingMs: Int = 300,
+    val prefixPaddingMs: Int = 350,
     val allowSessionResumption: Boolean = true,
     val initialSourceText: String? = null,
     val model: String = MODEL_ID,
@@ -69,7 +69,7 @@ data class GeminiLiveConfig(
  * Enforces all verified December 2026 protocol invariants:
  * - Waits strictly for `setupComplete` before transmitting any PCM frame (buffers early speech in FIFO order).
  * - Uses `START_SENSITIVITY_HIGH` + `END_SENSITIVITY_LOW` for quiet whispers and patient long rambles.
- * - Replaces the active finalized buffer in `SMART` mode (cumulative server state) and appends in `VERBATIM` mode.
+ * - Replaces the active turn buffer in `SMART` mode while archiving prior distinct turns so long pauses never overwrite earlier speech.
  * - Tracks `sessionResumptionUpdate.newHandle` and handles `goAway` for >10 minute sessions (disabled under ZDR).
  */
 class GeminiLiveTranscribeClient(
@@ -92,6 +92,7 @@ class GeminiLiveTranscribeClient(
     val updates: StateFlow<LiveTranscriptUpdate> = _updates.asStateFlow()
 
     private val verbatimSegments = mutableListOf<String>()
+    private val committedSmartTurns = mutableListOf<String>()
     private var cumulativeSmartText = ""
 
     /** Opens the WebSocket and transmits the setup frame; audio queued before `setupComplete` is buffered safely. */
@@ -120,18 +121,22 @@ class GeminiLiveTranscribeClient(
     }
 
     /**
-     * Signals `audioStreamEnd` and awaits the server's finalized commit up to [finalizeTimeoutMs].
-     * Always returns the best accumulated transcript (finalized + interim fallback) if the server closes cleanly.
+     * Signals `audioStreamEnd` (preceded by 250 ms of quiet padding so the last syllable flushes cleanly)
+     * and awaits the server's finalized commit up to [finalizeTimeoutMs].
      */
-    suspend fun finishAndAwaitFinal(finalizeTimeoutMs: Long = 3_500L): String {
+    suspend fun finishAndAwaitFinal(finalizeTimeoutMs: Long = 4_500L): String {
         if (!stopping.compareAndSet(false, true)) {
             return currentBestTranscript()
         }
         // Wait briefly if setup handshake was still in flight on very short utterances.
         if (!setupReady) {
-            withTimeoutOrNull(2_000L) { setupDeferred.await() }
+            withTimeoutOrNull(2_500L) { setupDeferred.await() }
         }
         flushPendingAudioLocked()
+        if (setupReady) {
+            val quietTail = ByteArray(AudioFormatSpec.CHUNK_BYTES * 2 + AudioFormatSpec.CHUNK_BYTES / 2)
+            ws?.sendText(buildRealtimeAudioJson(quietTail))
+        }
         ws?.sendText(buildAudioStreamEndJson())
         withTimeoutOrNull(finalizeTimeoutMs) { finalCommitDeferred.await() }
         val result = currentBestTranscript()
@@ -152,14 +157,20 @@ class GeminiLiveTranscribeClient(
         scope.cancel()
     }
 
+    private fun buildSmartAccumulatedLocked(): String =
+        (committedSmartTurns + listOfNotNull(cumulativeSmartText.takeIf { it.isNotBlank() }))
+            .joinToString(" ")
+            .trim()
+
     private fun currentBestTranscript(): String = synchronized(lock) {
         val current = _updates.value
-        val base = if (config.smartMode) cumulativeSmartText else verbatimSegments.joinToString(" ").trim()
+        val base = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
+        val interim = current.interimText.trim()
         when {
-            base.isNotBlank() && current.interimText.isNotBlank() && !base.endsWith(current.interimText) ->
-                if (config.smartMode) base else "$base ${current.interimText}".trim()
+            base.isNotBlank() && interim.isNotBlank() && !base.lowercase().endsWith(interim.lowercase()) ->
+                OverlapTranscriptStitcher.stitch(listOf(base, interim))
             base.isNotBlank() -> base
-            else -> current.interimText.trim()
+            else -> interim
         }
     }
 
@@ -270,19 +281,32 @@ class GeminiLiveTranscribeClient(
                     if (lang != null) nextLang = lang
                     if (text.isNotEmpty()) {
                         if (config.smartMode) {
-                            // SMART mode returns the cumulative transcript so far on each turn — replace, never append!
-                            cumulativeSmartText = text
+                            val (isNewTurn, merged) = mergeSmartTurn(cumulativeSmartText, text)
+                            if (isNewTurn && cumulativeSmartText.isNotBlank()) {
+                                committedSmartTurns.add(cumulativeSmartText)
+                            }
+                            cumulativeSmartText = merged
                         } else {
                             verbatimSegments.add(text)
                         }
                         nextInterim = ""
                     }
-                    if (stopping.get() && !finalCommitDeferred.isCompleted) {
-                        finalCommitDeferred.complete(if (config.smartMode) cumulativeSmartText else verbatimSegments.joinToString(" ").trim())
-                    }
                 }
 
-                val finalized = if (config.smartMode) cumulativeSmartText else verbatimSegments.joinToString(" ").trim()
+                val turnDone = serverContent.optBoolean("turnComplete", false) ||
+                    serverContent.optBoolean("turn_complete", false)
+                if (stopping.get() && !finalCommitDeferred.isCompleted && (turnDone || finalObj != null)) {
+                    val finalized = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
+                    val best = when {
+                        finalized.isNotBlank() && nextInterim.isNotBlank() && !finalized.lowercase().endsWith(nextInterim.lowercase()) ->
+                            OverlapTranscriptStitcher.stitch(listOf(finalized, nextInterim))
+                        finalized.isNotBlank() -> finalized
+                        else -> nextInterim
+                    }
+                    finalCommitDeferred.complete(best)
+                }
+
+                val finalized = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
                 _updates.value = _updates.value.copy(
                     interimText = nextInterim,
                     finalizedText = finalized,
@@ -375,5 +399,47 @@ class GeminiLiveTranscribeClient(
 
         fun buildAudioStreamEndJson(): String =
             JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)).toString()
+
+        /**
+         * Distinguishes a cumulative refinement of the same SMART turn (`isNewTurn = false`)
+         * from a brand-new turn started after a long mid-ramble pause (`isNewTurn = true`),
+         * preventing later sentences from overwriting earlier speech.
+         */
+        fun mergeSmartTurn(previous: String, incoming: String): Pair<Boolean, String> {
+            val prev = previous.trim()
+            val next = incoming.trim()
+            if (prev.isEmpty()) return false to next
+            if (next.isEmpty()) return false to prev
+
+            val prevWords = normalizeWords(prev)
+            val nextWords = normalizeWords(next)
+            if (prevWords.isEmpty() || nextWords.isEmpty()) return false to next
+
+            if (prevWords.size <= 3) {
+                return if (prevWords[0] == nextWords[0] && nextWords.size >= prevWords.size) {
+                    false to next
+                } else {
+                    true to next
+                }
+            }
+
+            // Same cumulative turn if >=45% of previous unique words appear in incoming revision.
+            val prevSet = prevWords.toSet()
+            val nextSet = nextWords.toSet()
+            val overlapRatio = prevSet.count { it in nextSet }.toDouble() / prevSet.size.toDouble()
+            if (overlapRatio >= 0.45) return false to next
+
+            // Or if the first 4 words match AND incoming isn't drastically shorter than previous.
+            val prefixCheck = minOf(4, prevWords.size, nextWords.size)
+            val prefixMatches = prefixCheck >= 4 && (0 until prefixCheck).all { prevWords[it] == nextWords[it] }
+            val lengthOk = nextWords.size >= (prevWords.size * 0.70).toInt()
+            return if (prefixMatches && lengthOk) false to next else true to next
+        }
+
+        private fun normalizeWords(text: String): List<String> =
+            text.lowercase()
+                .replace(Regex("""[^a-z0-9']+"""), " ")
+                .split(' ')
+                .filter { it.isNotBlank() }
     }
 }

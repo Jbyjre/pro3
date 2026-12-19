@@ -59,7 +59,6 @@ class FlowDictationService : Service() {
                 if (hub.settingsStore.current.floatingPillEnabled) {
                     if (state.phase != FlowPhase.IDLE) {
                         overlay?.show()
-                        overlay?.updateGhostPreview()
                     } else {
                         overlay?.dismiss()
                     }

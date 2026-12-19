@@ -153,6 +153,8 @@ class SingleEmissionArbiter(
     private val lock = Any()
     private val cloudDeferred = CompletableDeferred<TranscriptCandidate?>()
     private val localDeferred = CompletableDeferred<TranscriptCandidate?>()
+    private val primaryDeferred = CompletableDeferred<TranscriptCandidate>()
+    private val allFailedDeferred = CompletableDeferred<Unit>()
 
     @Volatile var primaryWinner: TranscriptCandidate? = null
         private set
@@ -173,6 +175,7 @@ class SingleEmissionArbiter(
         } else {
             if (!localDeferred.isCompleted) localDeferred.complete(resolved)
         }
+        checkAllFailed()
 
         if (resolved == null) return false
 
@@ -209,6 +212,16 @@ class SingleEmissionArbiter(
             val cloud = if (cloudDeferred.isCompleted) runCatching { cloudDeferred.getCompleted() }.getOrNull() else null
             if (cloud != null) tryEmitPrimary(cloud)
         }
+        checkAllFailed()
+    }
+
+    private fun checkAllFailed() {
+        if (cloudDeferred.isCompleted && localDeferred.isCompleted &&
+            runCatching { cloudDeferred.getCompleted() }.getOrNull() == null &&
+            runCatching { localDeferred.getCompleted() }.getOrNull() == null
+        ) {
+            allFailedDeferred.complete(Unit)
+        }
     }
 
     /**
@@ -223,37 +236,35 @@ class SingleEmissionArbiter(
         when (strategy) {
             RacingStrategy.FASTEST_VALID -> {
                 val winner = withTimeoutOrNull(totalTimeoutMs) {
-                    val cloud = if (cloudDeferred.isCompleted) cloudDeferred.await() else null
-                    if (cloud != null) return@withTimeoutOrNull cloud
-                    val local = if (localDeferred.isCompleted) localDeferred.await() else null
-                    if (local != null) return@withTimeoutOrNull local
-                    cloudDeferred.await() ?: localDeferred.await()
+                    kotlinx.coroutines.selects.select<TranscriptCandidate?> {
+                        primaryDeferred.onAwait { it }
+                        allFailedDeferred.onAwait { null }
+                    }
                 }
                 if (winner != null) tryEmitPrimary(winner)
             }
 
             RacingStrategy.GRACE_WINDOW, RacingStrategy.ADAPTIVE_HYBRID -> {
-                val localReady = withTimeoutOrNull(totalTimeoutMs) {
-                    if (cloudDeferred.isCompleted) {
-                        val c = cloudDeferred.await()
-                        if (c != null) {
-                            tryEmitPrimary(c)
-                            return@withTimeoutOrNull null
-                        }
+                val raceOutcome = withTimeoutOrNull(totalTimeoutMs) {
+                    kotlinx.coroutines.selects.select<TranscriptCandidate?> {
+                        primaryDeferred.onAwait { it }
+                        localDeferred.onAwait { it }
+                        allFailedDeferred.onAwait { null }
                     }
-                    localDeferred.await()
                 }
                 if (primaryWinner == null) {
-                    if (localReady != null) {
-                        // Local finished first: wait grace window for Cloud's higher-precision SMART output.
+                    if (raceOutcome != null && !raceOutcome.isCloud) {
+                        // Local finished first: wait grace window for Cloud's higher-precision output.
                         val cloudInGrace = withTimeoutOrNull(graceWindowMs) { cloudDeferred.await() }
                         if (cloudInGrace != null) {
                             tryEmitPrimary(cloudInGrace)
-                            captureAlternate(localReady)
+                            captureAlternate(raceOutcome)
                         } else {
-                            tryEmitPrimary(localReady)
+                            tryEmitPrimary(raceOutcome)
                         }
-                    } else {
+                    } else if (raceOutcome != null) {
+                        tryEmitPrimary(raceOutcome)
+                    } else if (!cloudDeferred.isCompleted) {
                         val cloud = withTimeoutOrNull(totalTimeoutMs) { cloudDeferred.await() }
                         if (cloud != null) tryEmitPrimary(cloud)
                     }
@@ -272,6 +283,7 @@ class SingleEmissionArbiter(
     private fun tryEmitPrimary(candidate: TranscriptCandidate): Boolean {
         if (emitted.compareAndSet(false, true)) {
             primaryWinner = candidate
+            primaryDeferred.complete(candidate)
             onPrimaryEmit(candidate)
             return true
         }

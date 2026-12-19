@@ -31,6 +31,17 @@ interface AirPodsMicBridge {
 }
 
 /**
+ * Current focused editable text field state published by `BreathAccessService` strictly for Flow's
+ * translucent quick-mic bubble (never logs, stores, or reads text contents).
+ */
+data class EditableFocusState(
+    val focused: Boolean = false,
+    val packageName: String? = null,
+    val bounds: android.graphics.Rect? = null,
+    val updatedAtMs: Long = 0L,
+)
+
+/**
  * Decoupled bridge connecting `:feature-dictation` to host `:app` services (`BreathAccessService`,
  * `AirPodsService`, `MainActivity`, and `BreathInteraction`) without circular module dependencies.
  */
@@ -43,6 +54,9 @@ object FlowHostBridge {
 
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
+
+    private val _editableFocus = MutableStateFlow(EditableFocusState())
+    val editableFocus: StateFlow<EditableFocusState> = _editableFocus.asStateFlow()
 
     @Volatile var pasteIntoFocusedField: ((text: String, keepOnClipboard: Boolean) -> PasteOutcome)? = null
     @Volatile var focusedInputBounds: (() -> android.graphics.Rect?)? = null
@@ -63,12 +77,27 @@ object FlowHostBridge {
         _targetAppName.value = appLabel?.takeIf { it.isNotBlank() } ?: packageName.substringAfterLast('.')
     }
 
+    /** Called lazily by `BreathAccessService` when an editable non-password text field gains or loses focus. */
+    fun onEditableFieldFocusChanged(
+        focused: Boolean,
+        packageName: String?,
+        bounds: android.graphics.Rect?,
+    ) {
+        _editableFocus.value = EditableFocusState(
+            focused = focused,
+            packageName = packageName,
+            bounds = bounds?.let { android.graphics.Rect(it) },
+            updatedAtMs = System.currentTimeMillis(),
+        )
+    }
+
     fun onAccessibilityConnectionChanged(connected: Boolean) {
         _accessibilityConnected.value = connected
         if (!connected) {
             pasteIntoFocusedField = null
             focusedInputBounds = null
             accessibilityWindowManager = null
+            _editableFocus.value = EditableFocusState()
         }
     }
 

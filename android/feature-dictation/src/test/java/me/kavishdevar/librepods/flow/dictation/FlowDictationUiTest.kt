@@ -229,4 +229,126 @@ class FlowDictationUiTest {
         writer.close()
         store.close()
     }
+
+    @Test
+    fun insightsSheetOpensAndSortChipsRenderCleanly() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val hub = FlowEngineHub.get(ctx)
+        val wav1 = hub.sessionStore.newAudioFile(nowMs = 200_000L)
+        wav1.writeBytes(ByteArray(100))
+        val s1 = hub.sessionStore.createRecordingSession(
+            audioFile = wav1,
+            targetPackage = "com.anthropic.claude",
+            targetAppName = "Claude",
+            persona = DictationPersona.CLAUDE_PROMPT,
+            executionMode = ExecutionMode.CLOUD_PRIMARY,
+            nowMs = System.currentTimeMillis(),
+        )
+        hub.sessionStore.update(
+            s1.copy(
+                status = SessionStatus.COMPLETED,
+                durationMs = 15_000L,
+                rawTranscript = "Ship the Apple Liquid Glass update cleanly without rewriting my words.",
+                polishedTranscript = "Ship the Apple Liquid Glass update cleanly without rewriting my words.",
+            )
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                FlowScreen(reduceMotion = true)
+            }
+        }
+        composeRule.onNodeWithText("Insights & Usage").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Total words").assertIsDisplayed()
+        composeRule.onNodeWithText("Time saved").assertIsDisplayed()
+        composeRule.onNodeWithText("Last 7 days").assertIsDisplayed()
+        composeRule.onNodeWithText("7-day activity").assertIsDisplayed()
+
+        // Cleanup inserted test record so other tests stay isolated.
+        hub.sessionStore.delete(s1.id)
+    }
+
+    @Test
+    fun pruneEmptySessionsRemovesSilentCompletedAndZeroByteRows() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val store = SqliteFlowSessionStore(ctx, dbName = "flow_test_prune.db")
+        val emptyFile = store.newAudioFile(nowMs = 1_000L)
+        emptyFile.writeBytes(ByteArray(44))
+        val emptyCompleted = store.createRecordingSession(
+            audioFile = emptyFile,
+            targetPackage = null,
+            targetAppName = null,
+            persona = DictationPersona.CLAUDE_PROMPT,
+            executionMode = ExecutionMode.CLOUD_PRIMARY,
+            nowMs = 1_000L,
+        )
+        store.update(emptyCompleted.copy(status = SessionStatus.COMPLETED, rawTranscript = "", polishedTranscript = ""))
+
+        val goodFile = store.newAudioFile(nowMs = 2_000L)
+        goodFile.writeBytes(ByteArray(200))
+        val goodSession = store.createRecordingSession(
+            audioFile = goodFile,
+            targetPackage = "com.anthropic.claude",
+            targetAppName = "Claude",
+            persona = DictationPersona.CLAUDE_PROMPT,
+            executionMode = ExecutionMode.CLOUD_PRIMARY,
+            nowMs = 2_000L,
+        )
+        store.update(goodSession.copy(status = SessionStatus.COMPLETED, rawTranscript = "Keep me.", polishedTranscript = "Keep me."))
+
+        val removed = store.pruneEmptySessions()
+        assertEquals(1, removed)
+        assertTrue(store.getById(emptyCompleted.id) == null)
+        assertTrue(store.getById(goodSession.id) != null)
+        store.close()
+    }
+
+    @Test
+    fun quickMicBubbleAndOrbSidesRenderFiveToSixWordTickerCleanly() {
+        var started = false
+        val listening = FlowUiState(
+            phase = FlowPhase.LISTENING,
+            elapsedMs = 7_000L,
+            liveTickerWords = "keep my exact wording and order",
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                androidx.compose.foundation.layout.Column {
+                    me.kavishdevar.librepods.flow.dictation.overlay.FlowQuickMicBubble(
+                        dark = true,
+                        onClick = { started = true },
+                    )
+                    FlowFloatingOrb(
+                        state = listening,
+                        showWordTicker = true,
+                        anchorEdge = OverlayAnchorEdge.LEFT_EDGE,
+                        reduceMotion = true,
+                        onStop = {},
+                        onCancel = {},
+                        onHideTicker = {},
+                        onPasteOrCopy = {},
+                        onDismiss = {},
+                    )
+                    FlowFloatingOrb(
+                        state = listening,
+                        showWordTicker = true,
+                        anchorEdge = OverlayAnchorEdge.RIGHT_EDGE,
+                        reduceMotion = true,
+                        onStop = {},
+                        onCancel = {},
+                        onHideTicker = {},
+                        onPasteOrCopy = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNode(androidx.compose.ui.test.hasContentDescription("Start Flow voice dictation")).performClick()
+        assertTrue(started)
+        assertEquals(
+            2,
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("keep my exact wording and order")).fetchSemanticsNodes().size,
+        )
+    }
 }

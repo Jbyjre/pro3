@@ -43,18 +43,22 @@ object ContextPromptBuilder {
         customVocabulary: List<String>,
         fromChunkedStream: Boolean = false,
     ): String = buildString {
-        append("You are Flow, a precision voice-dictation sharpener. ")
-        append("Return ONLY the final cleaned text with zero preamble, zero explanation, and zero surrounding quotes.\n")
-        append("Core rules:\n")
-        append("- Remove spoken filler words (um, uh, like, you know), stumbles, and false starts.\n")
-        append("- Resolve spoken self-corrections (e.g. 'send it Tuesday, actually make that Wednesday' -> 'send it Wednesday').\n")
-        append("- Preserve every technical detail, nuance, number, code symbol, and speaker intent.\n")
+        append("You are Flow, a strict speech-to-text cleaner. ")
+        append("Return ONLY the cleaned transcript with zero preamble, zero explanation, and zero surrounding quotes.\n")
+        append("STRICT RULES — DO NOT REWRITE:\n")
+        append("- NEVER rephrase, summarize, formalize, or change what the speaker said or how they said it.\n")
+        append("- NEVER reorder sentences, clauses, or ideas. Keep the speaker's exact sentence order and phrasing.\n")
+        append("- NEVER add headings, bullet lists, numbered lists, or markdown formatting unless explicitly requested in the style goal below.\n")
+        append("- NEVER drop information, technical details, qualifiers, or emphasis.\n")
+        append("- ONLY remove spoken filler words (um, uh, er, ah, hmm, empty verbal filler) and repeated word stutters.\n")
+        append("- ONLY resolve unmistakable spoken self-corrections where the speaker immediately takes back a phrase (e.g. 'use Tuesday, wait no Wednesday' -> 'use Wednesday'), keeping every other word intact.\n")
+        append("- Fix punctuation, capitalization, and domain vocabulary spelling cleanly.\n")
         if (fromChunkedStream) {
-            append("- The input was stitched from short rolling audio chunks: smoothly remove any duplicated edge words or awkward mid-sentence punctuation breaks using full context.\n")
+            append("- The input was stitched from short rolling audio chunks: remove any duplicated edge words or awkward mid-sentence punctuation breaks while keeping every word of the speaker's content.\n")
         }
         append("- Style goal (${persona.label}): ${persona.instruction}\n")
         if (!targetAppName.isNullOrBlank()) {
-            append("- Target app context: $targetAppName.\n")
+            append("- Target app context (spelling only, do not reformat for it unless style goal asks): $targetAppName.\n")
         }
         val vocab = customVocabulary.take(100)
         if (vocab.isNotEmpty()) {
@@ -95,7 +99,10 @@ class GeminiBatchTranscribeClient(
                 .put("type", "audio")
                 .put("data", b64)
                 .put("mime_type", "audio/wav")
-            submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            val primary = submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            if (primary is CloudCallResult.Success) return primary
+            transcribeWithGenerateContent(baseUrl, wavBytes, key, smartMode, customVocabulary)
+                .takeIf { it is CloudCallResult.Success } ?: primary
         } catch (t: Throwable) {
             CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
         }
@@ -112,8 +119,9 @@ class GeminiBatchTranscribeClient(
         }
         val baseUrl = key.resolvedBaseUrl().trimEnd('/')
         return try {
-            val inputPart = if (audioFile.length() <= INLINE_LIMIT_BYTES) {
-                val b64 = Base64.getEncoder().encodeToString(audioFile.readBytes())
+            val inlineBytes = if (audioFile.length() <= INLINE_LIMIT_BYTES) audioFile.readBytes() else null
+            val inputPart = if (inlineBytes != null) {
+                val b64 = Base64.getEncoder().encodeToString(inlineBytes)
                 JSONObject()
                     .put("type", "audio")
                     .put("data", b64)
@@ -126,10 +134,49 @@ class GeminiBatchTranscribeClient(
                     .put("uri", uploadedUri)
                     .put("mime_type", "audio/wav")
             }
-            submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            val primary = submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            if (primary is CloudCallResult.Success || inlineBytes == null) return primary
+            transcribeWithGenerateContent(baseUrl, inlineBytes, key, smartMode, customVocabulary)
+                .takeIf { it is CloudCallResult.Success } ?: primary
         } catch (t: Throwable) {
             CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
         }
+    }
+
+    private fun transcribeWithGenerateContent(
+        baseUrl: String,
+        wavBytes: ByteArray,
+        key: ApiKeyEntry,
+        smartMode: Boolean,
+        customVocabulary: List<String>,
+    ): CloudCallResult {
+        val body = buildAudioGenerateContentJson(wavBytes, smartMode, customVocabulary)
+        var lastFailure = CloudCallResult.Failure("Gemini audio fallback failed.")
+        for (modelId in FALLBACK_AUDIO_MODELS) {
+            val resp = runCatching {
+                postJson(
+                    url = "$baseUrl/v1beta/models/$modelId:generateContent",
+                    headers = mapOf("x-goog-api-key" to key.secret),
+                    body = body,
+                    connectTimeoutMs = connectTimeoutMs,
+                    readTimeoutMs = readTimeoutMs,
+                )
+            }.getOrNull() ?: continue
+            if (resp.code in 200..299) {
+                val text = GroqAndOpenAiClient.parseGenerateContentText(resp.body)
+                if (text.isNotBlank()) {
+                    return CloudCallResult.Success(text, EngineTag.GEMINI_BATCH_1, key.label)
+                }
+            } else {
+                lastFailure = CloudCallResult.Failure(
+                    message = extractErrorMessage(resp.body, "Gemini audio HTTP ${resp.code}"),
+                    httpStatus = resp.code,
+                    retryAfterMs = resp.retryAfterMs,
+                )
+                if (resp.code != 404 && resp.code != 429) return lastFailure
+            }
+        }
+        return lastFailure
     }
 
     private fun submitInteraction(
@@ -259,6 +306,50 @@ class GeminiBatchTranscribeClient(
                 if (sb.isNotEmpty()) return sb.toString().trim()
             }
             return ""
+        }
+
+        val FALLBACK_AUDIO_MODELS: List<String> = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        )
+
+        fun buildAudioGenerateContentJson(
+            wavBytes: ByteArray,
+            smartMode: Boolean,
+            customVocabulary: List<String>,
+        ): String {
+            val vocab = customVocabulary
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(100)
+            val prompt = buildString {
+                append("Transcribe this audio verbatim. Keep every word and detail the speaker says. ")
+                if (smartMode) {
+                    append("Only remove spoken filler words (um, uh, er, ah, hmm) and repeated word stutters — never rewrite or summarize. ")
+                }
+                append("Output ONLY the transcript with no preamble or quotes.")
+                if (vocab.isNotEmpty()) {
+                    append(" Preferred spellings: ")
+                    append(vocab.joinToString(", "))
+                    append(".")
+                }
+            }
+            val b64 = Base64.getEncoder().encodeToString(wavBytes)
+            val parts = JSONArray()
+                .put(JSONObject().put("text", prompt))
+                .put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "audio/wav")
+                            .put("data", b64)
+                    )
+                )
+            return JSONObject()
+                .put("generationConfig", JSONObject().put("temperature", 0.0))
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                .toString()
         }
     }
 }
@@ -454,7 +545,7 @@ class GroqAndOpenAiClient(
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("temperature", 0.15)
+            .put("temperature", 0.0)
         if (key.vendor == ApiVendor.GROQ) {
             body.put("reasoning_effort", "none")
         }
@@ -507,7 +598,7 @@ class GroqAndOpenAiClient(
             modelId: String,
         ): String {
             val isGemma = modelId.startsWith("gemma-", ignoreCase = true)
-            val genConfig = JSONObject().put("temperature", 0.15)
+            val genConfig = JSONObject().put("temperature", 0.0)
             // Minimal thinking on Gemini 3.5 Flash Lite gives fastest cleanup turnaround.
             if (modelId.startsWith("gemini-3.5-flash-lite", ignoreCase = true)) {
                 genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))

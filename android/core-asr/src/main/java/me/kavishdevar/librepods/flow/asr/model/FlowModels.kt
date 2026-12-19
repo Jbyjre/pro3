@@ -62,19 +62,19 @@ enum class AudioSourceKind(val label: String, val summary: String) {
  */
 enum class DictationPersona(val label: String, val shortLabel: String, val instruction: String) {
     AUTO(
-        label = "Auto (by app)",
-        shortLabel = "Auto",
-        instruction = "Match the formatting style to the target application automatically.",
+        label = "Exact Clean (Auto)",
+        shortLabel = "Exact",
+        instruction = "Keep the speaker's exact wording, phrasing, order of ideas, and emphasis unchanged. Only cut filler words (um, uh, er, ah, hmm) and repeated stutters, fix punctuation/spelling, and very carefully resolve explicit spoken self-corrections.",
     ),
     CLAUDE_PROMPT(
-        label = "AI Prompt",
-        shortLabel = "Prompt",
-        instruction = "Remove filler words and false starts, resolve spoken self-corrections, preserve every technical requirement and nuance, and organize long thoughts into crisp paragraphs or numbered points ready for an AI assistant.",
+        label = "Exact Clean (No Rewrite)",
+        shortLabel = "Exact",
+        instruction = "Keep the speaker's EXACT wording, phrasing, order of ideas, and emphasis. NEVER reformat into headings, bullet lists, or formal prose; NEVER summarize, rephrase, or drop any detail. ONLY cut filler words (um, uh, er, ah, hmm, verbal filler), fix repeated stutters, fix punctuation/capitalization/spelling, and very carefully fix explicit spoken self-corrections where the speaker clearly takes back a phrase.",
     ),
     CASUAL_CHAT(
         label = "Casual Message",
         shortLabel = "Chat",
-        instruction = "Keep the natural tone and brevity of a text message. Remove ums and stumbles, resolve self-corrections, and fix basic punctuation without making it overly formal.",
+        instruction = "Keep the speaker's exact casual words and tone. Only cut ums/stutters, fix punctuation, and carefully resolve explicit self-corrections without rewriting.",
     ),
     EMAIL(
         label = "Clean Email / Prose",
@@ -168,7 +168,7 @@ enum class CohereTextModel(
     COMMAND_A_POWER(
         modelId = "command-a-03-2025",
         label = "Command A (Power)",
-        summary = "Cohere's flagship model for rich rewriting and structured emails/prompts.",
+        summary = "Cohere's flagship model for careful light cleanup that preserves your exact wording.",
     ),
     COMMAND_A_PLUS(
         modelId = "command-a-plus-05-2026",
@@ -243,67 +243,74 @@ enum class PolishBrainChoice(
     val summary: String,
 ) {
     AUTO(
-        label = "Auto · Fastest high-quota",
-        shortLabel = "Auto",
+        label = "Cloud Light Clean (Optional)",
+        shortLabel = "Cloud Clean",
         modelId = null,
         preferredVendor = null,
-        summary = "Cycles Gemini 3.5 Flash Lite -> 3.1 Flash Lite -> Gemma 4 26B across all Google keys, then Cohere / Groq.",
+        summary = "Optional light AI cleanup across your keys. Strictly guarded to never rewrite or reorder your sentences.",
+    ),
+    LOCAL_CLEAN(
+        label = "On-Device Clean (Default · Instant)",
+        shortLabel = "Local Clean",
+        modelId = null,
+        preferredVendor = null,
+        summary = "100% offline, <2 ms. Removes ums/stutters and fixes spelling without ever changing your meaning or sentence order.",
     ),
     GEMINI_35_FLASH_LITE(
         label = "Gemini 3.5 Flash Lite",
         shortLabel = "3.5 Lite",
         modelId = "gemini-3.5-flash-lite",
         preferredVendor = ApiVendor.GOOGLE_AI_STUDIO,
-        summary = "15 RPM · 500/day per key (3,000/day across 6 keys). Ultra-fast minimal thinking.",
+        summary = "15 RPM · 500/day per key (3,000/day across 6 keys). Ultra-fast minimal thinking light cleanup.",
     ),
     GEMINI_31_FLASH_LITE(
         label = "Gemini 3.1 Flash Lite",
         shortLabel = "3.1 Lite",
         modelId = "gemini-3.1-flash-lite",
         preferredVendor = ApiVendor.GOOGLE_AI_STUDIO,
-        summary = "15 RPM · 500/day per key. Reliable low-latency cleanup.",
+        summary = "15 RPM · 500/day per key. Reliable low-latency light cleanup.",
     ),
     GEMMA_4_26B(
         label = "Gemma 4 26B (Huge Quota)",
         shortLabel = "Gemma 26B",
         modelId = "gemma-4-26b-a4b-it",
         preferredVendor = ApiVendor.GOOGLE_AI_STUDIO,
-        summary = "30 RPM · 14.4K/day per key (86.4K/day across 6 keys!). Fast MoE cleanup.",
+        summary = "30 RPM · 14.4K/day per key (86.4K/day across 6 keys!). Fast MoE light cleanup.",
     ),
     GEMMA_4_31B(
         label = "Gemma 4 31B",
         shortLabel = "Gemma 31B",
         modelId = "gemma-4-31b-it",
         preferredVendor = ApiVendor.GOOGLE_AI_STUDIO,
-        summary = "30 RPM · 14.4K/day per key. Stronger phrasing with massive quota.",
+        summary = "30 RPM · 14.4K/day per key. Careful light cleanup with massive quota.",
     ),
     GEMINI_38_FLASH(
         label = "Gemini 3.8 Flash (Power)",
         shortLabel = "3.8 Flash",
         modelId = "gemini-3.8-flash",
         preferredVendor = ApiVendor.GOOGLE_AI_STUDIO,
-        summary = "5 RPM · 20/day per key (120/day across 6 keys). Flagship rewrite polish.",
+        summary = "5 RPM · 20/day per key (120/day across 6 keys). Flagship light cleanup.",
     ),
     COHERE_POWER(
         label = "Cohere Command A (Power)",
         shortLabel = "Cmd A",
         modelId = "command-a-03-2025",
         preferredVendor = ApiVendor.COHERE,
-        summary = "Cohere's strongest model for rich emails and structured prompts.",
+        summary = "Cohere's strongest model for careful light cleanup.",
     ),
     COHERE_LIGHT(
         label = "Cohere Command R7B (Light)",
         shortLabel = "Cmd R7B",
         modelId = "command-r7b-12-2024",
         preferredVendor = ApiVendor.COHERE,
-        summary = "Fast, lightweight Cohere cleanup model.",
+        summary = "Fast, lightweight Cohere light cleanup model.",
     ),
     GROQ_QWEN(
         label = "Groq Qwen 3.8 27B",
         shortLabel = "Qwen 27B",
         modelId = "qwen/qwen3.8-27b",
         preferredVendor = ApiVendor.GROQ,
-        summary = "Blazing-fast sharpening via Groq.",
+        summary = "Fast light cleanup via Groq.",
     ),
     OFF(
         label = "Off · Raw clean ASR",
@@ -338,15 +345,15 @@ enum class FlowStudioStyle(val label: String, val summary: String) {
 enum class FloatingUiStyle(val label: String, val summary: String) {
     DYNAMIC_PILL(
         label = "Dynamic Pill",
-        summary = "Dark-glass capsule matching the Dynamic Island with live 1–3 spoken words and quick controls.",
+        summary = "Apple Liquid Glass capsule with reflective edges, live 5–6 spoken words, and quick controls.",
     ),
     FLOATING_ORB(
         label = "Magnetic Edge Orb",
-        summary = "Sleek circular orb that snaps to the screen edge with a peek-out 1–3 word bubble.",
+        summary = "Translucent Liquid Glass orb that snaps smoothly to the screen edge with a 5–6 word bubble.",
     ),
     MINIMAL_BAR(
         label = "Whisper Bar",
-        summary = "Ultra-slim bar showing only a glowing dot, 1–3 spoken words, and 1-tap Done/Hide.",
+        summary = "Ultra-slim Liquid Glass bar showing only a live dot, 5–6 spoken words, and 1-tap Done/Hide.",
     ),
 }
 
@@ -413,7 +420,7 @@ enum class KeyPolicy(val label: String, val summary: String) {
 enum class KeyCapability(val label: String) {
     LIVE_STREAMING("Live streaming"),
     BATCH_RECOVERY("Batch recovery"),
-    AI_POLISH("AI sharpening"),
+    AI_POLISH("Light cleanup"),
 }
 
 /**
@@ -462,7 +469,7 @@ enum class LocalModelKind(
  */
 enum class SessionStatus(val label: String) {
     RECORDING("Recording"),
-    PROCESSING("Sharpening"),
+    PROCESSING("Cleaning"),
     COMPLETED("Completed"),
     NEEDS_RECOVERY("Needs recovery"),
     FAILED("Saved · Retry"),
@@ -482,6 +489,7 @@ enum class EngineTag(val label: String) {
     GROQ_WHISPER("Groq Whisper v3 Turbo"),
     GROQ_POLISH("Groq Qwen 3.8 27B"),
     LOCAL_COHERE_NANO("Local Cohere Nano"),
+    LOCAL_CLEAN_POLISH("Local Clean"),
     LOCAL_PARAKEET_TDT("Local Parakeet TDT"),
     LOCAL_DEVICE_STUB("Local Offline Queue"),
     CUSTOM_ENDPOINT("OpenAI-Compatible"),
@@ -532,7 +540,7 @@ data class FlowSettings(
     val postPolishEnabled: Boolean = true,
     val defaultPersona: DictationPersona = DictationPersona.AUTO,
     val autoPasteEnabled: Boolean = true,
-    val keepOnClipboardAfterPaste: Boolean = true,
+    val keepOnClipboardAfterPaste: Boolean = false,
     val floatingPillEnabled: Boolean = true,
     val airPodsStemTriggersFlow: Boolean = false,
     val silenceDurationMs: Int = DEFAULT_SILENCE_MS,
@@ -541,9 +549,9 @@ data class FlowSettings(
     val localThreadCount: Int = EXYNOS_2500_RECOMMENDED_THREADS,
     val localIdleUnloadSeconds: Int = DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
     val personaOverrides: Map<String, DictationPersona> = emptyMap(),
-    // Flow v2 additions
+    // Flow v2/v3 additions
     val speechProvider: SpeechProviderChoice = SpeechProviderChoice.AUTO,
-    val polishBrain: PolishBrainChoice = PolishBrainChoice.AUTO,
+    val polishBrain: PolishBrainChoice = PolishBrainChoice.LOCAL_CLEAN,
     val cohereSpeechModel: CohereSpeechModel = CohereSpeechModel.POWER_2B,
     val cohereTextModel: CohereTextModel = CohereTextModel.COMMAND_R7B_LIGHT,
     val speechLanguage: String = "en",
@@ -553,6 +561,7 @@ data class FlowSettings(
     val floatingUiStyle: FloatingUiStyle = FloatingUiStyle.DYNAMIC_PILL,
     val showLiveWordTicker: Boolean = true,
     val ghostPreviewEnabled: Boolean = false,
+    val showQuickBubbleOnTextFocus: Boolean = false,
     val persistentEdgeBubbleEnabled: Boolean = false,
     val overlayAnchorEdge: OverlayAnchorEdge = OverlayAnchorEdge.TOP_CENTER,
     val overlayYFraction: Float = DEFAULT_OVERLAY_Y_FRACTION,
@@ -562,7 +571,7 @@ data class FlowSettings(
         const val MIN_GRACE_WINDOW_MS = 200L
         const val DEFAULT_GRACE_WINDOW_MS = 450L
         const val MAX_GRACE_WINDOW_MS = 800L
-        const val DEFAULT_SILENCE_MS = 1_500
+        const val DEFAULT_SILENCE_MS = 2_000
         const val DEFAULT_CHUNK_CADENCE_MS = 2_000
         const val MIN_CHUNK_CADENCE_MS = 1_500
         const val MAX_CHUNK_CADENCE_MS = 4_000
@@ -576,46 +585,12 @@ data class FlowSettings(
 }
 
 /**
- * Resolves the active polishing persona from the foreground app package name and user overrides.
+ * Resolves the active cleanup persona.
+ *
+ * Defaults strictly to [DictationPersona.CLAUDE_PROMPT] (`Exact Clean`) unless the user explicitly
+ * selects another persona or per-app override, so Flow never unexpectedly rewrites or reformats speech.
  */
 object PersonaResolver {
-    private val aiPromptPackages = setOf(
-        "com.anthropic.claude",
-        "com.openai.chatgpt",
-        "com.google.android.apps.bard",
-        "ai.perplexity.app.android",
-        "com.deepseek.chat",
-        "com.github.android",
-        "com.termux",
-    )
-
-    private val chatPackages = setOf(
-        "com.google.android.apps.messaging",
-        "com.samsung.android.messaging",
-        "com.whatsapp",
-        "org.telegram.messenger",
-        "com.discord",
-        "com.Slack",
-        "com.instagram.android",
-        "com.snapchat.android",
-        "org.thoughtcrime.securesms",
-    )
-
-    private val emailPackages = setOf(
-        "com.google.android.gm",
-        "com.microsoft.office.outlook",
-        "com.samsung.android.email.provider",
-        "ch.protonmail.android",
-    )
-
-    private val notesPackages = setOf(
-        "com.samsung.android.app.notes",
-        "com.google.android.keep",
-        "notion.id",
-        "md.obsidian",
-        "com.google.android.apps.docs",
-    )
-
     fun resolve(
         targetPackage: String?,
         requested: DictationPersona,
@@ -623,18 +598,9 @@ object PersonaResolver {
     ): DictationPersona {
         if (requested != DictationPersona.AUTO) return requested
         val pkg = targetPackage?.trim().orEmpty()
-        if (pkg.isEmpty()) return DictationPersona.CLAUDE_PROMPT
-        overrides[pkg]?.takeIf { it != DictationPersona.AUTO }?.let { return it }
-        return when {
-            pkg in aiPromptPackages || pkg.contains("claude", ignoreCase = true) || pkg.contains("chatgpt", ignoreCase = true) ->
-                DictationPersona.CLAUDE_PROMPT
-            pkg in chatPackages || pkg.contains("messag", ignoreCase = true) ->
-                DictationPersona.CASUAL_CHAT
-            pkg in emailPackages || pkg.contains("mail", ignoreCase = true) ->
-                DictationPersona.EMAIL
-            pkg in notesPackages || pkg.contains("note", ignoreCase = true) ->
-                DictationPersona.STRUCTURED_NOTES
-            else -> DictationPersona.EMAIL
+        if (pkg.isNotEmpty()) {
+            overrides[pkg]?.takeIf { it != DictationPersona.AUTO }?.let { return it }
         }
+        return DictationPersona.CLAUDE_PROMPT
     }
 }

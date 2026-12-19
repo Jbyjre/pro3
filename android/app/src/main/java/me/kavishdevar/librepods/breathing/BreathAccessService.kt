@@ -64,6 +64,7 @@ class BreathAccessService : AccessibilityService() {
     private var pendingShow: String? = null
     private var selected = emptySet<String>()
     private var labels = emptyMap<String, String>()
+    private var allAppLabels = emptyMap<String, String>()
     private var baseOptions = BreathOptions()
     private var appRules = emptyMap<String, AppRule>()
     private var launchers = emptySet<String>()
@@ -279,11 +280,16 @@ class BreathAccessService : AccessibilityService() {
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val names = if (scanPackages) mutableMapOf<String, String>() else null
+                val flowNames = if (scanPackages) mutableMapOf<String, String>() else null
                 val components = if (scanPackages) mutableSetOf<ComponentName>() else null
                 if (scanPackages) {
                     for (pkg in apps) runCatching {
                         val info = packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
-                        info.applicationInfo?.let { names!![pkg] = packageManager.getApplicationLabel(it).toString() }
+                        info.applicationInfo?.let {
+                            val lbl = packageManager.getApplicationLabel(it).toString()
+                            names!![pkg] = lbl
+                            flowNames!![pkg] = lbl
+                        }
                         info.activities.orEmpty().forEach { act ->
                             components!! += ComponentName(pkg, act.name)
                             act.targetActivity?.takeIf { it.isNotBlank() }?.let { target ->
@@ -301,6 +307,13 @@ class BreathAccessService : AccessibilityService() {
                                     ai.targetActivity?.takeIf { it.isNotBlank() }?.let { target ->
                                         components += ComponentName(ai.packageName, if (target.startsWith(".")) ai.packageName + target else target)
                                     }
+                                    if (!flowNames!!.containsKey(ai.packageName)) {
+                                        runCatching {
+                                            packageManager.getApplicationLabel(ai.applicationInfo).toString()
+                                        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { lbl ->
+                                            flowNames[ai.packageName] = lbl
+                                        }
+                                    }
                                 }
                             }
                     }
@@ -310,6 +323,7 @@ class BreathAccessService : AccessibilityService() {
                 Prepared(
                     apps = apps,
                     names = names,
+                    allNames = flowNames,
                     components = components,
                     options = options,
                     reduced = GlintComfort.reduceMotion(this@BreathAccessService),
@@ -332,6 +346,7 @@ class BreathAccessService : AccessibilityService() {
             if (version != revision || !acceptingEvents) return@launch
             selected = loaded.apps
             loaded.names?.let { labels = it }
+            loaded.allNames?.let { allAppLabels = it }
             baseOptions = loaded.options
             appRules = loaded.rules
             loaded.launchers?.let { launchers = it }
@@ -380,7 +395,14 @@ class BreathAccessService : AccessibilityService() {
     private fun ruleFor(pkg: String) = BreathAppGate.Rule(appRules[pkg]?.mode ?: baseOptions.mode, baseOptions.graceMs)
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!acceptingEvents || event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (!acceptingEvents || event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            handleFlowEditableFocusEvent(event)
+            return
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: return
         val eventTime = event.eventTime
@@ -392,6 +414,7 @@ class BreathAccessService : AccessibilityService() {
                 pendingForeground = null
                 pendingShow = null
                 hide()
+                me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(false, pkg, null)
                 BreathAccess.gate.enter(pkg, BreathAppGate.Kind.App, selected, mono, BreathAccess.wallClock(), ruleFor(pkg))
             }
             return
@@ -429,6 +452,7 @@ class BreathAccessService : AccessibilityService() {
                 lastTransition = ++eventRevision
                 pendingForeground = null
                 pendingShow = null
+                me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(false, pkg, null)
                 BreathAccess.gate.enter(pkg, BreathAppGate.Kind.Launcher, selected, mono, BreathAccess.wallClock())
                 BreathLog.add("Home or Recents", "window ${cls.substringAfterLast('.')}")
                 if (attached) hide()
@@ -470,7 +494,7 @@ class BreathAccessService : AccessibilityService() {
 
     private fun enter(pkg: String) {
         if (!prepared) { pendingForeground = pkg; return }
-        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onForegroundAppChanged(pkg, labels[pkg])
+        me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onForegroundAppChanged(pkg, labels[pkg] ?: allAppLabels[pkg])
         val mono = SystemClock.elapsedRealtime()
         val decision = BreathAccess.gate.enter(pkg, BreathAppGate.Kind.App, selected, mono, BreathAccess.wallClock(), ruleFor(pkg))
         if (pkg in selected && decision.why != BreathAppGate.Why.SameApp) {
@@ -653,40 +677,204 @@ class BreathAccessService : AccessibilityService() {
         return if (handled) true else super.onKeyEvent(event)
     }
 
-    /** Lazily returns screen bounds of the focused editable input box for smart overlay avoidance & ghost preview. */
+    @Volatile private var lastFlowEditableBounds: android.graphics.Rect? = null
+
+    /**
+     * Strict Flow-only handler for `TYPE_VIEW_FOCUSED` / `TYPE_VIEW_CLICKED`.
+     * Never invokes Breathe logic, never touches passwords, and never reads or stores field contents.
+     */
+    private fun handleFlowEditableFocusEvent(event: AccessibilityEvent) {
+        if (attached || isPhoneCallActive()) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        val cls = event.className?.toString().orEmpty()
+        if (cls.startsWith("android.inputmethodservice.")) return
+
+        val node = runCatching { event.source }.getOrNull()
+            ?: runCatching { findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (node != null && !node.isPassword && isFlowEditableNode(node)) {
+            val rect = android.graphics.Rect()
+            node.getBoundsInScreen(rect)
+            val cleanRect = rect.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 }
+            lastFlowEditableBounds = cleanRect
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(true, pkg, cleanRect)
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            lastFlowEditableBounds = null
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(false, pkg, null)
+        }
+    }
+
+    private fun isFlowEditableNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        return cls.contains("EditText", ignoreCase = true) ||
+            node.actionList.any { it.id == android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT.id }
+    }
+
+    /** Finds the actively focused editable non-password node across active and interactive app windows. */
+    private fun findFocusedEditableNode(): android.view.accessibility.AccessibilityNodeInfo? {
+        runCatching { findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            ?.takeIf { !it.isPassword && isFlowEditableNode(it) }
+            ?.let { return it }
+
+        runCatching { rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            ?.takeIf { !it.isPassword && isFlowEditableNode(it) }
+            ?.let { return it }
+
+        val appWindows = runCatching { windows }.getOrNull().orEmpty()
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { (if (it.isActive) 2 else 0) + (if (it.isFocused) 1 else 0) }
+        for (win in appWindows) {
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            if (root.packageName?.toString() == packageName) continue
+            runCatching { root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                ?.takeIf { !it.isPassword && isFlowEditableNode(it) }
+                ?.let { return it }
+            findFocusedEditableDfs(root, maxVisits = 64)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findFocusedEditableDfs(
+        root: android.view.accessibility.AccessibilityNodeInfo,
+        maxVisits: Int,
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < maxVisits) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isFocused && !node.isPassword && isFlowEditableNode(node)) {
+                return node
+            }
+            val count = node.childCount
+            for (i in 0 until count) {
+                runCatching { node.getChild(i) }.getOrNull()?.let { queue.add(it) }
+            }
+        }
+        return null
+    }
+
+    /** Lazily returns screen bounds of the focused editable input box for smart overlay positioning. */
     private fun queryFocusedEditableBounds(): android.graphics.Rect? {
-        val focused = runCatching {
-            findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
-        }.getOrNull() ?: return null
-        if (!focused.isEditable || focused.isPassword) return null
+        val focused = findFocusedEditableNode() ?: return lastFlowEditableBounds
         val rect = android.graphics.Rect()
         focused.getBoundsInScreen(rect)
-        return rect.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 }
+        return rect.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 } ?: lastFlowEditableBounds
     }
 
     /**
-     * Lazily checks `findFocus(FOCUS_INPUT)` ONLY at dictation stop/paste time (never while browsing).
-     * Refuses password fields, uses cursor-safe `ClipboardManager` + `ACTION_PASTE`, and falls back
-     * cleanly to Artifact Mode clipboard retention when no editable field is focused.
+     * Inserts dictated text DIRECTLY into the focused text box without touching the clipboard whenever
+     * `ACTION_SET_TEXT` is supported (native EditText / Compose BasicTextField / chat inputs).
+     * Falls back cleanly to a silent `EXTRA_IS_SENSITIVE` transient `ACTION_PASTE` for WebViews/Chrome
+     * and restores the previous clipboard (or clears it) after 220 ms so One UI 9 never spams clipboard popups.
      */
     private fun performCursorSafePaste(
         text: String,
         keepOnClipboard: Boolean,
     ): me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome {
         val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-        val focused = runCatching { findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-        val canPaste = focused != null && focused.isEditable && !focused.isPassword
-        if (!canPaste) {
+        val focused = findFocusedEditableNode()
+        if (focused == null) {
             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text))
             return me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.COPIED_ARTIFACT_MODE
         }
+
+        // Path 1: Zero-clipboard direct cursor splice for native editable fields (non-WebView).
+        val cls = focused.className?.toString().orEmpty()
+        val focusedPkg = focused.packageName?.toString().orEmpty()
+        val isWebEditor = cls.contains("WebView", ignoreCase = true) ||
+            cls.contains("Chromium", ignoreCase = true) ||
+            runCatching { focused.extras?.containsKey("AccessibilityNodeInfo.chromeRole") == true }.getOrDefault(false) ||
+            focusedPkg in FLOW_WEB_EDITOR_PACKAGES
+        val supportsSetText = focused.actionList.any {
+            it.id == android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT.id
+        }
+        if (!isWebEditor && supportsSetText && !focused.isPassword) {
+            val existing = if (focused.isShowingHintText) "" else focused.text?.toString().orEmpty()
+            val spliced = me.kavishdevar.librepods.flow.asr.engine.CursorTextSplicer.splice(
+                existing = existing,
+                selStart = focused.textSelectionStart,
+                selEnd = focused.textSelectionEnd,
+                insertText = text,
+            )
+            if (spliced != null) {
+                val args = android.os.Bundle().apply {
+                    putCharSequence(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        spliced.text,
+                    )
+                }
+                val setOk = runCatching {
+                    focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }.getOrDefault(false)
+                if (setOk) {
+                    val selArgs = android.os.Bundle().apply {
+                        putInt(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,
+                            spliced.cursorOffset,
+                        )
+                        putInt(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
+                            spliced.cursorOffset,
+                        )
+                    }
+                    runCatching {
+                        focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                    }
+                    if (keepOnClipboard) {
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text))
+                    }
+                    return me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.INSERTED
+                }
+            }
+        }
+
+        // Path 2: Silent transient ACTION_PASTE fallback (WebViews / Chrome / rich editors).
         val previousClip = if (!keepOnClipboard) runCatching { clipboard?.primaryClip }.getOrNull() else null
-        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text))
+        val transientClip = android.content.ClipData.newPlainText("Flow transcript", text).apply {
+            if (!keepOnClipboard) {
+                description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        clipboard?.setPrimaryClip(transientClip)
+        if (!focused.isFocused) {
+            runCatching {
+                focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS)
+            }
+        }
         val pasted = runCatching {
             focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE)
         }.getOrDefault(false)
-        if (!keepOnClipboard && pasted && previousClip != null) {
-            main.postDelayed({ runCatching { clipboard?.setPrimaryClip(previousClip) } }, 280L)
+        if (!pasted) {
+            // Expose transcript on regular clipboard so user can tap Paste manually if editor blocked ACTION_PASTE.
+            runCatching { clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text)) }
+        } else if (!keepOnClipboard) {
+            main.postDelayed({
+                runCatching {
+                    if (previousClip != null) {
+                        val restoredExtras = android.os.PersistableBundle(previousClip.description.extras ?: android.os.PersistableBundle()).apply {
+                            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                        val restoredDesc = android.content.ClipDescription(previousClip.description).apply {
+                            extras = restoredExtras
+                        }
+                        val items = List(previousClip.itemCount) { idx -> previousClip.getItemAt(idx) }
+                        if (items.isNotEmpty()) {
+                            val restored = android.content.ClipData(restoredDesc, items.first())
+                            for (i in 1 until items.size) restored.addItem(items[i])
+                            clipboard?.setPrimaryClip(restored)
+                        } else {
+                            clipboard?.clearPrimaryClip()
+                        }
+                    } else {
+                        clipboard?.clearPrimaryClip()
+                    }
+                }
+            }, 350L)
         }
         return if (pasted) {
             me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome.INSERTED
@@ -728,13 +916,22 @@ class BreathAccessService : AccessibilityService() {
     }
 
     private data class Prepared(
-        val apps: Set<String>, val names: Map<String, String>?, val components: Set<ComponentName>?,
+        val apps: Set<String>, val names: Map<String, String>?, val allNames: Map<String, String>?, val components: Set<ComponentName>?,
         val options: BreathOptions, val reduced: Boolean, val permissionController: String?,
         val history: Map<String, Long>?, val lastPause: Long?, val lastPalette: BreathPalette?,
         val rules: Map<String, AppRule>, val launchers: Set<String>?, val gray: Boolean,
     )
 
     internal companion object {
+        /** Packages whose main input surfaces are WebView/Chromium/React editors needing ACTION_PASTE. */
+        private val FLOW_WEB_EDITOR_PACKAGES = setOf(
+            "com.android.chrome",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.microsoft.emmx",
+            "com.google.android.gm",
+        )
         /** Known launchers in case package visibility filters queryIntentActivities. */
         val KNOWN_LAUNCHERS = setOf(
             "com.sec.android.app.launcher",

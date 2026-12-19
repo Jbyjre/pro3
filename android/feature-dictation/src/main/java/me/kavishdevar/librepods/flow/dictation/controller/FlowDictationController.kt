@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -47,7 +48,9 @@ import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GroqAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.KeyHealthResult
 import me.kavishdevar.librepods.flow.asr.engine.LiveWordTicker
+import me.kavishdevar.librepods.flow.asr.engine.LocalTranscriptCleaner
 import me.kavishdevar.librepods.flow.asr.engine.OpenRouterTranscribeClient
+import me.kavishdevar.librepods.flow.asr.engine.PolishFidelityGuard
 import me.kavishdevar.librepods.flow.asr.local.EnergyVadChunker
 import me.kavishdevar.librepods.flow.asr.local.LocalAsrProcessClient
 import me.kavishdevar.librepods.flow.asr.local.LocalModelManager
@@ -75,6 +78,7 @@ import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
 import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome
+import me.kavishdevar.librepods.flow.dictation.overlay.FlowQuickLaunchController
 import me.kavishdevar.librepods.flow.dictation.service.FlowDictationService
 import me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity
 import java.io.File
@@ -159,6 +163,9 @@ class FlowEngineHub private constructor(private val appContext: Context) {
     )
 
     private val hubScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val quickLaunchController = FlowQuickLaunchController(appContext)
+    private var quickHideJob: Job? = null
     private val _keyHealth = MutableStateFlow<Map<String, KeyHealthResult>>(emptyMap())
     val keyHealth: StateFlow<Map<String, KeyHealthResult>> = _keyHealth.asStateFlow()
     private val _testingKeys = MutableStateFlow(false)
@@ -184,6 +191,33 @@ class FlowEngineHub private constructor(private val appContext: Context) {
             runCatching { sessionStore.refresh() }
             runCatching { modelManager.refresh() }
         }, "flow-startup-recovery").apply { isDaemon = true }.start()
+        mainScope.launch {
+            combine(
+                FlowHostBridge.editableFocus,
+                controller.uiState,
+                settingsStore.state,
+            ) { focus, ui, settings -> Triple(focus, ui, settings) }.collect { (focus, ui, settings) ->
+                val shouldShow = settings.showQuickBubbleOnTextFocus &&
+                    focus.focused &&
+                    ui.phase == FlowPhase.IDLE &&
+                    !FlowHostBridge.isOverlaySuppressed()
+                if (shouldShow) {
+                    quickHideJob?.cancel()
+                    quickHideJob = null
+                    quickLaunchController.showForField(focus.packageName, focus.bounds)
+                } else if (!settings.showQuickBubbleOnTextFocus || ui.phase != FlowPhase.IDLE || FlowHostBridge.isOverlaySuppressed()) {
+                    quickHideJob?.cancel()
+                    quickHideJob = null
+                    quickLaunchController.hide(resetDismissFlag = ui.phase == FlowPhase.IDLE && !settings.showQuickBubbleOnTextFocus)
+                } else if (quickHideJob == null) {
+                    quickHideJob = mainScope.launch {
+                        delay(180L)
+                        quickLaunchController.hide(resetDismissFlag = true)
+                        quickHideJob = null
+                    }
+                }
+            }
+        }
     }
 
     fun testKey(entry: ApiKeyEntry) {
@@ -518,6 +552,8 @@ class FlowDictationController(
                 )
             }
 
+            // Hold capture open briefly so the trailing syllable spoken as Stop is tapped is never clipped.
+            delay(120L)
             runCatching { capture?.stop() }
             runCatching { bus?.closeAll() }
             timerJob?.cancelAndJoin()
@@ -536,6 +572,8 @@ class FlowDictationController(
             val inspected = WavHeaderRepair.repairAndInspect(audioFile)
             val elapsedMs = inspected.durationMs.takeIf { it > 0L }
                 ?: (SystemClock.elapsedRealtime() - startedElapsedRealtime).coerceAtLeast(0L)
+
+            val partialChunkedFallback = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
             val cloudFinalizeJob = scope.launch {
                 when {
@@ -563,8 +601,11 @@ class FlowDictationController(
                         }
                     }
                     chunkedCloud != null -> {
-                        val stitched = runCatching { chunkedCloud.finishAndJoin(timeoutMs = 12_000L) }.getOrDefault("")
+                        val stitched = runCatching { chunkedCloud.finishAndJoin(timeoutMs = 14_000L) }.getOrDefault("")
                         if (stitched.isNotBlank()) {
+                            partialChunkedFallback.set(stitched)
+                        }
+                        if (stitched.isNotBlank() && !chunkedCloud.hasChunkFailures) {
                             val cand = TranscriptCandidate(
                                 sessionId = session.id,
                                 engine = chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2,
@@ -575,6 +616,7 @@ class FlowDictationController(
                             val submitted = arbiter.submit(cand)
                             if (!submitted && arbiter.hasEmitted) saveLateAlternate(session.id, cand)
                         } else {
+                            // Any failed chunk forces full-WAV batch recovery so zero words are ever cut off.
                             arbiter.markFailed(isCloud = true)
                         }
                     }
@@ -606,14 +648,17 @@ class FlowDictationController(
                 }
             }
 
-            var decision = arbiter.resolveRace(totalTimeoutMs = 6_000L)
+            val decision = arbiter.resolveRace(totalTimeoutMs = 18_000L)
             if (decision == null) {
                 cloudFinalizeJob.cancel()
                 localFinalizeJob.cancel()
             }
 
-            // Automatic zero-loss cloud batch fallback (traverses ALL configured vendors & keys!).
-            if (decision == null &&
+            var winningCandidate: TranscriptCandidate? = decision?.winner
+            val alternateCandidate: TranscriptCandidate? = decision?.alternate
+
+            // Recovery Cascade 1: Full-WAV cloud batch (bypasses stale completed arbiter deferreds).
+            if (winningCandidate == null &&
                 session.executionMode != ExecutionMode.LOCAL_ONLY &&
                 inspected.valid &&
                 isOnline()
@@ -621,19 +666,76 @@ class FlowDictationController(
                 _uiState.update { it.copy(statusMessage = "Running recovery transcription...") }
                 val batchResult = runCloudBatchTranscription(audioFile, settings)
                 if (batchResult is CloudCallResult.Success) {
-                    val fallbackCandidate = TranscriptCandidate(
+                    winningCandidate = TranscriptCandidate(
                         sessionId = session.id,
                         engine = batchResult.engine,
                         isCloud = true,
                         text = batchResult.text,
                         keyLabel = batchResult.keyLabel,
                     )
-                    arbiter.submit(fallbackCandidate)
-                    decision = arbiter.resolveRace(totalTimeoutMs = 500L)
                 }
             }
 
-            if (decision == null) {
+            // Recovery Cascade 2: Local Cohere Nano offline / dead-zone fallback if installed.
+            if (winningCandidate == null &&
+                inspected.valid &&
+                LocalRuntimeRegistry.currentRuntime().isAvailable &&
+                modelManager.isInstalled(settings.activeLocalModel)
+            ) {
+                _uiState.update { it.copy(statusMessage = "Transcribing offline with Local Nano...") }
+                val localRes = localAsrClient.transcribeWavFile(
+                    wavFile = audioFile,
+                    model = settings.activeLocalModel,
+                    threads = settings.localThreadCount,
+                    idleUnloadSeconds = settings.localIdleUnloadSeconds,
+                    language = settings.speechLanguage,
+                    cleanMode = settings.smartModeEnabled,
+                )
+                val localText = localRes.text?.trim()
+                if (!localText.isNullOrBlank()) {
+                    winningCandidate = TranscriptCandidate(
+                        sessionId = session.id,
+                        engine = if (settings.activeLocalModel == LocalModelKind.PARAKEET_TDT_06B) {
+                            EngineTag.LOCAL_PARAKEET_TDT
+                        } else {
+                            EngineTag.LOCAL_COHERE_NANO
+                        },
+                        isCloud = false,
+                        text = localText,
+                        keyLabel = "On-device",
+                    )
+                }
+            }
+
+            // Recovery Cascade 3: Keep stitched partial chunk output rather than losing everything.
+            val partialText = partialChunkedFallback.get()?.trim()
+            if (winningCandidate == null && !partialText.isNullOrBlank()) {
+                winningCandidate = TranscriptCandidate(
+                    sessionId = session.id,
+                    engine = chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2,
+                    isCloud = true,
+                    text = partialText,
+                    keyLabel = cloudKey?.label,
+                )
+            }
+
+            if (winningCandidate == null) {
+                val isSilentOrTiny = !inspected.valid ||
+                    elapsedMs < 400L ||
+                    (inspected.peaks.maxOrNull() ?: 0f) < 0.03f
+                if (isSilentOrTiny) {
+                    sessionStore.delete(session.id)
+                    _uiState.update {
+                        it.copy(
+                            phase = FlowPhase.IDLE,
+                            activeSessionId = null,
+                            statusMessage = "No speech detected",
+                        )
+                    }
+                    scheduleAutoReset(1_800L)
+                    onFinished()
+                    return@launch
+                }
                 val saved = session.copy(
                     updatedAtMs = System.currentTimeMillis(),
                     durationMs = elapsedMs,
@@ -655,49 +757,71 @@ class FlowDictationController(
                 return@launch
             }
 
-            val rawWinner = decision.winner.text.trim()
-            var finalPolished = rawWinner
-            if (settings.postPolishEnabled &&
-                settings.polishBrain != PolishBrainChoice.OFF &&
-                session.persona != DictationPersona.VERBATIM &&
-                session.executionMode != ExecutionMode.LOCAL_ONLY &&
-                isOnline()
-            ) {
-                val needExtraPolish = decision.winner.engine != EngineTag.GEMINI_LIVE_1 ||
-                    !settings.smartModeEnabled ||
-                    wasChunked ||
-                    session.persona == DictationPersona.CLAUDE_PROMPT ||
-                    session.persona == DictationPersona.STRUCTURED_NOTES
-                if (needExtraPolish) {
-                    _uiState.update { it.copy(statusMessage = "Sharpening for ${session.persona.shortLabel}...") }
-                    val polished = runPolishCascade(
-                        rawTranscript = rawWinner,
-                        persona = session.persona,
-                        targetAppName = session.targetAppName,
-                        settings = settings,
-                        fromChunkedStream = wasChunked,
-                    )
-                    if (polished is CloudCallResult.Success) {
-                        finalPolished = polished.text
-                    }
-                }
-            }
-
-            val completed = session.copy(
+            val rawWinner = winningCandidate.text.trim()
+            // Durably persist COMPLETED BEFORE running cleanup so a network hiccup can never lose the transcript.
+            val baseCompleted = session.copy(
                 updatedAtMs = System.currentTimeMillis(),
                 durationMs = elapsedMs,
                 audioBytes = inspected.dataBytes,
                 status = SessionStatus.COMPLETED,
                 rawTranscript = rawWinner,
-                polishedTranscript = finalPolished,
-                alternateTranscript = decision.alternate?.text,
-                winningEngine = decision.winner.engine,
-                alternateEngine = decision.alternate?.engine,
-                keyLabelUsed = decision.winner.keyLabel,
+                polishedTranscript = rawWinner,
+                alternateTranscript = alternateCandidate?.text,
+                winningEngine = winningCandidate.engine,
+                alternateEngine = alternateCandidate?.engine,
+                keyLabelUsed = winningCandidate.keyLabel,
                 errorMessage = null,
                 waveformPeaks = inspected.peaks,
             )
-            sessionStore.update(completed)
+            sessionStore.update(baseCompleted)
+
+            val finalPolished = if (!settings.postPolishEnabled ||
+                settings.polishBrain == PolishBrainChoice.OFF ||
+                session.persona == DictationPersona.VERBATIM
+            ) {
+                rawWinner
+            } else if (settings.polishBrain == PolishBrainChoice.LOCAL_CLEAN ||
+                session.executionMode == ExecutionMode.LOCAL_ONLY ||
+                !isOnline()
+            ) {
+                LocalTranscriptCleaner.clean(
+                    raw = rawWinner,
+                    customVocabulary = settings.customVocabulary,
+                    fromChunkedStream = wasChunked,
+                )
+            } else {
+                _uiState.update { it.copy(statusMessage = "Cleaning transcript...") }
+                val polished = runPolishCascade(
+                    rawTranscript = rawWinner,
+                    persona = session.persona,
+                    targetAppName = session.targetAppName,
+                    settings = settings,
+                    fromChunkedStream = wasChunked,
+                )
+                if (polished is CloudCallResult.Success) {
+                    PolishFidelityGuard.validate(
+                        raw = rawWinner,
+                        polished = polished.text,
+                        persona = session.persona,
+                        customVocabulary = settings.customVocabulary,
+                    )
+                } else {
+                    LocalTranscriptCleaner.clean(
+                        raw = rawWinner,
+                        customVocabulary = settings.customVocabulary,
+                        fromChunkedStream = wasChunked,
+                    )
+                }
+            }
+
+            val completed = if (finalPolished != rawWinner) {
+                baseCompleted.copy(
+                    updatedAtMs = System.currentTimeMillis(),
+                    polishedTranscript = finalPolished,
+                ).also { sessionStore.update(it) }
+            } else {
+                baseCompleted
+            }
             deliverTranscript(completed, settings)
             onFinished()
         }
@@ -740,7 +864,10 @@ class FlowDictationController(
 
             if (session != null && audioFile != null) {
                 val inspected = WavHeaderRepair.repairAndInspect(audioFile)
-                if (inspected.valid && inspected.durationMs >= 1_200L) {
+                val hasSpeech = inspected.valid &&
+                    inspected.durationMs >= 1_500L &&
+                    (inspected.peaks.maxOrNull() ?: 0f) >= 0.03f
+                if (hasSpeech) {
                     sessionStore.update(
                         session.copy(
                             updatedAtMs = System.currentTimeMillis(),
@@ -840,21 +967,26 @@ class FlowDictationController(
 
             when (result) {
                 is CloudCallResult.Success -> {
+                    val cleaned = if (settings.polishBrain != PolishBrainChoice.OFF && session.persona != DictationPersona.VERBATIM) {
+                        LocalTranscriptCleaner.clean(result.text, settings.customVocabulary)
+                    } else {
+                        result.text
+                    }
                     val updated = session.copy(
                         updatedAtMs = System.currentTimeMillis(),
                         status = SessionStatus.COMPLETED,
                         rawTranscript = result.text,
-                        polishedTranscript = result.text,
+                        polishedTranscript = cleaned,
                         winningEngine = result.engine,
                         keyLabelUsed = result.keyLabel,
                         errorMessage = null,
                     )
                     sessionStore.update(updated)
-                    FlowHostBridge.copyToClipboard(context, result.text)
+                    FlowHostBridge.copyToClipboard(context, cleaned)
                     _uiState.update {
                         it.copy(
                             busySessionId = null,
-                            lastDeliveredText = result.text,
+                            lastDeliveredText = cleaned,
                             statusMessage = "Recovered with ${result.engine.label} · Copied",
                         )
                     }
@@ -890,23 +1022,49 @@ class FlowDictationController(
                 return@launch
             }
 
-            _uiState.update { it.copy(busySessionId = sessionId, statusMessage = "Sharpening as ${persona.shortLabel}...") }
             val settings = settingsStore.current
+            if (settings.polishBrain == PolishBrainChoice.LOCAL_CLEAN || !isOnline()) {
+                val cleaned = LocalTranscriptCleaner.clean(sourceText, settings.customVocabulary)
+                val updated = session.copy(
+                    updatedAtMs = System.currentTimeMillis(),
+                    persona = persona,
+                    polishedTranscript = cleaned,
+                    keyLabelUsed = "On-device",
+                )
+                sessionStore.update(updated)
+                FlowHostBridge.copyToClipboard(context, cleaned)
+                _uiState.update {
+                    it.copy(
+                        busySessionId = null,
+                        lastDeliveredText = cleaned,
+                        statusMessage = "Cleaned offline · Copied",
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { it.copy(busySessionId = sessionId, statusMessage = "Cleaning as ${persona.shortLabel}...") }
             when (val result = runPolishCascade(sourceText, persona, session.targetAppName, settings, fromChunkedStream = false)) {
                 is CloudCallResult.Success -> {
+                    val guarded = PolishFidelityGuard.validate(
+                        raw = sourceText,
+                        polished = result.text,
+                        persona = persona,
+                        customVocabulary = settings.customVocabulary,
+                    )
                     val updated = session.copy(
                         updatedAtMs = System.currentTimeMillis(),
                         persona = persona,
-                        polishedTranscript = result.text,
+                        polishedTranscript = guarded,
                         keyLabelUsed = result.keyLabel,
                     )
                     sessionStore.update(updated)
-                    FlowHostBridge.copyToClipboard(context, result.text)
+                    FlowHostBridge.copyToClipboard(context, guarded)
                     _uiState.update {
                         it.copy(
                             busySessionId = null,
-                            lastDeliveredText = result.text,
-                            statusMessage = "Polished as ${persona.shortLabel} · Copied",
+                            lastDeliveredText = guarded,
+                            statusMessage = "Cleaned as ${persona.shortLabel} · Copied",
                         )
                     }
                 }
@@ -1044,7 +1202,7 @@ class FlowDictationController(
                         return@collect
                     }
                     val preview = u.displayPreview
-                    val ticker = LiveWordTicker.extractTailWords(preview, maxWords = 3)
+                    val ticker = LiveWordTicker.extractTailWords(preview, maxWords = 6)
                     _uiState.update { state ->
                         if (!state.isActiveRecording) state
                         else state.copy(
@@ -1090,14 +1248,24 @@ class FlowDictationController(
             _uiState.update { it.copy(statusMessage = "Recording safely · Add a ${vendor.displayName} key in Key Vault.") }
             return
         }
+        val cohereKeyCount = if (vendor == ApiVendor.COHERE) {
+            keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.COHERE).size
+        } else {
+            0
+        }
+        val cadenceMs = if (vendor == ApiVendor.COHERE && cohereKeyCount <= 1) {
+            maxOf(settings.chunkCadenceMs, 3_000)
+        } else {
+            settings.chunkCadenceMs
+        }
         activeCloudKey = firstKey
         activeChunkedCloudEngine = engineTag
         usedChunkedStream = true
-        _uiState.update { it.copy(activeKeyLabel = firstKey.label, statusMessage = "${provider.shortLabel} · ${settings.chunkCadenceMs / 1000}s queue") }
+        _uiState.update { it.copy(activeKeyLabel = firstKey.label, statusMessage = "${provider.shortLabel} · ${cadenceMs / 1000}s queue") }
 
         val pipeline = ChunkedTranscriptionPipeline(
             scope = scope,
-            targetChunkMs = settings.chunkCadenceMs,
+            targetChunkMs = cadenceMs,
             maxConcurrency = 2,
             transcribeChunk = { _, pcmSlice ->
                 val keys = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, vendor)
@@ -1226,7 +1394,7 @@ class FlowDictationController(
         if (!localText.isNullOrBlank()) {
             localChunksAccumulated.add(localText.trim())
             val joined = localChunksAccumulated.joinToString(" ")
-            val ticker = LiveWordTicker.extractTailWords(localText, maxWords = 3)
+            val ticker = LiveWordTicker.extractTailWords(localText, maxWords = 6)
             _uiState.update { state ->
                 if (state.isActiveRecording && state.liveFinalizedText.isBlank()) {
                     state.copy(liveFinalizedText = joined, liveTickerWords = ticker)
@@ -1327,6 +1495,10 @@ class FlowDictationController(
         val brain = settings.polishBrain
         if (brain == PolishBrainChoice.OFF) {
             return CloudCallResult.Success(rawTranscript, EngineTag.GEMINI_POLISH, "Off")
+        }
+        if (brain == PolishBrainChoice.LOCAL_CLEAN) {
+            val cleaned = LocalTranscriptCleaner.clean(rawTranscript, settings.customVocabulary, fromChunkedStream)
+            return CloudCallResult.Success(cleaned, EngineTag.LOCAL_CLEAN_POLISH, "On-device")
         }
 
         var lastFailure = CloudCallResult.Failure("Add a Google AI Studio, Cohere, or Groq key to polish text.")

@@ -186,7 +186,7 @@ class SqliteFlowSessionStore(
             if (session.status != SessionStatus.RECORDING && session.status != SessionStatus.PROCESSING) continue
             val file = File(session.audioPath)
             val inspected = WavHeaderRepair.repairAndInspect(file)
-            if (inspected.valid) {
+            if (inspected.valid && inspected.durationMs >= 200L) {
                 val updated = session.copy(
                     updatedAtMs = System.currentTimeMillis(),
                     durationMs = if (inspected.durationMs > 0L) inspected.durationMs else session.durationMs,
@@ -202,8 +202,34 @@ class SqliteFlowSessionStore(
                 runCatching { file.delete() }
             }
         }
+        pruneEmptySessionsLocked()
         publishLocked()
         recovered
+    }
+
+    /** Automatically removes empty/silent sessions with zero words so history stays clean. */
+    fun pruneEmptySessions(): Int = synchronized(lock) {
+        val removed = pruneEmptySessionsLocked()
+        if (removed > 0) publishLocked()
+        removed
+    }
+
+    private fun pruneEmptySessionsLocked(): Int {
+        var removed = 0
+        val all = queryAllLocked()
+        for (session in all) {
+            if (session.bestText.isNotBlank()) continue
+            val file = File(session.audioPath)
+            val missingOrTiny = !file.exists() || file.length() <= 44L
+            val shortIdle = session.durationMs < 200L && session.status != SessionStatus.RECORDING
+            val emptyCompleted = session.status == SessionStatus.COMPLETED
+            if (emptyCompleted || shortIdle || (missingOrTiny && session.status != SessionStatus.RECORDING)) {
+                writableDatabase.delete(TABLE, "id = ?", arrayOf(session.id.toString()))
+                runCatching { file.delete() }
+                removed++
+            }
+        }
+        return removed
     }
 
     override fun refresh() {

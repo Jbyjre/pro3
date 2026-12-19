@@ -136,7 +136,7 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.AUTO,
-                                    polishBrain = PolishBrainChoice.AUTO,
+                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
                                     smartModeEnabled = true,
@@ -144,7 +144,7 @@ fun FlowEngineSettingsSheet(
                             }
                         }
                         FilterPill(
-                            text = "Cohere Power + Lite",
+                            text = "Cohere Power",
                             selected = settings.speechProvider == SpeechProviderChoice.COHERE_POWER,
                             palette = palette,
                         ) {
@@ -152,7 +152,7 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_POWER,
-                                    polishBrain = PolishBrainChoice.GEMINI_35_FLASH_LITE,
+                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
                                     speechLanguage = "en",
@@ -169,7 +169,7 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_LIGHT,
-                                    polishBrain = PolishBrainChoice.GEMMA_4_26B,
+                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
                                     speechLanguage = "en",
@@ -187,6 +187,7 @@ fun FlowEngineSettingsSheet(
                                     executionMode = ExecutionMode.LOCAL_ONLY,
                                     speechProvider = SpeechProviderChoice.LOCAL_COHERE_NANO,
                                     activeLocalModel = LocalModelKind.COHERE_TRANSCRIBE_NANO,
+                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
                                     chunkedQueueEnabled = true,
                                     speechLanguage = "en",
                                 )
@@ -263,16 +264,20 @@ fun FlowEngineSettingsSheet(
                 }
             }
 
-            // Small LLM polish brain selector
+            // Speech cleanup selector (default: offline Local Clean, never rewrites or reorders)
             Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Formatting LLM (polish pass)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                    Text("Speech cleanup (never rewrites your words)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     Text(
-                        "Fixes grammar, smooths 2-second chunk seams, and shapes output to match Claude prompts, emails, or texts.",
+                        "Removes ums, stutters, and fixes custom vocabulary without changing your meaning or sentence order. On-Device Clean runs offline in <2 ms.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                     )
-                    PolishBrainChoice.entries.forEach { brain ->
+                    val orderedBrains = remember {
+                        listOf(PolishBrainChoice.LOCAL_CLEAN, PolishBrainChoice.OFF) +
+                            PolishBrainChoice.entries.filter { it != PolishBrainChoice.LOCAL_CLEAN && it != PolishBrainChoice.OFF }
+                    }
+                    orderedBrains.forEach { brain ->
                         SelectableOptionRow(
                             title = brain.label,
                             subtitle = brain.summary,
@@ -357,10 +362,10 @@ fun FlowEngineSettingsSheet(
                     ToggleRow("Native Clean mode", "Strips ums, uhs, and stutters directly in Cohere & Gemini", settings.smartModeEnabled, palette) { v ->
                         settingsStore.update { it.copy(smartModeEnabled = v) }
                     }
-                    ToggleRow("Auto-paste at cursor", "Pastes cleanly into focused box; clipboard pill otherwise", settings.autoPasteEnabled, palette) { v ->
+                    ToggleRow("Auto-paste at cursor", "Inserts directly into the focused text box without spamming your clipboard", settings.autoPasteEnabled, palette) { v ->
                         settingsStore.update { it.copy(autoPasteEnabled = v) }
                     }
-                    ToggleRow("Keep transcript on clipboard", "Safety net after auto-paste", settings.keepOnClipboardAfterPaste, palette) { v ->
+                    ToggleRow("Also keep copy on clipboard", "Off by default — turn on only if you want a clipboard backup after direct insert", settings.keepOnClipboardAfterPaste, palette) { v ->
                         settingsStore.update { it.copy(keepOnClipboardAfterPaste = v) }
                     }
                 }

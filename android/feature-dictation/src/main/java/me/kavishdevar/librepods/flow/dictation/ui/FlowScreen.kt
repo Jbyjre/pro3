@@ -6,11 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -55,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -75,9 +83,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.flow.asr.local.ModelInstallStatus
 import me.kavishdevar.librepods.flow.asr.model.ApiVendor
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
@@ -85,6 +95,7 @@ import me.kavishdevar.librepods.flow.asr.model.DictationSession
 import me.kavishdevar.librepods.flow.asr.model.ExecutionMode
 import me.kavishdevar.librepods.flow.asr.model.FlowStudioStyle
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
+import me.kavishdevar.librepods.flow.asr.storage.FlowInsightsCalculator
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.controller.FlowEngineHub
 import me.kavishdevar.librepods.flow.dictation.controller.FlowPhase
@@ -95,13 +106,21 @@ import me.kavishdevar.librepods.flow.dictation.service.FlowDictationService
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
-private enum class FlowSheet { NONE, KEY_VAULT, ENGINES, MODELS, APPEARANCE, TRIGGERS }
+private enum class FlowSheet { NONE, KEY_VAULT, ENGINES, MODELS, APPEARANCE, TRIGGERS, INSIGHTS }
 
 private enum class HistoryFilter(val label: String) {
     ALL("All"),
     RECOVERY("Needs recovery"),
     ALTERNATES("Alternates"),
+}
+
+private enum class HistorySort(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    LONGEST("Longest"),
+    BY_APP("By app"),
 }
 
 /**
@@ -146,6 +165,7 @@ fun FlowScreen(
 
     var activeSheet by rememberSaveable { mutableStateOf(FlowSheet.NONE) }
     var historyFilter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
+    var historySort by rememberSaveable { mutableStateOf(HistorySort.NEWEST) }
     var historySearch by rememberSaveable { mutableStateOf("") }
     var reTranscribeTarget by remember { mutableStateOf<DictationSession?>(null) }
     var rePolishTarget by remember { mutableStateOf<DictationSession?>(null) }
@@ -159,6 +179,7 @@ fun FlowScreen(
     val hasAnyKey = enabledKeys.isNotEmpty()
     val installedModelsCount = models.values.count { it.status == ModelInstallStatus.INSTALLED }
     val needsRecoveryCount = sessions.count { it.status == SessionStatus.NEEDS_RECOVERY || it.status == SessionStatus.FAILED }
+    val insights = remember(sessions) { FlowInsightsCalculator.compute(sessions) }
 
     val keySummary = remember(googleCount, cohereCount, openRouterCount, enabledKeys.size, settings.cohereSpeechModel) {
         val parts = buildList {
@@ -192,9 +213,9 @@ fun FlowScreen(
         else -> null
     }
 
-    val filteredSessions = remember(sessions, historyFilter, historySearch) {
+    val filteredSessions = remember(sessions, historyFilter, historySort, historySearch) {
         val q = historySearch.trim()
-        sessions.filter { session ->
+        val matched = sessions.filter { session ->
             val matchesFilter = when (historyFilter) {
                 HistoryFilter.ALL -> true
                 HistoryFilter.RECOVERY -> session.status == SessionStatus.NEEDS_RECOVERY || session.status == SessionStatus.FAILED
@@ -205,6 +226,15 @@ fun FlowScreen(
                 (session.targetAppName?.contains(q, ignoreCase = true) == true) ||
                 (session.winningEngine?.label?.contains(q, ignoreCase = true) == true)
             matchesFilter && matchesQuery
+        }
+        when (historySort) {
+            HistorySort.NEWEST -> matched.sortedByDescending { it.createdAtMs }
+            HistorySort.OLDEST -> matched.sortedBy { it.createdAtMs }
+            HistorySort.LONGEST -> matched.sortedByDescending { FlowInsightsCalculator.countWords(it.bestText) }
+            HistorySort.BY_APP -> matched.sortedWith(
+                compareBy<DictationSession> { (it.targetAppName ?: "Flow").lowercase(Locale.getDefault()) }
+                    .thenByDescending { it.createdAtMs }
+            )
         }
     }
 
@@ -345,6 +375,19 @@ fun FlowScreen(
                     palette = palette,
                     onClick = { activeSheet = FlowSheet.TRIGGERS },
                 )
+                FlowRowDivider(palette)
+                FlowGroupedRow(
+                    icon = Icons.AutoMirrored.Filled.List,
+                    iconBg = Color(0xFF32ADE6),
+                    title = "Insights & Usage",
+                    summary = if (insights.totalSessions > 0) {
+                        "${"%,d".format(insights.totalWords)} words · ${insights.totalSessions} ${if (insights.totalSessions == 1) "dictation" else "dictations"}"
+                    } else {
+                        "Words, pace & time saved"
+                    },
+                    palette = palette,
+                    onClick = { activeSheet = FlowSheet.INSIGHTS },
+                )
             }
         }
 
@@ -415,6 +458,22 @@ fun FlowScreen(
                 }
             }
 
+            if (sessions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HistorySort.entries.forEach { s ->
+                        FilterPill(
+                            text = s.label,
+                            selected = historySort == s,
+                            palette = palette,
+                            onClick = { historySort = s },
+                        )
+                    }
+                }
+            }
+
             if (filteredSessions.isEmpty()) {
                 Surface(
                     color = palette.surface,
@@ -434,7 +493,7 @@ fun FlowScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Every dictation saves locally before it hits the network, so you can replay, delete, or re-transcribe with Cohere, Gemini, Groq, or on-device Nano anytime.",
+                            text = "Every dictation saves locally before it hits the network, so you can replay, swipe to delete, or re-transcribe with Cohere, Gemini, Groq, or on-device Nano anytime.",
                             color = palette.secondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -442,23 +501,31 @@ fun FlowScreen(
                 }
             } else {
                 filteredSessions.forEach { session ->
-                    FlowSessionCard(
-                        session = session,
-                        isPlaying = uiState.playingAudioSessionId == session.id,
-                        isBusy = uiState.busySessionId == session.id,
+                    SwipeToDeleteCard(
                         palette = palette,
-                        onPlayToggle = { hub.controller.toggleAudioPlayback(session.id) },
-                        onCopy = {
-                            if (session.bestText.isNotBlank()) {
-                                FlowHostBridge.copyToClipboard(context, session.bestText)
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
+                        onDelete = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            hub.controller.deleteSession(session.id)
                         },
-                        onReTranscribe = { reTranscribeTarget = session },
-                        onRePolish = { rePolishTarget = session },
-                        onCompareAlternate = { compareAlternateTarget = session },
-                        onDelete = { hub.controller.deleteSession(session.id) },
-                    )
+                    ) {
+                        FlowSessionCard(
+                            session = session,
+                            isPlaying = uiState.playingAudioSessionId == session.id,
+                            isBusy = uiState.busySessionId == session.id,
+                            palette = palette,
+                            onPlayToggle = { hub.controller.toggleAudioPlayback(session.id) },
+                            onCopy = {
+                                if (session.bestText.isNotBlank()) {
+                                    FlowHostBridge.copyToClipboard(context, session.bestText)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onReTranscribe = { reTranscribeTarget = session },
+                            onRePolish = { rePolishTarget = session },
+                            onCompareAlternate = { compareAlternateTarget = session },
+                            onDelete = { hub.controller.deleteSession(session.id) },
+                        )
+                    }
                 }
             }
         }
@@ -497,6 +564,11 @@ fun FlowScreen(
         )
         FlowSheet.TRIGGERS -> FlowTriggersSheet(
             settingsStore = hub.settingsStore,
+            palette = palette,
+            onDismiss = { activeSheet = FlowSheet.NONE },
+        )
+        FlowSheet.INSIGHTS -> FlowInsightsSheet(
+            sessions = sessions,
             palette = palette,
             onDismiss = { activeSheet = FlowSheet.NONE },
         )
@@ -539,17 +611,17 @@ fun FlowScreen(
         )
     }
 
-    // Re-polish persona picker
+    // Re-clean persona picker
     rePolishTarget?.let { session ->
         AlertDialog(
             onDismissRequest = { rePolishTarget = null },
             containerColor = palette.surface,
             titleContentColor = palette.ink,
             textContentColor = palette.secondary,
-            title = { Text("Re-polish transcript") },
+            title = { Text("Clean transcript") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Reshape this recording for a specific style:")
+                    Text("Remove ums/stutters (or pick a style):")
                     listOf(
                         DictationPersona.CLAUDE_PROMPT,
                         DictationPersona.CASUAL_CHAT,
@@ -724,7 +796,7 @@ private fun FlowStudioHero(
                     Text(
                         text = when {
                             active -> formatElapsed(uiState.elapsedMs)
-                            uiState.phase == FlowPhase.POLISHING -> "Formatting"
+                            uiState.phase == FlowPhase.POLISHING -> "Cleaning"
                             else -> chunkSecondsLabel
                         },
                         style = MaterialTheme.typography.labelLarge,
@@ -763,20 +835,21 @@ private fun FlowStudioHero(
                     .padding(horizontal = 8.dp),
             )
 
-            // Live 1–3 spoken word feedback strip while recording
+            // Live 5–6 spoken word feedback strip while recording
             if (active && showWordTicker && !uiState.liveTickerTemporarilyHidden && uiState.liveTickerWords.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(stageAccent.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                 ) {
                     Text(
                         text = uiState.liveTickerWords,
                         color = stageAccent,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1123,7 +1196,7 @@ private fun FlowSessionCard(
                 }
                 SmallActionChip("Re-transcribe", Icons.Filled.Refresh, palette, onReTranscribe)
                 if (session.bestText.isNotBlank()) {
-                    SmallActionChip("Re-polish", null, palette, onRePolish)
+                    SmallActionChip("Re-clean", null, palette, onRePolish)
                 }
                 if (session.hasAlternate) {
                     SmallActionChip("Compare Alternate", null, palette, onCompareAlternate)
@@ -1132,6 +1205,74 @@ private fun FlowSessionCard(
                     Icon(Icons.Filled.Delete, contentDescription = "Delete recording", tint = palette.secondary, modifier = Modifier.size(16.dp))
                 }
             }
+        }
+    }
+}
+
+/**
+ * Zero-deprecation horizontal swipe-to-delete wrapper that yields cleanly to vertical scroll,
+ * reveals a rounded red Delete pill on left drag, springs back if released early, and calls
+ * [onDelete] once dragged past 38% of card width.
+ */
+@Composable
+private fun SwipeToDeleteCard(
+    palette: FlowPalette,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val offsetX = remember { Animatable(0f) }
+    var cardWidthPx by remember { mutableIntStateOf(1) }
+
+    val draggableState = rememberDraggableState { delta ->
+        scope.launch {
+            val next = (offsetX.value + delta).coerceIn(-cardWidthPx.toFloat() * 0.7f, 0f)
+            offsetX.snapTo(next)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { cardWidthPx = it.width.coerceAtLeast(1) },
+    ) {
+        if (offsetX.value < -8f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(palette.dangerRed.copy(alpha = ((-offsetX.value / (cardWidthPx * 0.35f)).coerceIn(0.25f, 1f))))
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Text("Delete", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .draggable(
+                    state = draggableState,
+                    orientation = Orientation.Horizontal,
+                    onDragStopped = {
+                        val threshold = cardWidthPx * 0.38f
+                        if (offsetX.value <= -threshold) {
+                            offsetX.animateTo(-cardWidthPx.toFloat(), animationSpec = spring(dampingRatio = 0.9f, stiffness = 420f))
+                            onDelete()
+                        } else {
+                            offsetX.animateTo(0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f))
+                        }
+                    },
+                ),
+        ) {
+            content()
         }
     }
 }

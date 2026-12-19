@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,8 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle
@@ -45,10 +46,11 @@ import me.kavishdevar.librepods.flow.asr.model.FlowSettings
 import me.kavishdevar.librepods.flow.asr.model.FlowStudioStyle
 import me.kavishdevar.librepods.flow.asr.model.OverlayAnchorEdge
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
+import me.kavishdevar.librepods.flow.dictation.overlay.flowLiquidGlass
 
 /**
- * Sheet for picking Flow's 3 tab UI styles, 3 floating popup styles, live 1–3 spoken word ticker,
- * opt-in faint ghost text near the active input box, and magnetic edge bubble snapping.
+ * Sheet for picking Flow's 3 tab UI styles, 3 Apple Liquid Glass floating popup styles,
+ * live 5–6 spoken word preview window, and optional quick-mic orb on text fields (off by default).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,24 +78,24 @@ fun FlowAppearanceSheet(
         ) {
             SheetHeader(
                 title = "Appearance & Floating UI",
-                subtitle = "Choose how Flow looks in the app and over other apps",
+                subtitle = "Apple Liquid Glass popups styled after your AirPods Settings button",
                 palette = palette,
                 onDismiss = onDismiss,
             )
 
-            // Live mini preview card of selected floating popup style
+            // Live Liquid Glass preview card of selected floating popup style
             Surface(
                 color = palette.surface,
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth().border(0.8.dp, palette.line, RoundedCornerShape(24.dp)),
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "LIVE PREVIEW",
+                        "LIQUID GLASS PREVIEW",
                         style = MaterialTheme.typography.labelSmall,
                         letterSpacing = 1.2.sp,
                         color = palette.secondary,
@@ -101,23 +103,9 @@ fun FlowAppearanceSheet(
                     FloatingStylePreview(
                         style = settings.floatingUiStyle,
                         showTicker = settings.showLiveWordTicker,
+                        dark = palette.dark,
                         accent = palette.accent,
                     )
-                    if (settings.ghostPreviewEnabled) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (palette.dark) Color(0x40FFFFFF) else Color(0x18000000))
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = "faint live preview near your text box…",
-                                color = palette.ink.copy(alpha = 0.55f),
-                                fontSize = 11.sp,
-                                fontStyle = FontStyle.Italic,
-                            )
-                        }
-                    }
                 }
             }
 
@@ -158,27 +146,27 @@ fun FlowAppearanceSheet(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Smart floating behavior", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     AppearanceToggleRow(
-                        title = "Live spoken words (1–3 words)",
-                        subtitle = "Shows the last 1–3 heard words right in the popup so you can check clarity. Tap Hide anytime.",
+                        title = "Live spoken words (5–6 words)",
+                        subtitle = "Shows the last 5–6 heard words right inside the Liquid Glass popup so you can verify clarity. Tap Hide anytime.",
                         checked = settings.showLiveWordTicker,
                         palette = palette,
                         onCheckedChange = { v -> settingsStore.update { it.copy(showLiveWordTicker = v) } },
                     )
                     HorizontalDivider(color = palette.line)
                     AppearanceToggleRow(
-                        title = "Faint live text near input box",
-                        subtitle = "Shows a subtle non-blocking ghost preview next to the active text field while dictating.",
-                        checked = settings.ghostPreviewEnabled,
-                        palette = palette,
-                        onCheckedChange = { v -> settingsStore.update { it.copy(ghostPreviewEnabled = v) } },
-                    )
-                    HorizontalDivider(color = palette.line)
-                    AppearanceToggleRow(
-                        title = "Show floating popup over other apps",
-                        subtitle = "Magnetic edge-snapping with automatic keyboard avoidance and swipe-to-dismiss.",
+                        title = "Show floating popup when dictating",
+                        subtitle = "Opens smoothly when you trigger Flow with your volume button or shortcut; swipe to dismiss.",
                         checked = settings.floatingPillEnabled,
                         palette = palette,
                         onCheckedChange = { v -> settingsStore.update { it.copy(floatingPillEnabled = v) } },
+                    )
+                    HorizontalDivider(color = palette.line)
+                    AppearanceToggleRow(
+                        title = "Quick mic orb on text fields (Optional)",
+                        subtitle = "Off by default — Flow stays hidden until you press your volume key or chosen shortcut.",
+                        checked = settings.showQuickBubbleOnTextFocus,
+                        palette = palette,
+                        onCheckedChange = { v -> settingsStore.update { it.copy(showQuickBubbleOnTextFocus = v) } },
                     )
                     OutlinedButton(
                         onClick = {
@@ -205,52 +193,61 @@ fun FlowAppearanceSheet(
 private fun FloatingStylePreview(
     style: FloatingUiStyle,
     showTicker: Boolean,
+    dark: Boolean,
     accent: Color,
 ) {
+    val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
+    val sampleWords = "keep my exact wording and order"
     when (style) {
         FloatingUiStyle.DYNAMIC_PILL -> {
+            val shape = RoundedCornerShape(28.dp)
             Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF0A0B0F))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                    .widthIn(max = 280.dp)
+                    .clip(shape)
+                    .flowLiquidGlass(shape = shape, dark = dark, accentGlow = accent, elevation = 10.dp)
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-                    Text("0:04", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                        Text("Cloud", color = Color.White, fontSize = 10.sp)
+                    Text("0:04", color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text("Cloud", color = ink, fontSize = 10.sp)
                     }
                     Box(Modifier.clip(RoundedCornerShape(12.dp)).background(accent).padding(horizontal = 9.dp, vertical = 3.dp)) {
                         Text("Done", color = Color(0xFF05070B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (showTicker) {
-                    Text("ship it tomorrow", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(sampleWords, color = accent, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
         FloatingUiStyle.FLOATING_ORB -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (showTicker) {
+                    val bubbleShape = RoundedCornerShape(18.dp)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF0A0B0F))
-                            .border(0.7.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .widthIn(max = 200.dp)
+                            .clip(bubbleShape)
+                            .flowLiquidGlass(shape = bubbleShape, dark = dark, elevation = 8.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                     ) {
-                        Text("ship it tomorrow", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(sampleWords, color = ink, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(50.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF0A0B0F))
-                        .border(1.8.dp, accent, CircleShape),
+                        .flowLiquidGlass(shape = CircleShape, dark = dark, accentGlow = accent, elevation = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(Modifier.size(13.dp).clip(RoundedCornerShape(4.dp)).background(accent))
@@ -258,21 +255,24 @@ private fun FloatingStylePreview(
             }
         }
         FloatingUiStyle.MINIMAL_BAR -> {
+            val shape = RoundedCornerShape(20.dp)
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0A0B0F))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .widthIn(max = 280.dp)
+                    .clip(shape)
+                    .flowLiquidGlass(shape = shape, dark = dark, accentGlow = accent, elevation = 8.dp)
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
                 Text(
-                    text = if (showTicker) "ship it tomorrow" else "Listening · 0:04",
-                    color = Color.White,
+                    text = if (showTicker) sampleWords else "Listening · 0:04",
+                    color = ink,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
