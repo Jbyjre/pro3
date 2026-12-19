@@ -6,14 +6,17 @@ Two kinds of pages live here.
 
 | Page | What it is |
 |---|---|
-| [`BREATHING_AND_UPDATES.md`](BREATHING_AND_UPDATES.md) | Current setup, exact launch coverage, platform research, requirement checklist and signing continuity. |
+| [`APP_OPEN_BREATHING.md`](APP_OPEN_BREATHING.md) | Current app-open breathing behavior, limits, cooldowns and verification. |
+| [`BREATHING_AND_UPDATES.md`](BREATHING_AND_UPDATES.md) | Historical breathing note plus current updater, signing continuity and requirement checklist. |
 | [`REQUESTS.md`](REQUESTS.md) | **Start here.** Every request Jake has made, where it lives in the code, and how finished it is (done, needs the phone, not built, impossible). |
 | [`ROADMAP_PHONE.md`](ROADMAP_PHONE.md) | Ideas for the move toward a multi-purpose phone app, with what each needs. Nothing in it is built. |
 | [`../DECISIONS.md`](../DECISIONS.md) | Why the app is the way it is, in plain language, one numbered section per round of work. |
 | [`../TESTING.md`](../TESTING.md) | What only Jake's phone can confirm, as short steps. |
 | [`../POLISH_LEDGER.md`](../POLISH_LEDGER.md) | Running record of the polish passes: what was done, proof, what still needs the phone. |
 | [`../CLAUDE.md`](../CLAUDE.md) | Standing rules from Jake and notes for sessions. |
-| [`../android/README.md`](../android/README.md) | Map of the Android app: build and check, folders, how the Dynamic Island and the sound pipeline work, gotchas. Folder READMEs sit next to the code they describe. |
+| [`../android/README.md`](../android/README.md) | Map of the Android app: Headphones, Flow, Breathe, Phone, updates, and gotchas. Folder READMEs sit next to the code they describe. |
+| [`../android/core-asr/README.md`](../android/core-asr/README.md) | Flow core speech/cleanup module: PCM tee, chunked streaming, vault, cloud & local engines, `LocalTranscriptCleaner`, `PolishFidelityGuard`, `CursorTextSplicer`, insights, volume detector. |
+| [`../android/feature-dictation/README.md`](../android/feature-dictation/README.md) | Flow UI, services, Liquid Glass overlays, quick-launch orb, sheets, and `:asr` local worker. |
 
 ## About the AirPods protocol (from LibrePods)
 
