@@ -39,13 +39,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -93,7 +92,7 @@ fun FlowEngineSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val settings by settingsStore.state.collectAsState()
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var vocabInput by remember { mutableStateOf("") }
     var vocabSearch by remember { mutableStateOf("") }
 
@@ -261,6 +260,14 @@ fun FlowEngineSettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                     )
+                    HorizontalDivider(color = palette.line)
+                    ToggleRow(
+                        title = "Cohere Trial Quota-Saver (1 call/dictation)",
+                        subtitle = "Protects Cohere's 1,000/month free trial limit by sending one clean recording on stop instead of slicing every 2-3 seconds.",
+                        checked = settings.cohereQuotaSaverSinglePass,
+                        palette = palette,
+                        onCheckedChange = { v -> settingsStore.update { it.copy(cohereQuotaSaverSinglePass = v) } },
+                    )
                 }
             }
 
@@ -345,6 +352,11 @@ fun FlowEngineSettingsSheet(
                             onClick = { settingsStore.update { it.copy(audioSource = src) } },
                         )
                     }
+                    Text(
+                        "Recommended with AirPods Pro 3: Phone mic keeps stereo audio crisp with zero Bluetooth noise-gate cutoff. If AirPods native mic goes silent, Flow automatically switches to the phone mic mid-recording.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                    )
                     HorizontalDivider(color = palette.line)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -476,7 +488,7 @@ fun FlowModelManagerSheet(
 ) {
     val models by modelManager.states.collectAsState()
     val settings by settingsStore.state.collectAsState()
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val runtime = remember { LocalRuntimeRegistry.currentRuntime() }
     val freeStorageGb = remember(models) { (modelManager.availableStorageMb() / 1024f) }
     val usedMb = remember(models) { modelManager.totalUsedMb() }
@@ -679,7 +691,7 @@ fun FlowTriggersSheet(
     val context = LocalContext.current
     val settings by settingsStore.state.collectAsState()
     val accessConnected by FlowHostBridge.accessibilityConnected.collectAsState()
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val overlayOk = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
@@ -702,9 +714,31 @@ fun FlowTriggersSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SheetHeader("Shortcuts & Permissions", "Start Flow hands-free with volume keys, AirPods, or edge swipe", palette, onDismiss)
+            SheetHeader("Shortcuts & Permissions", "Auto-appears above your keyboard when typing, with zero volume-key interference", palette, onDismiss)
 
-            // Hardware Volume Key Shortcut Picker
+            // Primary Wispr-style trigger: auto-appear on typing / keyboard open
+            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "Auto-appear when typing (Recommended)",
+                        subtitle = "Pops up right above the right side of your keyboard in messaging and text apps. Hold and drag to the bottom X to hide or snooze.",
+                        checked = settings.showQuickBubbleOnTextFocus,
+                        palette = palette,
+                        onCheckedChange = { v -> settingsStore.update { it.copy(showQuickBubbleOnTextFocus = v) } },
+                    )
+                    if (!accessConnected && settings.showQuickBubbleOnTextFocus) {
+                        OutlinedButton(
+                            onClick = { FlowHostBridge.openAccessibilitySettings?.invoke(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Enable pro Accessibility for keyboard auto-appear")
+                        }
+                    }
+                }
+            }
+
+            // Hardware Volume Key Shortcut Picker (off by default)
             Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -712,13 +746,18 @@ fun FlowTriggersSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Volume button shortcut", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        Text("Volume button shortcut (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         MiniBadge(
-                            text = if (accessConnected) "Ready" else "Needs Access",
-                            textColor = if (accessConnected) palette.privacyGreen else palette.warningAmber,
-                            bgColor = (if (accessConnected) palette.privacyGreen else palette.warningAmber).copy(alpha = 0.16f),
+                            text = if (settings.volumeShortcutMode == VolumeShortcutMode.OFF) "Off" else if (accessConnected) "Active" else "Needs Access",
+                            textColor = if (settings.volumeShortcutMode == VolumeShortcutMode.OFF) palette.secondary else if (accessConnected) palette.privacyGreen else palette.warningAmber,
+                            bgColor = if (settings.volumeShortcutMode == VolumeShortcutMode.OFF) palette.surfaceElevated else (if (accessConnected) palette.privacyGreen else palette.warningAmber).copy(alpha = 0.16f),
                         )
                     }
+                    Text(
+                        "Left Off by default so your volume up and down buttons always work completely normally.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                    )
                     VolumeShortcutMode.entries.forEach { mode ->
                         SelectableOptionRow(
                             title = mode.label,

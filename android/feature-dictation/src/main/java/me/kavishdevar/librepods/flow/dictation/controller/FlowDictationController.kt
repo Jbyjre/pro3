@@ -31,6 +31,7 @@ import me.kavishdevar.librepods.flow.asr.arbiter.AndroidDevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.DevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.SingleEmissionArbiter
 import me.kavishdevar.librepods.flow.asr.arbiter.TranscriptCandidate
+import me.kavishdevar.librepods.flow.asr.arbiter.TranscriptSanityGuard
 import me.kavishdevar.librepods.flow.asr.audio.AudioCaptureSource
 import me.kavishdevar.librepods.flow.asr.audio.BuiltInMicCaptureSource
 import me.kavishdevar.librepods.flow.asr.audio.ExternalPcmCaptureSource
@@ -70,14 +71,18 @@ import me.kavishdevar.librepods.flow.asr.model.PolishBrainChoice
 import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
 import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
+import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.storage.AppendOnlyWavWriter
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
 import me.kavishdevar.librepods.flow.asr.storage.SqliteFlowSessionStore
 import me.kavishdevar.librepods.flow.asr.storage.WavHeaderRepair
 import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
 import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
+import me.kavishdevar.librepods.flow.asr.vault.FlowQuotaTracker
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome
+import me.kavishdevar.librepods.flow.dictation.overlay.FlowDismissDockController
+import me.kavishdevar.librepods.flow.dictation.overlay.FlowOverlayController
 import me.kavishdevar.librepods.flow.dictation.overlay.FlowQuickLaunchController
 import me.kavishdevar.librepods.flow.dictation.service.FlowDictationService
 import me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity
@@ -150,6 +155,8 @@ class FlowEngineHub private constructor(private val appContext: Context) {
     val settingsStore = FlowSettingsStore(appContext)
     val sessionStore = SqliteFlowSessionStore(appContext)
     val keyVault = FlowKeyVault(appContext)
+    val quotaTracker = FlowQuotaTracker(appContext)
+    val dismissDock = FlowDismissDockController(appContext)
     val modelManager = LocalModelManager(appContext)
     val localAsrClient = LocalAsrProcessClient(appContext)
     val controller = FlowDictationController(
@@ -160,11 +167,26 @@ class FlowEngineHub private constructor(private val appContext: Context) {
         modelManager = modelManager,
         localAsrClient = localAsrClient,
         pressureProbe = AndroidDevicePressureProbe(appContext),
+        quotaTracker = quotaTracker,
     )
 
     private val hubScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val quickLaunchController = FlowQuickLaunchController(appContext)
+    private val _snoozeUntilMs = MutableStateFlow(0L)
+    val snoozeUntilMs: StateFlow<Long> = _snoozeUntilMs.asStateFlow()
+    private var snoozeExpireJob: Job? = null
+    private val _dismissedUntilByPkg = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private var previewOverlay: FlowOverlayController? = null
+    private val _isLivePreviewShowing = MutableStateFlow(false)
+    val isLivePreviewShowing: StateFlow<Boolean> = _isLivePreviewShowing.asStateFlow()
+
+    private val quickLaunchController = FlowQuickLaunchController(
+        context = appContext,
+        settingsStore = settingsStore,
+        dismissDock = dismissDock,
+        onDismissNow = { pkg -> dismissBubbleForCurrentFocus(pkg) },
+        onSnooze = { snoozeBubble() },
+    )
     private var quickHideJob: Job? = null
     private val _keyHealth = MutableStateFlow<Map<String, KeyHealthResult>>(emptyMap())
     val keyHealth: StateFlow<Map<String, KeyHealthResult>> = _keyHealth.asStateFlow()
@@ -185,6 +207,9 @@ class FlowEngineHub private constructor(private val appContext: Context) {
     )
 
     init {
+        FlowHostBridge.shouldInterceptHardwareKeys = {
+            settingsStore.current.volumeShortcutMode != VolumeShortcutMode.OFF
+        }
         FlowHostBridge.onHardwareKeyEvent = { event -> volumeShortcutDetector.onKeyEvent(event) }
         Thread({
             runCatching { sessionStore.recoverInterruptedSessions() }
@@ -196,28 +221,125 @@ class FlowEngineHub private constructor(private val appContext: Context) {
                 FlowHostBridge.editableFocus,
                 controller.uiState,
                 settingsStore.state,
-            ) { focus, ui, settings -> Triple(focus, ui, settings) }.collect { (focus, ui, settings) ->
+                _snoozeUntilMs,
+                _dismissedUntilByPkg,
+            ) { focus, ui, settings, snoozeUntil, dismissedMap ->
+                QuickBubbleInput(focus, ui, settings, snoozeUntil, dismissedMap)
+            }.collect { (focus, ui, settings, snoozeUntil, dismissedMap) ->
+                val now = System.currentTimeMillis()
+                if (ui.phase != FlowPhase.IDLE && previewOverlay?.isShowingPreview == true) {
+                    dismissLiveOverlayPreview()
+                }
+                val isSnoozed = snoozeUntil > now
+                val pkgKey = focus.packageName.orEmpty()
+                val isDismissedForPkg = (dismissedMap[pkgKey] ?: 0L) > now
+                val previewActive = _isLivePreviewShowing.value
                 val shouldShow = settings.showQuickBubbleOnTextFocus &&
-                    focus.focused &&
+                    (focus.focused || focus.keyboardVisible) &&
                     ui.phase == FlowPhase.IDLE &&
-                    !FlowHostBridge.isOverlaySuppressed()
+                    !isSnoozed &&
+                    !isDismissedForPkg &&
+                    !FlowHostBridge.isOverlaySuppressed() &&
+                    !previewActive
                 if (shouldShow) {
                     quickHideJob?.cancel()
                     quickHideJob = null
-                    quickLaunchController.showForField(focus.packageName, focus.bounds)
-                } else if (!settings.showQuickBubbleOnTextFocus || ui.phase != FlowPhase.IDLE || FlowHostBridge.isOverlaySuppressed()) {
+                    quickLaunchController.showForField(focus.packageName, focus.bounds, focus.keyboardBounds)
+                } else if (!settings.showQuickBubbleOnTextFocus ||
+                    ui.phase != FlowPhase.IDLE ||
+                    isSnoozed ||
+                    isDismissedForPkg ||
+                    FlowHostBridge.isOverlaySuppressed() ||
+                    previewActive
+                ) {
                     quickHideJob?.cancel()
                     quickHideJob = null
-                    quickLaunchController.hide(resetDismissFlag = ui.phase == FlowPhase.IDLE && !settings.showQuickBubbleOnTextFocus)
+                    quickLaunchController.hide()
                 } else if (quickHideJob == null) {
                     quickHideJob = mainScope.launch {
                         delay(180L)
-                        quickLaunchController.hide(resetDismissFlag = true)
+                        quickLaunchController.hide()
                         quickHideJob = null
                     }
                 }
             }
         }
+    }
+
+    private data class QuickBubbleInput(
+        val focus: me.kavishdevar.librepods.flow.dictation.bridge.EditableFocusState,
+        val ui: FlowUiState,
+        val settings: FlowSettings,
+        val snoozeUntilMs: Long,
+        val dismissedByPkg: Map<String, Long>,
+    )
+
+    /** Snoozes the auto-appearing quick popup globally; manual shortcuts still work immediately. */
+    fun snoozeBubble(minutes: Int = settingsStore.current.bubbleSnoozeMinutes) {
+        val mins = minutes.coerceIn(1, 120)
+        val durationMs = mins * 60_000L
+        val until = System.currentTimeMillis() + durationMs
+        _snoozeUntilMs.value = until
+        snoozeExpireJob?.cancel()
+        snoozeExpireJob = mainScope.launch {
+            delay(durationMs)
+            if (_snoozeUntilMs.value == until) {
+                _snoozeUntilMs.value = 0L
+            }
+        }
+        quickLaunchController.hide()
+    }
+
+    fun clearSnooze() {
+        snoozeExpireJob?.cancel()
+        snoozeExpireJob = null
+        _snoozeUntilMs.value = 0L
+        _dismissedUntilByPkg.value = emptyMap()
+    }
+
+    /** Temporarily hides the quick bubble for the current app for 2 minutes. */
+    fun dismissBubbleForCurrentFocus(packageName: String?) {
+        val key = packageName.orEmpty()
+        val until = System.currentTimeMillis() + 120_000L
+        _dismissedUntilByPkg.update { it + (key to until) }
+        mainScope.launch {
+            delay(120_000L)
+            _dismissedUntilByPkg.update { current ->
+                if (current[key] == until) current - key else current
+            }
+        }
+    }
+
+    /** Spawns or hides a real draggable live preview popup over the current screen. */
+    fun toggleLiveOverlayPreview() {
+        mainScope.launch {
+            if (previewOverlay?.isShowingPreview == true) {
+                dismissLiveOverlayPreview()
+                return@launch
+            }
+            val overlay = FlowOverlayController(
+                context = appContext,
+                controller = controller,
+                settingsStore = settingsStore,
+                dismissDock = dismissDock,
+                onSnoozeRequested = { snoozeBubble() },
+                onDismissed = { _isLivePreviewShowing.value = false },
+            )
+            previewOverlay = overlay
+            val shown = overlay.showPreview()
+            _isLivePreviewShowing.value = shown
+            if (!shown) {
+                previewOverlay = null
+            } else {
+                quickLaunchController.hide()
+            }
+        }
+    }
+
+    fun dismissLiveOverlayPreview() {
+        previewOverlay?.dismissPreview()
+        previewOverlay = null
+        _isLivePreviewShowing.value = false
     }
 
     fun testKey(entry: ApiKeyEntry) {
@@ -254,6 +376,7 @@ class FlowEngineHub private constructor(private val appContext: Context) {
     }
 
     private fun handleVolumeShortcutTriggered() {
+        dismissLiveOverlayPreview()
         runCatching {
             val vm = appContext.getSystemService(VibratorManager::class.java)
             vm?.defaultVibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
@@ -294,6 +417,7 @@ class FlowDictationController(
     private val cohereChatClient: CohereChatPolishClient = CohereChatPolishClient(),
     private val openRouterClient: OpenRouterTranscribeClient = OpenRouterTranscribeClient(),
     private val groqClient: GroqAndOpenAiClient = GroqAndOpenAiClient(),
+    private val quotaTracker: FlowQuotaTracker? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val transitionLock = Any()
@@ -318,6 +442,7 @@ class FlowDictationController(
 
     private var timerJob: Job? = null
     private var waveformJob: Job? = null
+    private var micWatchdogJob: Job? = null
     private var diskJob: Job? = null
     private var cloudJob: Job? = null
     private var cloudUpdatesJob: Job? = null
@@ -384,7 +509,10 @@ class FlowDictationController(
             }
         }
 
-        val started = capture.start { pcmChunk -> bus.publish(pcmChunk) }
+        val started = capture.start(
+            onChunk = { pcmChunk -> bus.publish(pcmChunk) },
+            onMeterSubframe = { subframe -> bus.publishMeterSample(subframe) },
+        )
         if (!started) {
             bus.closeAll()
             wavWriter.close()
@@ -449,6 +577,48 @@ class FlowDictationController(
                 val elapsed = SystemClock.elapsedRealtime() - startedAt
                 _uiState.update { if (it.isActiveRecording) it.copy(elapsedMs = elapsed) else it }
                 delay(150L)
+            }
+        }
+
+        micWatchdogJob?.cancel()
+        micWatchdogJob = scope.launch {
+            if (capture.kind == me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.AIRPODS_NATIVE_AAC_ELD) {
+                delay(950L)
+                if (recordingActive.get() && (bus.totalAudioFrames == 0L || bus.lastNonZeroFrameAtMs == 0L)) {
+                    Log.w(TAG, "AirPods native mic produced no usable audio in 950 ms; failing over to built-in mic")
+                    runCatching { capture.stop() }
+                    val fallback = BuiltInMicCaptureSource(
+                        context = context,
+                        kind = me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.BUILT_IN_MIC,
+                        useUnprocessed = settings.useUnprocessedAudio,
+                    )
+                    val ok = fallback.start(
+                        onChunk = { chunk -> bus.publish(chunk) },
+                        onMeterSubframe = { subframe -> bus.publishMeterSample(subframe) },
+                    )
+                    if (ok && recordingActive.get()) {
+                        synchronized(transitionLock) {
+                            activeCapture = fallback
+                        }
+                        _uiState.update {
+                            if (it.isActiveRecording) {
+                                it.copy(statusMessage = "AirPods mic silent · Switched to phone mic")
+                            } else it
+                        }
+                    } else {
+                        runCatching { fallback.stop() }
+                    }
+                }
+                delay(1_050L)
+            } else {
+                delay(2_000L)
+            }
+            if (recordingActive.get() && bus.lastNonZeroFrameAtMs == 0L) {
+                _uiState.update {
+                    if (it.isActiveRecording) {
+                        it.copy(statusMessage = "Mic seems muted · Check microphone access")
+                    } else it
+                }
             }
         }
 
@@ -553,7 +723,9 @@ class FlowDictationController(
             }
 
             // Hold capture open briefly so the trailing syllable spoken as Stop is tapped is never clipped.
-            delay(120L)
+            micWatchdogJob?.cancel()
+            micWatchdogJob = null
+            delay(220L)
             runCatching { capture?.stop() }
             runCatching { bus?.closeAll() }
             timerJob?.cancelAndJoin()
@@ -585,7 +757,11 @@ class FlowDictationController(
                         if (liveHttpStatus != null && cloudKey != null && liveText.isBlank()) {
                             keyVault.recordFailure(cloudKey.id, liveHttpStatus, lastUpdate.error ?: "Live error")
                         }
-                        if (liveText.isNotBlank()) {
+                        if (liveText.isNotBlank() && TranscriptSanityGuard.isSuspiciouslyTruncated(liveText, elapsedMs)) {
+                            Log.w(TAG, "Gemini Live output looks truncated for ${elapsedMs} ms audio; running full-WAV batch recovery")
+                            partialChunkedFallback.set(liveText)
+                            arbiter.markFailed(isCloud = true)
+                        } else if (liveText.isNotBlank()) {
                             cloudKey?.let { keyVault.recordSuccess(it.id) }
                             val cand = TranscriptCandidate(
                                 sessionId = session.id,
@@ -722,7 +898,7 @@ class FlowDictationController(
             if (winningCandidate == null) {
                 val isSilentOrTiny = !inspected.valid ||
                     elapsedMs < 400L ||
-                    (inspected.peaks.maxOrNull() ?: 0f) < 0.03f
+                    (inspected.peaks.maxOrNull() ?: 0f) < 0.008f
                 if (isSilentOrTiny) {
                     sessionStore.delete(session.id)
                     _uiState.update {
@@ -853,6 +1029,8 @@ class FlowDictationController(
                 activeCloudKey = null
             }
 
+            micWatchdogJob?.cancel()
+            micWatchdogJob = null
             runCatching { capture?.stop() }
             runCatching { bus?.closeAll() }
             runCatching { geminiLive?.close() }
@@ -866,7 +1044,7 @@ class FlowDictationController(
                 val inspected = WavHeaderRepair.repairAndInspect(audioFile)
                 val hasSpeech = inspected.valid &&
                     inspected.durationMs >= 1_500L &&
-                    (inspected.peaks.maxOrNull() ?: 0f) >= 0.03f
+                    (inspected.peaks.maxOrNull() ?: 0f) >= 0.008f
                 if (hasSpeech) {
                     sessionStore.update(
                         session.copy(
@@ -1185,6 +1363,7 @@ class FlowDictationController(
                 )
             )
             activeGeminiLive = client
+            quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
             client.start()
             synchronized(bufferedEarlyFrames) {
                 for (pcm in bufferedEarlyFrames) client.sendPcmChunk(pcm)
@@ -1248,6 +1427,20 @@ class FlowDictationController(
             _uiState.update { it.copy(statusMessage = "Recording safely · Add a ${vendor.displayName} key in Key Vault.") }
             return
         }
+        // Protect Cohere's 1,000 calls/month free trial by sending 1 full-WAV call on Stop instead of 5-15 chunk calls.
+        if (vendor == ApiVendor.COHERE && settings.cohereQuotaSaverSinglePass && !firstKey.paidTier) {
+            activeCloudKey = firstKey
+            activeChunkedCloudEngine = engineTag
+            activeChunkedCloudPipeline = null
+            usedChunkedStream = false
+            _uiState.update {
+                it.copy(
+                    activeKeyLabel = firstKey.label,
+                    statusMessage = "Cohere Quota-Saver · Listening",
+                )
+            }
+            return
+        }
         val cohereKeyCount = if (vendor == ApiVendor.COHERE) {
             keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.COHERE).size
         } else {
@@ -1272,6 +1465,7 @@ class FlowDictationController(
                 var resultText: String? = null
                 for (resKey in keys) {
                     val key = resKey.entry
+                    quotaTracker?.recordCall(vendor)
                     val r = when (vendor) {
                         ApiVendor.COHERE -> cohereClient.transcribePcm16(
                             pcm16Le = pcmSlice,
@@ -1438,6 +1632,7 @@ class FlowDictationController(
             val sequence = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, vendor)
             for (resolution in sequence) {
                 val key = resolution.entry
+                quotaTracker?.recordCall(vendor)
                 val res = when (vendor) {
                     ApiVendor.COHERE -> cohereClient.transcribeFile(
                         audioFile = audioFile,
@@ -1508,6 +1703,7 @@ class FlowDictationController(
             val vendor = brain.preferredVendor
             val keys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, vendor)
             for (resKey in keys) {
+                quotaTracker?.recordCall(resKey.entry.vendor)
                 val r = invokePolish(rawTranscript, persona, targetAppName, settings.customVocabulary, resKey.entry, brain.modelId, fromChunkedStream)
                 if (r is CloudCallResult.Success) {
                     keyVault.recordSuccess(resKey.entry.id)
@@ -1525,6 +1721,7 @@ class FlowDictationController(
         if (googleKeys.isNotEmpty()) {
             for (modelId in GroqAndOpenAiClient.GEMINI_POLISH_CASCADE) {
                 for (resKey in googleKeys) {
+                    quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
                     val r = groqClient.polishTranscript(
                         rawTranscript = rawTranscript,
                         persona = persona,
@@ -1549,6 +1746,7 @@ class FlowDictationController(
         // 3. Fallback to Cohere v2 Chat -> Groq Qwen -> OpenRouter -> OpenAI-Compatible.
         val cohereKeys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, ApiVendor.COHERE)
         for (resKey in cohereKeys) {
+            quotaTracker?.recordCall(ApiVendor.COHERE)
             val r = cohereChatClient.polishTranscript(
                 rawTranscript = rawTranscript,
                 persona = persona,
@@ -1571,6 +1769,7 @@ class FlowDictationController(
         for (vendor in listOf(ApiVendor.GROQ, ApiVendor.OPENROUTER, ApiVendor.OPENAI_COMPATIBLE)) {
             val keys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, vendor)
             for (resKey in keys) {
+                quotaTracker?.recordCall(vendor)
                 val r = groqClient.polishTranscript(
                     rawTranscript = rawTranscript,
                     persona = persona,

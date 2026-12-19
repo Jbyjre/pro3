@@ -396,6 +396,10 @@ class BreathAccessService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!acceptingEvents || event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            handleFlowWindowsChanged()
+            return
+        }
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         ) {
@@ -662,11 +666,16 @@ class BreathAccessService : AccessibilityService() {
             accessibilityWindowManager = { windowManager }
             pasteIntoFocusedField = { text, keepOnClipboard -> performCursorSafePaste(text, keepOnClipboard) }
             focusedInputBounds = { queryFocusedEditableBounds() }
+            keyboardBoundsProvider = { queryKeyboardBounds() }
             onAccessibilityConnectionChanged(true)
         }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        // Zero volume-button interference when hardware shortcut is turned off.
+        if (!me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.shouldInterceptHardwareKeys()) {
+            return super.onKeyEvent(event)
+        }
         // Never intercept hardware keys during a Breathe pause, phone/VoIP call, or while screen is off.
         if (attached || isPhoneCallActive()) return super.onKeyEvent(event)
         val interactive = runCatching {
@@ -678,6 +687,84 @@ class BreathAccessService : AccessibilityService() {
     }
 
     @Volatile private var lastFlowEditableBounds: android.graphics.Rect? = null
+    private val flowWindowCheckRunnable = Runnable { runFlowWindowsCheck() }
+
+    /** Returns the visible soft-keyboard window screen bounds via `TYPE_INPUT_METHOD`, or null when closed. */
+    private fun queryKeyboardBounds(): android.graphics.Rect? {
+        val list = runCatching { windows }.getOrNull() ?: return null
+        for (win in list) {
+            if (win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                val rect = android.graphics.Rect()
+                win.getBoundsInScreen(rect)
+                if (!rect.isEmpty && rect.height() > 100) {
+                    return rect
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Strict Flow-only handler for `TYPE_WINDOWS_CHANGED`: trailing-debounces bursts by 60 ms so the
+     * final keyboard open/close state is never dropped when checking whether Flow's quick popup should show.
+     */
+    private fun handleFlowWindowsChanged() {
+        if (attached || isPhoneCallActive()) return
+        main.removeCallbacks(flowWindowCheckRunnable)
+        main.postDelayed(flowWindowCheckRunnable, 60L)
+    }
+
+    private fun runFlowWindowsCheck() {
+        if (!acceptingEvents || attached || isPhoneCallActive()) return
+
+        val imeBounds = queryKeyboardBounds()
+        val focusedNode = findFocusedEditableNode()
+        val activePkg = focusedNode?.packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: runCatching { windows }.getOrNull()
+                ?.firstOrNull {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        (it.isActive || it.isFocused)
+                }
+                ?.let { win -> runCatching { win.root?.packageName?.toString() }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+
+        if (activePkg == packageName || focusedNode?.isPassword == true) {
+            lastFlowEditableBounds = null
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = false,
+                packageName = activePkg,
+                bounds = null,
+                keyboardBounds = imeBounds,
+                keyboardVisible = false,
+            )
+            return
+        }
+
+        if (imeBounds != null && activePkg != null) {
+            val fieldRect = focusedNode?.let { node ->
+                val r = android.graphics.Rect()
+                node.getBoundsInScreen(r)
+                r.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 }
+            } ?: lastFlowEditableBounds
+            if (fieldRect != null) lastFlowEditableBounds = fieldRect
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = true,
+                packageName = activePkg,
+                bounds = fieldRect,
+                keyboardBounds = imeBounds,
+                keyboardVisible = true,
+            )
+        } else if (imeBounds == null && focusedNode == null) {
+            lastFlowEditableBounds = null
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = false,
+                packageName = activePkg,
+                bounds = null,
+                keyboardBounds = null,
+                keyboardVisible = false,
+            )
+        }
+    }
 
     /**
      * Strict Flow-only handler for `TYPE_VIEW_FOCUSED` / `TYPE_VIEW_CLICKED`.
@@ -690,6 +777,7 @@ class BreathAccessService : AccessibilityService() {
         val cls = event.className?.toString().orEmpty()
         if (cls.startsWith("android.inputmethodservice.")) return
 
+        val imeBounds = queryKeyboardBounds()
         val node = runCatching { event.source }.getOrNull()
             ?: runCatching { findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         if (node != null && !node.isPassword && isFlowEditableNode(node)) {
@@ -697,10 +785,22 @@ class BreathAccessService : AccessibilityService() {
             node.getBoundsInScreen(rect)
             val cleanRect = rect.takeIf { !it.isEmpty && it.width() > 0 && it.height() > 0 }
             lastFlowEditableBounds = cleanRect
-            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(true, pkg, cleanRect)
-        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = true,
+                packageName = pkg,
+                bounds = cleanRect,
+                keyboardBounds = imeBounds,
+                keyboardVisible = imeBounds != null,
+            )
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && imeBounds == null) {
             lastFlowEditableBounds = null
-            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(false, pkg, null)
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = false,
+                packageName = pkg,
+                bounds = null,
+                keyboardBounds = null,
+                keyboardVisible = false,
+            )
         }
     }
 
@@ -886,6 +986,7 @@ class BreathAccessService : AccessibilityService() {
     override fun onInterrupt() { interruptPending(resetEntry = true) }
     override fun onUnbind(intent: Intent?): Boolean {
         acceptingEvents = false
+        main.removeCallbacks(flowWindowCheckRunnable)
         revision++; invalidatePending()
         prepared = false; pendingForeground = null; pendingShow = null
         BreathAccess.gate.reset()
@@ -897,6 +998,7 @@ class BreathAccessService : AccessibilityService() {
     }
     override fun onDestroy() {
         acceptingEvents = false
+        main.removeCallbacks(flowWindowCheckRunnable)
         revision++; invalidatePending()
         hide()
         scope.cancel()

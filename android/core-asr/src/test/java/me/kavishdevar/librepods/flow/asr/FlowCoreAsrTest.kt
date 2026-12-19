@@ -942,6 +942,163 @@ class FlowCoreAsrTest {
         assertEquals(EngineTag.COHERE_TRANSCRIBE_2.label, insights.topEngines.first().first)
     }
 
+    // ---- Flow v4: migration, pre-AGC metering, soft speech, meaning preservation, quota ----
+
+    @Test
+    fun flowSettingsStoreMigratesV3DefaultsToV4Cleanly() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = ctx.getSharedPreferences("flow_settings", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().putString(
+            "settings_json",
+            JSONObject()
+                .put("settingsVersion", 3)
+                .put("floatingUiStyle", "DYNAMIC_PILL")
+                .put("volumeShortcutMode", "VOLUME_DOWN_HOLD")
+                .put("showQuickBubbleOnTextFocus", false)
+                .put("bubbleSnoozeMinutes", 15)
+                .toString()
+        ).commit()
+
+        val store = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx)
+        val migrated = store.current
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.WISPR_FLOW, migrated.floatingUiStyle)
+        assertEquals(VolumeShortcutMode.OFF, migrated.volumeShortcutMode)
+        assertTrue(migrated.showQuickBubbleOnTextFocus)
+        assertEquals(15, migrated.bubbleSnoozeMinutes)
+        assertTrue(migrated.cohereQuotaSaverSinglePass)
+
+        // Verify exact custom fractions & size persist across reload without re-migrating.
+        store.update {
+            it.copy(
+                floatingUiStyle = me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.FLOATING_ORB,
+                volumeShortcutMode = VolumeShortcutMode.HOLD_VOLUME_UP,
+                bubbleSize = me.kavishdevar.librepods.flow.asr.model.BubbleSize.LARGE,
+                overlayXFraction = 0.25f,
+                overlayYFraction = 0.72f,
+                hasCustomOverlayPosition = true,
+                quickBubbleXFraction = 0.80f,
+                quickBubbleYFraction = 0.55f,
+                hasCustomQuickBubblePosition = true,
+            )
+        }
+        val reloaded = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx).current
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.FLOATING_ORB, reloaded.floatingUiStyle)
+        assertEquals(VolumeShortcutMode.HOLD_VOLUME_UP, reloaded.volumeShortcutMode)
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.BubbleSize.LARGE, reloaded.bubbleSize)
+        assertEquals(0.25f, reloaded.overlayXFraction, 0.001f)
+        assertEquals(0.72f, reloaded.overlayYFraction, 0.001f)
+        assertTrue(reloaded.hasCustomOverlayPosition)
+        assertEquals(0.80f, reloaded.quickBubbleXFraction, 0.001f)
+        assertEquals(0.55f, reloaded.quickBubbleYFraction, 0.001f)
+        assertTrue(reloaded.hasCustomQuickBubblePosition)
+    }
+
+    @Test
+    fun waveformAnalyzerPreservesLoudSoftSilenceOrderingPreAgc() {
+        val silence = ByteArray(AudioFormatSpec.METER_SUBFRAME_BYTES)
+        val soft = generateTonePcm(AudioFormatSpec.SAMPLE_RATE, AudioFormatSpec.METER_SUBFRAME_SAMPLES, amplitude = 900)
+        val loud = generateTonePcm(AudioFormatSpec.SAMPLE_RATE, AudioFormatSpec.METER_SUBFRAME_SAMPLES, amplitude = 18_000)
+
+        val (silenceRms, _, silenceBars) = me.kavishdevar.librepods.flow.asr.audio.WaveformAnalyzer.analyze(silence)
+        val (softRms, _, softBars) = me.kavishdevar.librepods.flow.asr.audio.WaveformAnalyzer.analyze(soft)
+        val (loudRms, _, loudBars) = me.kavishdevar.librepods.flow.asr.audio.WaveformAnalyzer.analyze(loud)
+
+        assertTrue("Expected loud ($loudRms) > soft ($softRms) > silence ($silenceRms)", loudRms > softRms && softRms > silenceRms)
+        assertTrue(loudBars.average() > softBars.average())
+        assertTrue(softBars.average() > silenceBars.average())
+
+        val bus = PcmFanOutBus(whisperBoostEnabled = true)
+        bus.publishMeterSample(loud, nowMs = 5_000L)
+        assertTrue(bus.waveform.value.rms > 0.2f)
+        assertEquals(5_000L, bus.lastNonZeroFrameAtMs)
+        bus.publish(soft, nowMs = 5_100L)
+        assertEquals(1L, bus.totalAudioFrames)
+        bus.closeAll()
+    }
+
+    @Test
+    fun rollingChunkSlicerCapturesSoftSpeechWithoutTriggeringOnSilence() {
+        val slicer = RollingChunkSlicer(targetChunkMs = 2_000, minChunkMs = 1_500, maxChunkMs = 2_600, overlapMs = 200)
+        val silence = ByteArray(AudioFormatSpec.CHUNK_BYTES)
+        // Soft speech with RMS ~ 0.005 (> 0.0035 threshold)
+        val soft = generateTonePcm(AudioFormatSpec.SAMPLE_RATE, AudioFormatSpec.CHUNK_SAMPLES, amplitude = 240)
+        var silenceSlices = 0
+        repeat(20) {
+            if (slicer.feed(silence) != null) silenceSlices++
+        }
+        assertEquals("Pure silence should not emit chunks", 0, silenceSlices)
+        assertNull(slicer.flush())
+
+        val softSlicer = RollingChunkSlicer(targetChunkMs = 2_000, minChunkMs = 1_500, maxChunkMs = 2_600, overlapMs = 200)
+        var softSlices = 0
+        repeat(20) {
+            if (softSlicer.feed(soft) != null) softSlices++
+        }
+        if (softSlicer.flush() != null) softSlices++
+        assertTrue("Soft speech should be sliced cleanly", softSlices >= 1)
+    }
+
+    @Test
+    fun localTranscriptCleanerPreservesContinuationThoughts() {
+        val continuation = LocalTranscriptCleaner.clean("use A, wait no keep both")
+        assertTrue("Continuation should keep 'use A': $continuation", continuation.contains("use A", ignoreCase = true))
+        assertTrue("Continuation should keep 'keep both': $continuation", continuation.contains("keep both", ignoreCase = true))
+
+        val correction = LocalTranscriptCleaner.clean("call Bob, wait no call Sarah")
+        assertFalse("Genuine correction should drop 'Bob': $correction", correction.contains("Bob", ignoreCase = true))
+        assertTrue("Genuine correction should keep 'call Sarah': $correction", correction.contains("Sarah", ignoreCase = true))
+    }
+
+    @Test
+    fun polishFidelityGuardEnforcesTightSurvivalForNonFormattingPersonas() {
+        val raw = "Make sure the popup floats right above the keyboard and stays out of the way while I text my team."
+        val heavilyRewritten = "Ensure our compact floating overlay remains positioned cleanly beside the typing toolbar for effortless chatting with colleagues."
+        val guarded = PolishFidelityGuard.validate(raw, heavilyRewritten, DictationPersona.CASUAL_CHAT)
+        assertEquals(LocalTranscriptCleaner.clean(raw), guarded)
+    }
+
+    @Test
+    fun transcriptSanityGuardFlagsSuspiciousTruncationOnLongSpeech() {
+        assertTrue(TranscriptSanityGuard.isSuspiciouslyTruncated("Okay thanks", 9_000L))
+        assertTrue(TranscriptSanityGuard.isSuspiciouslyTruncated("Hello", 7_000L))
+        assertFalse(TranscriptSanityGuard.isSuspiciouslyTruncated("Okay thanks", 2_000L))
+        assertFalse(TranscriptSanityGuard.isSuspiciouslyTruncated("I will send that update soon.", 9_000L))
+    }
+
+    @Test
+    fun flowQuotaTrackerTracksWindowsRollsOverUtcDayAndPersists() {
+        var nowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli()
+        val file = tempFolder.newFile("quota_test.json")
+        val tracker = me.kavishdevar.librepods.flow.asr.vault.FlowQuotaTracker(file, clockMs = { nowMs })
+
+        tracker.recordCall(ApiVendor.COHERE)
+        tracker.recordCall(ApiVendor.COHERE)
+        tracker.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
+        assertEquals(2, tracker.callsLastMinute(ApiVendor.COHERE))
+        assertEquals(2, tracker.callsToday(ApiVendor.COHERE))
+        assertEquals(2, tracker.callsThisMonth(ApiVendor.COHERE))
+        assertEquals(1, tracker.callsToday(ApiVendor.GOOGLE_AI_STUDIO))
+
+        // Persistence round-trip
+        val reloaded = me.kavishdevar.librepods.flow.asr.vault.FlowQuotaTracker(file, clockMs = { nowMs })
+        assertEquals(2, reloaded.callsThisMonth(ApiVendor.COHERE))
+        assertEquals(1, reloaded.callsToday(ApiVendor.GOOGLE_AI_STUDIO))
+
+        // Advance past 1 minute (RPM window clears, daily/monthly stay)
+        nowMs = Instant.parse("2026-12-19T12:02:00Z").toEpochMilli()
+        assertEquals(0, reloaded.callsLastMinute(ApiVendor.COHERE))
+        assertEquals(2, reloaded.callsToday(ApiVendor.COHERE))
+
+        // Advance to next UTC day (daily resets, monthly stays)
+        nowMs = Instant.parse("2026-12-20T01:00:00Z").toEpochMilli()
+        assertEquals(0, reloaded.callsToday(ApiVendor.COHERE))
+        assertEquals(2, reloaded.callsThisMonth(ApiVendor.COHERE))
+
+        // Verify Dec 2026 quota reference entries exist
+        assertTrue(me.kavishdevar.librepods.flow.asr.vault.QuotaLimits.ALL.any { it.id == "cohere_trial" && it.monthlyCap == 1_000 })
+        assertTrue(me.kavishdevar.librepods.flow.asr.vault.QuotaLimits.ALL.any { it.id == "gemini_live" })
+    }
+
     private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {
         val out = ByteArray(input.size)
         var offset = 0

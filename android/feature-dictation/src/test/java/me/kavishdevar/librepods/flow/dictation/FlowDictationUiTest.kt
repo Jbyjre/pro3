@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import me.kavishdevar.librepods.flow.asr.audio.AudioFormatSpec
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
 import me.kavishdevar.librepods.flow.asr.model.ExecutionMode
@@ -350,5 +351,170 @@ class FlowDictationUiTest {
             2,
             composeRule.onAllNodes(androidx.compose.ui.test.hasText("keep my exact wording and order")).fetchSemanticsNodes().size,
         )
+    }
+
+    @Test
+    fun overlaySnapMathSupportsKeyboardAbovePlacementFreeDragAndDismissDockHitTest() {
+        val ime = Rect(0, 1520, 1080, 2400)
+        val (kx, ky) = OverlaySnapMath.positionAboveKeyboardRight(
+            viewW = 144, viewH = 114, screenW = 1080, screenH = 2400,
+            edgeMarginPx = 30, topInsetPx = 90, bottomInsetPx = 120,
+            keyboardBounds = ime, fieldBounds = null, density = 3f,
+        )
+        assertEquals("Bubble should sit on right margin", 1080 - 30 - 144, kx)
+        assertTrue("Bubble bottom ($ky + 114) must sit cleanly above keyboard (${ime.top})", ky + 114 < ime.top)
+
+        // Free drag clamp + normalized fraction round-trip
+        val (cx, cy) = OverlaySnapMath.clampFreePosition(
+            x = 412, y = 820, viewW = 144, viewH = 114,
+            screenW = 1080, screenH = 2400, edgeMarginPx = 30, topInsetPx = 90, bottomInsetPx = 120,
+        )
+        val (fx, fy) = OverlaySnapMath.toFractions(
+            x = cx, y = cy, viewW = 144, viewH = 114,
+            screenW = 1080, screenH = 2400, edgeMarginPx = 30, topInsetPx = 90, bottomInsetPx = 120,
+        )
+        val (rx, ry) = OverlaySnapMath.positionFromFractions(
+            xFraction = fx, yFraction = fy, viewW = 144, viewH = 114,
+            screenW = 1080, screenH = 2400, edgeMarginPx = 30, topInsetPx = 90, bottomInsetPx = 120,
+        )
+        assertTrue(kotlin.math.abs(cx - rx) <= 2)
+        assertTrue(kotlin.math.abs(cy - ry) <= 2)
+
+        // Dismiss dock target hit-testing: left X = HIDE_NOW, right = SNOOZE, upper screen = NONE
+        val dockY = 2400f - 120f - (72f * 3f)
+        assertEquals(
+            OverlaySnapMath.DismissTarget.HIDE_NOW,
+            OverlaySnapMath.hitTestDismissTarget(
+                bubbleCenterX = 540f - 54f * 3f,
+                bubbleCenterY = dockY,
+                screenW = 1080,
+                screenH = 2400,
+                bottomInsetPx = 120,
+                density = 3f,
+            ),
+        )
+        assertEquals(
+            OverlaySnapMath.DismissTarget.SNOOZE,
+            OverlaySnapMath.hitTestDismissTarget(
+                bubbleCenterX = 540f + 54f * 3f,
+                bubbleCenterY = dockY,
+                screenW = 1080,
+                screenH = 2400,
+                bottomInsetPx = 120,
+                density = 3f,
+            ),
+        )
+        assertEquals(
+            OverlaySnapMath.DismissTarget.NONE,
+            OverlaySnapMath.hitTestDismissTarget(
+                bubbleCenterX = 540f,
+                bubbleCenterY = 1200f,
+                screenW = 1080,
+                screenH = 2400,
+                bottomInsetPx = 120,
+                density = 3f,
+            ),
+        )
+    }
+
+    @Test
+    fun wisprPopupShowsLiveTickerAndFiresHideStopCancel() {
+        var hid = false
+        var stopped = false
+        var cancelled = false
+        composeRule.setContent {
+            MaterialTheme {
+                me.kavishdevar.librepods.flow.dictation.overlay.FlowWisprPopup(
+                    state = FlowUiState(
+                        phase = FlowPhase.LISTENING,
+                        elapsedMs = 5_000L,
+                        liveTickerWords = "keep my exact words right here",
+                    ),
+                    showWordTicker = true,
+                    reduceMotion = true,
+                    onStop = { stopped = true },
+                    onCancel = { cancelled = true },
+                    onHideTicker = { hid = true },
+                    onPasteOrCopy = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("keep my exact words right here").assertIsDisplayed()
+        composeRule.onNodeWithText("Hide").performClick()
+        assertTrue(hid)
+        composeRule.onNode(androidx.compose.ui.test.hasContentDescription("Finish dictation")).performClick()
+        assertTrue(stopped)
+        composeRule.onNode(androidx.compose.ui.test.hasContentDescription("Cancel dictation")).performClick()
+        assertTrue(cancelled)
+    }
+
+    @Test
+    fun transcriptReaderSheetDisplaysFullLongTextAndTogglesRawOriginal() {
+        val longCleaned = "StartSentence " + List(118) { "detail$it" }.joinToString(" ") + " FinalMarker"
+        val longRaw = "Um startSentence " + List(118) { "detail$it" }.joinToString(" ") + " finalMarker"
+        val session = me.kavishdevar.librepods.flow.asr.model.DictationSession(
+            id = 99L,
+            createdAtMs = System.currentTimeMillis(),
+            updatedAtMs = System.currentTimeMillis(),
+            durationMs = 45_000L,
+            audioPath = "/tmp/fake.wav",
+            audioBytes = 100L,
+            targetPackage = "com.google.android.apps.messaging",
+            targetAppName = "Messages",
+            persona = DictationPersona.CASUAL_CHAT,
+            executionMode = ExecutionMode.CLOUD_PRIMARY,
+            status = SessionStatus.COMPLETED,
+            rawTranscript = longRaw,
+            polishedTranscript = longCleaned,
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                me.kavishdevar.librepods.flow.dictation.ui.FlowTranscriptReaderSheet(
+                    session = session,
+                    isPlaying = false,
+                    palette = me.kavishdevar.librepods.flow.dictation.ui.rememberFlowPalette(),
+                    onPlayToggle = {},
+                    onReTranscribe = {},
+                    onRePolish = {},
+                    onDelete = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText(longCleaned).assertExists()
+        composeRule.onNodeWithText("Raw original").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(longRaw).assertExists()
+    }
+
+    @Test
+    fun appearanceSheetUpdatesStyleSizeAndSnoozeInstantly() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val store = FlowEngineHub.get(ctx).settingsStore
+        store.update {
+            it.copy(
+                floatingUiStyle = me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.WISPR_FLOW,
+                bubbleSize = me.kavishdevar.librepods.flow.asr.model.BubbleSize.STANDARD,
+                bubbleSnoozeMinutes = 15,
+            )
+        }
+        composeRule.setContent {
+            MaterialTheme {
+                me.kavishdevar.librepods.flow.dictation.ui.FlowAppearanceSheet(
+                    settingsStore = store,
+                    palette = me.kavishdevar.librepods.flow.dictation.ui.rememberFlowPalette(),
+                    reduceMotion = true,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Large").performScrollTo().performClick()
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.BubbleSize.LARGE, store.current.bubbleSize)
+        composeRule.onNodeWithText("10m").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(10, store.current.bubbleSnoozeMinutes)
+        composeRule.onNodeWithText("Liquid Glass Pill").performScrollTo().performClick()
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.DYNAMIC_PILL, store.current.floatingUiStyle)
     }
 }

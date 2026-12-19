@@ -24,6 +24,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
@@ -39,6 +40,9 @@ object AudioFormatSpec {
     const val CHUNK_MS = 100
     const val CHUNK_SAMPLES = (SAMPLE_RATE * CHUNK_MS) / 1000 // 1,600 samples
     const val CHUNK_BYTES = CHUNK_SAMPLES * BYTES_PER_SAMPLE // 3,200 bytes
+    const val METER_SUBFRAME_MS = 25
+    const val METER_SUBFRAME_SAMPLES = (SAMPLE_RATE * METER_SUBFRAME_MS) / 1000 // 400 samples (40 Hz)
+    const val METER_SUBFRAME_BYTES = METER_SUBFRAME_SAMPLES * BYTES_PER_SAMPLE // 800 bytes
 }
 
 /**
@@ -78,6 +82,7 @@ data class WaveformSnapshot(
 interface AudioCaptureSource {
     val kind: AudioSourceKind
     fun start(onChunk: (ByteArray) -> Unit): Boolean
+    fun start(onChunk: (ByteArray) -> Unit, onMeterSubframe: (ByteArray) -> Unit): Boolean = start(onChunk)
     fun stop()
 }
 
@@ -87,9 +92,9 @@ interface AudioCaptureSource {
  */
 class WhisperNormalizer(
     private val enabled: Boolean = true,
-    private val targetRms: Float = 0.14f,
-    private val maxGain: Float = 5.5f,
-    private val minSignalFloor: Float = 0.0025f,
+    private val targetRms: Float = 0.15f,
+    private val maxGain: Float = 6.0f,
+    private val minSignalFloor: Float = 0.0018f,
 ) {
     private var smoothedGain = 1.0f
 
@@ -137,12 +142,12 @@ class WhisperNormalizer(
 
 /**
  * Computes whisper-sensitive RMS, peak, and 14-bar visualizer levels using logarithmic dBFS mapping
- * so quiet speech (-45 dBFS) produces clearly visible, smooth motion.
+ * on the RAW pre-AGC audio so louder speech drives noticeably taller bars and softer speech shrinks calmly.
  */
 object WaveformAnalyzer {
     const val BAR_COUNT = 14
-    private const val MIN_DB = -54f
-    private const val MAX_DB = -4f
+    private const val MIN_DB = -52f
+    private const val MAX_DB = -6f
 
     fun analyze(pcm16Le: ByteArray): Triple<Float, Float, FloatArray> {
         val sampleCount = pcm16Le.size / 2
@@ -183,7 +188,9 @@ object WaveformAnalyzer {
     fun rmsToVisualLevel(linearRms: Float): Float {
         if (linearRms <= 1e-6f) return 0f
         val db = (20.0 * ln(linearRms.toDouble()) / ln(10.0)).toFloat()
-        return ((db - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
+        val normalized = ((db - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
+        // Perceptual loudness curve: keeps whispers subtly visible while letting loud speech surge clearly.
+        return normalized.pow(1.25f)
     }
 }
 
@@ -248,8 +255,10 @@ class BuiltInMicCaptureSource(
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var readThread: Thread? = null
 
+    override fun start(onChunk: (ByteArray) -> Unit): Boolean = start(onChunk) {}
+
     @SuppressLint("MissingPermission")
-    override fun start(onChunk: (ByteArray) -> Unit): Boolean {
+    override fun start(onChunk: (ByteArray) -> Unit, onMeterSubframe: (ByteArray) -> Unit): Boolean {
         if (!running.compareAndSet(false, true)) return true
         val minBuf = AudioRecord.getMinBufferSize(
             AudioFormatSpec.SAMPLE_RATE,
@@ -262,44 +271,27 @@ class BuiltInMicCaptureSource(
             return false
         }
         val bufferBytes = max(minBuf * 2, AudioFormatSpec.CHUNK_BYTES * 4)
-        val audioSource = if (useUnprocessed) {
+        val primarySource = if (useUnprocessed) {
             MediaRecorder.AudioSource.UNPROCESSED
         } else {
             MediaRecorder.AudioSource.VOICE_RECOGNITION
         }
 
-        val rec = try {
-            AudioRecord.Builder()
-                .setAudioSource(audioSource)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(AudioFormatSpec.SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(bufferBytes)
-                .build()
-        } catch (t: Throwable) {
-            Log.e(TAG, "Could not create AudioRecord: ${t.message}")
-            running.set(false)
-            return false
-        }
+        val rec = createAudioRecord(primarySource, bufferBytes)
+            ?: (if (primarySource != MediaRecorder.AudioSource.MIC) createAudioRecord(MediaRecorder.AudioSource.MIC, bufferBytes) else null)
 
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            Log.e(TAG, "AudioRecord not initialized")
-            runCatching { rec.release() }
+        if (rec == null) {
+            Log.e(TAG, "AudioRecord could not be initialized on any audio source")
             running.set(false)
             return false
         }
 
         if (kind == AudioSourceKind.BUILT_IN_MIC) {
             val am = context.getSystemService(AudioManager::class.java)
-            val builtIn = am?.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            val builtIn = pickPrimaryBuiltInMic(am?.getDevices(AudioManager.GET_DEVICES_INPUTS))
             if (builtIn != null) {
                 val ok = runCatching { rec.setPreferredDevice(builtIn) }.getOrDefault(false)
-                Log.d(TAG, "Preferred input locked to TYPE_BUILTIN_MIC: $ok")
+                Log.d(TAG, "Preferred input locked to primary TYPE_BUILTIN_MIC (addr=${builtIn.address}): $ok")
             }
         }
 
@@ -316,10 +308,11 @@ class BuiltInMicCaptureSource(
         val thread = Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
             val chunk = ByteArray(AudioFormatSpec.CHUNK_BYTES)
+            val subBuf = ByteArray(AudioFormatSpec.METER_SUBFRAME_BYTES)
             var filled = 0
             while (running.get()) {
                 val read = try {
-                    rec.read(chunk, filled, chunk.size - filled, AudioRecord.READ_BLOCKING)
+                    rec.read(subBuf, 0, subBuf.size, AudioRecord.READ_BLOCKING)
                 } catch (_: Throwable) {
                     break
                 }
@@ -327,10 +320,19 @@ class BuiltInMicCaptureSource(
                     if (read < 0) Log.w(TAG, "AudioRecord read error: $read")
                     continue
                 }
-                filled += read
-                if (filled >= chunk.size) {
-                    onChunk(chunk.copyOf())
-                    filled = 0
+                // 40 Hz raw pre-AGC loudness update for crisp sound-bar motion.
+                onMeterSubframe(if (read == subBuf.size) subBuf.copyOf() else subBuf.copyOf(read))
+
+                var srcOff = 0
+                while (srcOff < read) {
+                    val toCopy = min(chunk.size - filled, read - srcOff)
+                    System.arraycopy(subBuf, srcOff, chunk, filled, toCopy)
+                    filled += toCopy
+                    srcOff += toCopy
+                    if (filled >= chunk.size) {
+                        onChunk(chunk.copyOf())
+                        filled = 0
+                    }
                 }
             }
             if (filled > 0) {
@@ -340,6 +342,48 @@ class BuiltInMicCaptureSource(
         readThread = thread
         thread.start()
         return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecord(audioSource: Int, bufferBytes: Int): AudioRecord? {
+        val rec = try {
+            AudioRecord.Builder()
+                .setAudioSource(audioSource)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(AudioFormatSpec.SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .build()
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioRecord init failed for source=$audioSource: ${t.message}")
+            return null
+        }
+        return if (rec.state == AudioRecord.STATE_INITIALIZED) {
+            rec
+        } else {
+            runCatching { rec.release() }
+            null
+        }
+    }
+
+    private fun pickPrimaryBuiltInMic(devices: Array<AudioDeviceInfo>?): AudioDeviceInfo? {
+        val builtIns = devices?.filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }.orEmpty()
+        if (builtIns.isEmpty()) return null
+        return builtIns.firstOrNull { it.address.equals("bottom", ignoreCase = true) }
+            ?: builtIns.firstOrNull {
+                it.address.contains("bottom", ignoreCase = true) ||
+                    it.address.contains("primary", ignoreCase = true)
+            }
+            ?: builtIns.firstOrNull {
+                !it.address.contains("back", ignoreCase = true) &&
+                    !it.address.contains("rear", ignoreCase = true) &&
+                    !it.address.contains("top", ignoreCase = true)
+            }
+            ?: builtIns.first()
     }
 
     override fun stop() {
@@ -439,6 +483,14 @@ class PcmFanOutBus(
 ) {
     private val normalizer = WhisperNormalizer(enabled = whisperBoostEnabled)
     private val sequence = AtomicLong(0L)
+    private val meterLock = Any()
+    private var smoothedRms = 0f
+    private val smoothedBars = FloatArray(WaveformAnalyzer.BAR_COUNT)
+    @Volatile var totalAudioFrames: Long = 0L
+        private set
+    @Volatile var lastNonZeroFrameAtMs: Long = 0L
+        private set
+    @Volatile private var hasExternalMeter = false
     private val subscribers = CopyOnWriteArrayList<Channel<PcmFrame>>()
     private val _waveform = MutableStateFlow(WaveformSnapshot())
     val waveform: StateFlow<WaveformSnapshot> = _waveform.asStateFlow()
@@ -459,28 +511,63 @@ class PcmFanOutBus(
         ch.close()
     }
 
+    /** Updates the live waveform meter at 40 Hz from RAW pre-AGC PCM so loud vs soft speech reads cleanly. */
+    fun publishMeterSample(rawSubframePcm16Le: ByteArray, nowMs: Long = System.currentTimeMillis()) {
+        if (rawSubframePcm16Le.size < 2) return
+        hasExternalMeter = true
+        updateMeterLocked(rawSubframePcm16Le, nowMs)
+    }
+
     /** Push one raw 16 kHz mono PCM chunk from the single active [AudioCaptureSource]. */
     fun publish(rawPcm16Le: ByteArray, nowMs: Long = System.currentTimeMillis()): PcmFrame {
+        totalAudioFrames = sequence.incrementAndGet()
+        val (rawRms, rawPeak, rawBars) = WaveformAnalyzer.analyze(rawPcm16Le)
+        if (rawPeak > 0.0005f) {
+            lastNonZeroFrameAtMs = nowMs
+        }
         val processed = normalizer.process(rawPcm16Le)
-        val (rms, peak, bars) = WaveformAnalyzer.analyze(processed)
+        if (!hasExternalMeter) {
+            updateMeterFromAnalysis(rawRms, rawPeak, rawBars)
+        }
         val frame = PcmFrame(
             pcm16Le = processed,
-            sequence = sequence.incrementAndGet(),
+            sequence = totalAudioFrames,
             timestampMs = nowMs,
-            rms = rms,
-            peak = peak,
-            bars = bars,
-        )
-        _waveform.value = WaveformSnapshot(
-            rms = rms,
-            peak = peak,
-            bars = bars.toList(),
-            isWhisperDetected = rms in 0.08f..0.42f,
+            rms = rawRms,
+            peak = rawPeak,
+            bars = rawBars,
         )
         for (subscriber in subscribers) {
             subscriber.trySend(frame)
         }
         return frame
+    }
+
+    private fun updateMeterLocked(rawPcm16Le: ByteArray, nowMs: Long) {
+        val (rms, peak, bars) = WaveformAnalyzer.analyze(rawPcm16Le)
+        if (peak > 0.0005f) {
+            lastNonZeroFrameAtMs = nowMs
+        }
+        updateMeterFromAnalysis(rms, peak, bars)
+    }
+
+    private fun updateMeterFromAnalysis(rms: Float, peak: Float, bars: FloatArray) {
+        val snapshot = synchronized(meterLock) {
+            val rmsAlpha = if (rms > smoothedRms) 0.55f else 0.22f
+            smoothedRms += (rms - smoothedRms) * rmsAlpha
+            for (i in 0 until WaveformAnalyzer.BAR_COUNT) {
+                val target = bars.getOrElse(i) { 0f }
+                val alpha = if (target > smoothedBars[i]) 0.55f else 0.22f
+                smoothedBars[i] += (target - smoothedBars[i]) * alpha
+            }
+            WaveformSnapshot(
+                rms = smoothedRms.coerceIn(0f, 1f),
+                peak = peak.coerceIn(0f, 1f),
+                bars = smoothedBars.toList(),
+                isWhisperDetected = smoothedRms in 0.05f..0.40f,
+            )
+        }
+        _waveform.value = snapshot
     }
 
     /** Signal end-of-stream cleanly to all registered consumers and reset live meters. */
@@ -489,6 +576,11 @@ class PcmFanOutBus(
             subscriber.close()
         }
         subscribers.clear()
+        synchronized(meterLock) {
+            smoothedRms = 0f
+            smoothedBars.fill(0f)
+        }
+        hasExternalMeter = false
         _waveform.value = WaveformSnapshot()
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,7 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -87,6 +87,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.flow.asr.local.ModelInstallStatus
 import me.kavishdevar.librepods.flow.asr.model.ApiVendor
@@ -95,6 +97,7 @@ import me.kavishdevar.librepods.flow.asr.model.DictationSession
 import me.kavishdevar.librepods.flow.asr.model.ExecutionMode
 import me.kavishdevar.librepods.flow.asr.model.FlowStudioStyle
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
+import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.storage.FlowInsightsCalculator
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.controller.FlowEngineHub
@@ -147,12 +150,16 @@ fun FlowScreen(
     val uiState by hub.controller.uiState.collectAsState()
     val settings by hub.settingsStore.state.collectAsState()
     val vaultSnap by hub.keyVault.state.collectAsState()
+    val quotaSnap by hub.quotaTracker.state.collectAsState()
+    val snoozeUntilMs by hub.snoozeUntilMs.collectAsState()
+    val isLivePreviewShowing by hub.isLivePreviewShowing.collectAsState()
     val sessions by hub.sessionStore.sessions.collectAsState()
     val models by hub.modelManager.states.collectAsState()
     val keyHealth by hub.keyHealth.collectAsState()
     val testingKeys by hub.testingKeys.collectAsState()
     val accessConnected by FlowHostBridge.accessibilityConnected.collectAsState()
     val lastTargetApp by FlowHostBridge.targetAppName.collectAsState()
+    val reduceTransparency = remember(context) { FlowHostBridge.isReduceTransparencyEnabled(context) }
 
     var permTick by remember { mutableIntStateOf(0) }
     val micGranted = remember(permTick, context) {
@@ -167,6 +174,7 @@ fun FlowScreen(
     var historyFilter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
     var historySort by rememberSaveable { mutableStateOf(HistorySort.NEWEST) }
     var historySearch by rememberSaveable { mutableStateOf("") }
+    var readerTarget by remember { mutableStateOf<DictationSession?>(null) }
     var reTranscribeTarget by remember { mutableStateOf<DictationSession?>(null) }
     var rePolishTarget by remember { mutableStateOf<DictationSession?>(null) }
     var compareAlternateTarget by remember { mutableStateOf<DictationSession?>(null) }
@@ -291,6 +299,32 @@ fun FlowScreen(
             }
         }
 
+        // Snoozed quick-popup resume banner
+        val nowMs = System.currentTimeMillis()
+        if (snoozeUntilMs > nowMs) {
+            val remainingMin = (((snoozeUntilMs - nowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.warningAmber.copy(alpha = 0.16f))
+                    .border(0.8.dp, palette.warningAmber.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = { hub.clearSnooze() })
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "Popup snoozed (${remainingMin}m left) · Tap to resume",
+                    color = palette.warningAmber,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        val latestReadableSession = remember(sessions) { sessions.firstOrNull { it.bestText.isNotBlank() } }
+
         // 32.dp Liquid Glass studio hero adapting to the chosen FlowStudioStyle
         FlowStudioHero(
             studioStyle = settings.studioStyle,
@@ -303,12 +337,16 @@ fun FlowScreen(
             chunkSecondsLabel = if (settings.chunkedQueueEnabled) "${settings.chunkCadenceMs / 1000}s queue" else "Single pass",
             palette = palette,
             reduceMotion = reduceMotion,
+            reduceTransparency = reduceTransparency,
             onToggleRecord = onToggleRecord,
             onCancel = { FlowDictationService.cancel(context) },
             onSelectMode = { mode ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 hub.settingsStore.update { it.copy(executionMode = mode) }
             },
+            onOpenLatestReader = if (!uiState.isActiveRecording && latestReadableSession != null) {
+                { readerTarget = latestReadableSession }
+            } else null,
             onCopyLatest = {
                 val text = uiState.livePreview.ifBlank { uiState.lastDeliveredText }
                 if (text.isNotBlank()) {
@@ -367,11 +405,13 @@ fun FlowScreen(
                     onClick = { activeSheet = FlowSheet.APPEARANCE },
                 )
                 FlowRowDivider(palette)
+                val popupPart = if (settings.showQuickBubbleOnTextFocus) "Auto-popup on typing" else "Auto-popup off"
+                val volPart = if (settings.volumeShortcutMode == VolumeShortcutMode.OFF) "Volume keys off" else settings.volumeShortcutMode.label
                 FlowGroupedRow(
                     icon = Icons.Filled.Info,
                     iconBg = Color(0xFF5856D6),
                     title = "Shortcuts & Permissions",
-                    summary = if (settings.volumeShortcutMode.name == "OFF") "Volume keys off · check setup" else settings.volumeShortcutMode.label,
+                    summary = "$popupPart · $volPart",
                     palette = palette,
                     onClick = { activeSheet = FlowSheet.TRIGGERS },
                 )
@@ -514,6 +554,7 @@ fun FlowScreen(
                             isBusy = uiState.busySessionId == session.id,
                             palette = palette,
                             onPlayToggle = { hub.controller.toggleAudioPlayback(session.id) },
+                            onOpenReader = { readerTarget = session },
                             onCopy = {
                                 if (session.bestText.isNotBlank()) {
                                     FlowHostBridge.copyToClipboard(context, session.bestText)
@@ -543,6 +584,7 @@ fun FlowScreen(
             onTestKey = hub::testKey,
             onTestAllKeys = hub::testAllKeys,
             palette = palette,
+            quotaSnapshot = quotaSnap,
             onDismiss = { activeSheet = FlowSheet.NONE },
         )
         FlowSheet.ENGINES -> FlowEngineSettingsSheet(
@@ -560,6 +602,9 @@ fun FlowScreen(
         FlowSheet.APPEARANCE -> FlowAppearanceSheet(
             settingsStore = hub.settingsStore,
             palette = palette,
+            isLivePreviewShowing = isLivePreviewShowing,
+            reduceMotion = reduceMotion,
+            onToggleLivePreview = { hub.toggleLiveOverlayPreview() },
             onDismiss = { activeSheet = FlowSheet.NONE },
         )
         FlowSheet.TRIGGERS -> FlowTriggersSheet(
@@ -573,6 +618,24 @@ fun FlowScreen(
             onDismiss = { activeSheet = FlowSheet.NONE },
         )
         FlowSheet.NONE -> Unit
+    }
+
+    // Full non-truncated transcript reader sheet
+    readerTarget?.let { target ->
+        val liveSession = sessions.firstOrNull { it.id == target.id } ?: target
+        FlowTranscriptReaderSheet(
+            session = liveSession,
+            isPlaying = uiState.playingAudioSessionId == liveSession.id,
+            palette = palette,
+            onPlayToggle = { hub.controller.toggleAudioPlayback(liveSession.id) },
+            onReTranscribe = { reTranscribeTarget = liveSession },
+            onRePolish = { rePolishTarget = liveSession },
+            onDelete = {
+                hub.controller.deleteSession(liveSession.id)
+                readerTarget = null
+            },
+            onDismiss = { readerTarget = null },
+        )
     }
 
     // Re-transcribe engine picker (all 6 targets)
@@ -715,9 +778,11 @@ private fun FlowStudioHero(
     chunkSecondsLabel: String,
     palette: FlowPalette,
     reduceMotion: Boolean,
+    reduceTransparency: Boolean,
     onToggleRecord: () -> Unit,
     onCancel: () -> Unit,
     onSelectMode: (ExecutionMode) -> Unit,
+    onOpenLatestReader: (() -> Unit)?,
     onCopyLatest: () -> Unit,
 ) {
     val active = uiState.isActiveRecording
@@ -737,6 +802,7 @@ private fun FlowStudioHero(
         label = "flow-orb-scale",
     )
 
+    val heroBackdrop = rememberLayerBackdrop()
     val heroShape = RoundedCornerShape(32.dp)
     val compact = studioStyle == FlowStudioStyle.COMPACT_PRO
     val minimal = studioStyle == FlowStudioStyle.FOCUS_MINIMAL
@@ -756,27 +822,50 @@ private fun FlowStudioHero(
         modifier = Modifier
             .fillMaxWidth()
             .clip(heroShape)
-            .drawBehind { drawFlowStudioBackdrop(palette.dark, stageAccent) }
             .border(
-                width = 0.8.dp,
+                width = 0.85.dp,
                 brush = Brush.verticalGradient(
                     listOf(
-                        if (active) stageAccent.copy(alpha = 0.65f) else palette.line.copy(alpha = if (palette.dark) 0.55f else 0.7f),
-                        palette.line.copy(alpha = 0.2f),
+                        if (active) stageAccent.copy(alpha = 0.70f) else Color.White.copy(alpha = if (palette.dark) 0.34f else 0.90f),
+                        palette.line.copy(alpha = if (palette.dark) 0.25f else 0.35f),
                     )
                 ),
                 shape = heroShape,
-            )
-            .padding(horizontal = 20.dp, vertical = verticalPad),
+            ),
     ) {
+        // Real studio gradient canvas recorded as the refraction backdrop layer for Kyant Liquid Glass controls.
+        Canvas(
+            modifier = Modifier
+                .matchParentSize()
+                .layerBackdrop(heroBackdrop),
+        ) {
+            drawFlowStudioBackdrop(palette.dark, stageAccent)
+        }
+
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = verticalPad),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
         ) {
             if (!minimal) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .flowBackdropGlass(
+                            backdrop = heroBackdrop,
+                            dark = palette.dark,
+                            solid = reduceTransparency,
+                            shape = RoundedCornerShape(50),
+                            tier = FlowGlassTier.Inline,
+                            tint = if (reduceTransparency) {
+                                if (palette.dark) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
+                            } else {
+                                if (palette.dark) Color(0xFF181A20).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.56f)
+                            },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -839,9 +928,15 @@ private fun FlowStudioHero(
             if (active && showWordTicker && !uiState.liveTickerTemporarilyHidden && uiState.liveTickerWords.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(stageAccent.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                        .flowBackdropGlass(
+                            backdrop = heroBackdrop,
+                            dark = palette.dark,
+                            solid = reduceTransparency,
+                            shape = RoundedCornerShape(18.dp),
+                            tier = FlowGlassTier.Inline,
+                            tint = stageAccent.copy(alpha = if (reduceTransparency) 0.24f else 0.16f),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = uiState.liveTickerWords,
@@ -855,7 +950,7 @@ private fun FlowStudioHero(
                 }
             }
 
-            // Speak/Stop orb
+            // Floating Liquid Glass Speak/Stop orb
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -865,8 +960,14 @@ private fun FlowStudioHero(
                         onClick = onCancel,
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(CircleShape)
-                            .background(palette.surfaceElevated),
+                            .flowBackdropGlass(
+                                backdrop = heroBackdrop,
+                                dark = palette.dark,
+                                solid = reduceTransparency,
+                                shape = CircleShape,
+                                tier = FlowGlassTier.Inline,
+                            )
+                            .clip(CircleShape),
                     ) {
                         Icon(Icons.Filled.Close, contentDescription = "Cancel recording", tint = palette.secondary)
                     }
@@ -875,12 +976,15 @@ private fun FlowStudioHero(
                     modifier = Modifier
                         .size(orbSize)
                         .scale(if (reduceMotion) 1f else orbScale)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(stageAccent, stageAccent.copy(alpha = 0.80f))
-                            )
+                        .flowBackdropGlass(
+                            backdrop = heroBackdrop,
+                            dark = palette.dark,
+                            solid = reduceTransparency,
+                            shape = CircleShape,
+                            tier = FlowGlassTier.Floating,
+                            tint = stageAccent.copy(alpha = if (reduceTransparency) 1f else 0.78f),
                         )
+                        .clip(CircleShape)
                         .semantics { contentDescription = if (active) "Finish dictation" else "Start Flow dictation" }
                         .clickable(role = Role.Button, onClick = onToggleRecord),
                     contentAlignment = Alignment.Center,
@@ -917,15 +1021,27 @@ private fun FlowStudioHero(
                 }
             }
 
-            // Live transcript preview
+            // Live transcript preview tray (concentric 16.dp inside 32.dp hero with 16.dp padding)
             val preview = uiState.livePreview.ifBlank { uiState.lastDeliveredText }
             AnimatedVisibility(visible = preview.isNotBlank() || !uiState.statusMessage.isNullOrBlank()) {
+                val trayAction = onOpenLatestReader ?: onCopyLatest
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(palette.surfaceElevated.copy(alpha = if (palette.dark) 0.72f else 0.90f))
-                        .clickable(enabled = preview.isNotBlank(), onClick = onCopyLatest)
+                        .flowBackdropGlass(
+                            backdrop = heroBackdrop,
+                            dark = palette.dark,
+                            solid = reduceTransparency,
+                            shape = RoundedCornerShape(16.dp),
+                            tier = FlowGlassTier.Inline,
+                            tint = if (reduceTransparency) {
+                                palette.surfaceElevated
+                            } else {
+                                if (palette.dark) Color(0xFF1C1D24).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.68f)
+                            },
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(enabled = preview.isNotBlank(), onClick = trayAction)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -946,6 +1062,7 @@ private fun FlowStudioHero(
                         Text(
                             text = uiState.statusMessage
                                 ?: if (active && uiState.waveform.isWhisperDetected) "Whisper picked up clearly"
+                                else if (onOpenLatestReader != null) "Tap to read full"
                                 else "Tap to copy transcript",
                             color = palette.secondary,
                             style = MaterialTheme.typography.labelSmall,
@@ -960,14 +1077,24 @@ private fun FlowStudioHero(
                 }
             }
 
-            // Apple-style segmented capsule: Cloud / Local / Race
-            val capsuleTrack = if (palette.dark) Color(0xFF1C1C1E) else palette.surfaceElevated
-            val capsuleSelected = if (palette.dark) Color(0xFF3A3A3C) else palette.surface
+            // Liquid Glass segmented capsule: Cloud / Local / Race
+            val capsuleSelected = if (palette.dark) Color(0xFF3A3A3C).copy(alpha = if (reduceTransparency) 1f else 0.88f)
+            else Color.White.copy(alpha = if (reduceTransparency) 1f else 0.92f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
-                    .background(capsuleTrack)
+                    .flowBackdropGlass(
+                        backdrop = heroBackdrop,
+                        dark = palette.dark,
+                        solid = reduceTransparency,
+                        shape = RoundedCornerShape(50),
+                        tier = FlowGlassTier.Inline,
+                        tint = if (reduceTransparency) {
+                            if (palette.dark) Color(0xFF1C1C1E) else palette.surfaceElevated
+                        } else {
+                            if (palette.dark) Color(0xFF16171C).copy(alpha = 0.48f) else Color.White.copy(alpha = 0.46f)
+                        },
+                    )
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -978,6 +1105,13 @@ private fun FlowStudioHero(
                             .weight(1f)
                             .clip(RoundedCornerShape(50))
                             .background(if (on) capsuleSelected else Color.Transparent)
+                            .then(
+                                if (on) Modifier.border(
+                                    0.6.dp,
+                                    Color.White.copy(alpha = if (palette.dark) 0.24f else 0.85f),
+                                    RoundedCornerShape(50),
+                                ) else Modifier
+                            )
                             .clickable { onSelectMode(option) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
@@ -1068,6 +1202,7 @@ private fun FlowSessionCard(
     isBusy: Boolean,
     palette: FlowPalette,
     onPlayToggle: () -> Unit,
+    onOpenReader: () -> Unit,
     onCopy: () -> Unit,
     onReTranscribe: () -> Unit,
     onRePolish: () -> Unit,
@@ -1084,13 +1219,17 @@ private fun FlowSessionCard(
         SessionStatus.PROCESSING -> palette.polishViolet
         SessionStatus.RECORDING -> palette.accent
     }
+    val wordCount = remember(session.bestText) { FlowInsightsCalculator.countWords(session.bestText) }
+    var isTruncated by remember(session.id, session.bestText) { mutableStateOf(false) }
 
     Surface(
         color = palette.surface,
         shape = RoundedCornerShape(28.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
+            .clip(RoundedCornerShape(28.dp))
+            .border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
+            .clickable(enabled = session.bestText.isNotBlank(), onClick = onOpenReader),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1164,7 +1303,26 @@ private fun FlowSessionCard(
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 5,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { isTruncated = it.hasVisualOverflow },
                 )
+                if (isTruncated || wordCount > 35) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accentSoft)
+                            .clickable(role = Role.Button, onClick = onOpenReader)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Read full · $wordCount words ›",
+                            color = palette.accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             } else if (!session.errorMessage.isNullOrBlank()) {
                 Text(
                     text = session.errorMessage.orEmpty(),

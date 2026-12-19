@@ -35,12 +35,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,6 +64,8 @@ import me.kavishdevar.librepods.flow.asr.model.KeyPolicy
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
 import me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry
 import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
+import me.kavishdevar.librepods.flow.asr.vault.QuotaLimits
+import me.kavishdevar.librepods.flow.asr.vault.QuotaSnapshot
 
 /**
  * Multi-Key Vendor Vault bottom sheet backed by Android Keystore AES-256-GCM + AtomicFile.
@@ -72,6 +73,7 @@ import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
  * Includes:
  * - **Cohere Quick Setup** (1-tap dashboard link, Power 2B vs Light Nano tier selector)
  * - **Google AI Studio 6-Key Bulk Paste** (paste all 6 keys at once -> auto-labels & enables smart failover)
+ * - **Verified Dec 2026 Rate Limits & Live Usage** card
  * - **Live Connection Test** ("Test All" + per-key health badges)
  * - All 4 runtime key-selection strategies & Paid/ZDR badges
  */
@@ -85,12 +87,13 @@ fun FlowKeyVaultSheet(
     onTestKey: (ApiKeyEntry) -> Unit,
     onTestAllKeys: () -> Unit,
     palette: FlowPalette,
+    quotaSnapshot: QuotaSnapshot = QuotaSnapshot(),
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val snap by vault.state.collectAsState()
     val settings by settingsStore.state.collectAsState()
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showAddForm by remember { mutableStateOf(snap.keys.isEmpty()) }
     var bulkMode by remember { mutableStateOf(false) }
@@ -261,6 +264,45 @@ fun FlowKeyVaultSheet(
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("AI Studio")
+                        }
+                    }
+                }
+            }
+
+            // Verified Dec 2026 Rate Limits & Live Usage card
+            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Rate limits & live usage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        MiniBadge("Dec 2026", palette.secondary, palette.surfaceElevated)
+                    }
+                    val googleUsage = quotaSnapshot.usageFor(ApiVendor.GOOGLE_AI_STUDIO)
+                    val cohereUsage = quotaSnapshot.usageFor(ApiVendor.COHERE)
+                    QuotaLimits.ALL.forEachIndexed { idx, ref ->
+                        if (idx > 0) HorizontalDivider(color = palette.line.copy(alpha = 0.6f))
+                        val usageBadge = when (ref.vendor) {
+                            ApiVendor.COHERE -> "${cohereUsage.thisMonth} / 1,000 mo"
+                            ApiVendor.GOOGLE_AI_STUDIO -> "${googleUsage.today} today"
+                            else -> "Free"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(ref.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = palette.ink)
+                                Text("${ref.limitsLabel} · ${ref.note}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
+                            MiniBadge(
+                                text = usageBadge,
+                                textColor = if (ref.vendor == ApiVendor.COHERE && cohereUsage.thisMonth >= 850) palette.warningAmber else palette.accent,
+                                bgColor = if (ref.vendor == ApiVendor.COHERE && cohereUsage.thisMonth >= 850) palette.warningAmber.copy(alpha = 0.16f) else palette.accentSoft,
+                            )
                         }
                     }
                 }

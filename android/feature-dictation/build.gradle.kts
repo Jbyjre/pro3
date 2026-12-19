@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation.layout)
     implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.backdrop)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

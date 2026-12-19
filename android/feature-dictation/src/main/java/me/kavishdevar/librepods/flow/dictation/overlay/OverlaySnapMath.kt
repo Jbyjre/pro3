@@ -130,4 +130,153 @@ object OverlaySnapMath {
             OverlayAnchorEdge.TOP_CENTER -> abs(dxPx) > edgeDragThreshold * 1.45f
         }
     }
+
+    /** Bottom-center targets revealed when holding or dragging a floating Flow bubble or popup. */
+    enum class DismissTarget {
+        NONE,
+        HIDE_NOW,
+        SNOOZE,
+    }
+
+    /**
+     * Wispr Flow default placement: right side just above the soft keyboard when visible,
+     * nudging cleanly above [fieldBounds] if the text input / send button would otherwise be covered.
+     */
+    fun positionAboveKeyboardRight(
+        viewW: Int,
+        viewH: Int,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+        keyboardBounds: Rect?,
+        fieldBounds: Rect?,
+        density: Float,
+    ): Pair<Int, Int> {
+        val safeX = (screenW - edgeMarginPx - viewW).coerceAtLeast(edgeMarginPx)
+        val minY = topInsetPx.coerceAtLeast(0)
+        val maxY = (screenH - bottomInsetPx - viewH).coerceAtLeast(minY)
+        val gapPx = (12f * density).roundToInt()
+
+        val hasIme = keyboardBounds != null && !keyboardBounds.isEmpty && keyboardBounds.height() > 100
+        val hasField = fieldBounds != null && !fieldBounds.isEmpty && fieldBounds.height() > 0
+
+        val targetY = when {
+            hasIme -> {
+                val aboveIme = keyboardBounds.top - viewH - gapPx
+                if (hasField) {
+                    val overlapsField = aboveIme < fieldBounds.bottom + gapPx && aboveIme + viewH > fieldBounds.top - gapPx
+                    if (overlapsField) {
+                        val aboveField = fieldBounds.top - viewH - (10f * density).roundToInt()
+                        if (aboveField >= minY) aboveField else aboveIme
+                    } else {
+                        aboveIme
+                    }
+                } else {
+                    aboveIme
+                }
+            }
+            hasField -> {
+                val aboveField = fieldBounds.top - viewH - (10f * density).roundToInt()
+                if (aboveField >= minY) aboveField else fieldBounds.centerY() - viewH / 2
+            }
+            else -> (screenH * 0.52f).roundToInt()
+        }
+        return safeX to targetY.coerceIn(minY, maxY)
+    }
+
+    /** Clamps a freely dragged popup precisely inside the safe screen area with zero forced edge snapping. */
+    fun clampFreePosition(
+        x: Int,
+        y: Int,
+        viewW: Int,
+        viewH: Int,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+    ): Pair<Int, Int> {
+        val minX = edgeMarginPx.coerceAtLeast(0)
+        val maxX = (screenW - edgeMarginPx - viewW).coerceAtLeast(minX)
+        val minY = topInsetPx.coerceAtLeast(0)
+        val maxY = (screenH - bottomInsetPx - viewH).coerceAtLeast(minY)
+        return x.coerceIn(minX, maxX) to y.coerceIn(minY, maxY)
+    }
+
+    /** Restores an exact freely dragged position from normalized `(xFraction, yFraction)` coordinates. */
+    fun positionFromFractions(
+        xFraction: Float,
+        yFraction: Float,
+        viewW: Int,
+        viewH: Int,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+    ): Pair<Int, Int> {
+        val minX = edgeMarginPx.coerceAtLeast(0)
+        val maxX = (screenW - edgeMarginPx - viewW).coerceAtLeast(minX)
+        val minY = topInsetPx.coerceAtLeast(0)
+        val maxY = (screenH - bottomInsetPx - viewH).coerceAtLeast(minY)
+        val usableW = (maxX - minX).coerceAtLeast(1)
+        val usableH = (maxY - minY).coerceAtLeast(1)
+        val x = (minX + usableW * xFraction.coerceIn(0f, 1f)).roundToInt().coerceIn(minX, maxX)
+        val y = (minY + usableH * yFraction.coerceIn(0f, 1f)).roundToInt().coerceIn(minY, maxY)
+        return x to y
+    }
+
+    /** Converts a pixel `(x, y)` top-left position into normalized `(xFraction, yFraction)` for saving. */
+    fun toFractions(
+        x: Int,
+        y: Int,
+        viewW: Int,
+        viewH: Int,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+    ): Pair<Float, Float> {
+        val minX = edgeMarginPx.coerceAtLeast(0)
+        val maxX = (screenW - edgeMarginPx - viewW).coerceAtLeast(minX)
+        val minY = topInsetPx.coerceAtLeast(0)
+        val maxY = (screenH - bottomInsetPx - viewH).coerceAtLeast(minY)
+        val fx = ((x - minX).toFloat() / (maxX - minX).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val fy = ((y - minY).toFloat() / (maxY - minY).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        return fx to fy
+    }
+
+    /**
+     * Hit-tests the center of a dragged floating bubble against the bottom-center dual dismiss dock:
+     * left circle = [DismissTarget.HIDE_NOW] (`×`), right circle = [DismissTarget.SNOOZE] (`◷`).
+     */
+    fun hitTestDismissTarget(
+        bubbleCenterX: Float,
+        bubbleCenterY: Float,
+        screenW: Int,
+        screenH: Int,
+        bottomInsetPx: Int,
+        density: Float,
+    ): DismissTarget {
+        val dockCenterY = screenH - bottomInsetPx - (72f * density)
+        val offsetX = 54f * density
+        val radius = 56f * density
+        val hideX = screenW / 2f - offsetX
+        val snoozeX = screenW / 2f + offsetX
+
+        val dHideSq = (bubbleCenterX - hideX) * (bubbleCenterX - hideX) +
+            (bubbleCenterY - dockCenterY) * (bubbleCenterY - dockCenterY)
+        val dSnoozeSq = (bubbleCenterX - snoozeX) * (bubbleCenterX - snoozeX) +
+            (bubbleCenterY - dockCenterY) * (bubbleCenterY - dockCenterY)
+        val rSq = radius * radius
+
+        return when {
+            dHideSq <= rSq && dHideSq <= dSnoozeSq -> DismissTarget.HIDE_NOW
+            dSnoozeSq <= rSq -> DismissTarget.SNOOZE
+            else -> DismissTarget.NONE
+        }
+    }
 }

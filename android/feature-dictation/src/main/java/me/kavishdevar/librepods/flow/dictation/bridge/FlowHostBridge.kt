@@ -38,6 +38,8 @@ data class EditableFocusState(
     val focused: Boolean = false,
     val packageName: String? = null,
     val bounds: android.graphics.Rect? = null,
+    val keyboardBounds: android.graphics.Rect? = null,
+    val keyboardVisible: Boolean = false,
     val updatedAtMs: Long = 0L,
 )
 
@@ -60,7 +62,9 @@ object FlowHostBridge {
 
     @Volatile var pasteIntoFocusedField: ((text: String, keepOnClipboard: Boolean) -> PasteOutcome)? = null
     @Volatile var focusedInputBounds: (() -> android.graphics.Rect?)? = null
+    @Volatile var keyboardBoundsProvider: (() -> android.graphics.Rect?)? = null
     @Volatile var onHardwareKeyEvent: ((android.view.KeyEvent) -> Boolean)? = null
+    @Volatile var shouldInterceptHardwareKeys: () -> Boolean = { false }
     @Volatile var edgeMarginDpProvider: (() -> Float)? = null
     @Volatile var accessibilityWindowManager: (() -> WindowManager?)? = null
     @Volatile var isOverlaySuppressed: () -> Boolean = { false }
@@ -77,16 +81,20 @@ object FlowHostBridge {
         _targetAppName.value = appLabel?.takeIf { it.isNotBlank() } ?: packageName.substringAfterLast('.')
     }
 
-    /** Called lazily by `BreathAccessService` when an editable non-password text field gains or loses focus. */
+    /** Called lazily by `BreathAccessService` when an editable non-password text field or keyboard appears/disappears. */
     fun onEditableFieldFocusChanged(
         focused: Boolean,
         packageName: String?,
         bounds: android.graphics.Rect?,
+        keyboardBounds: android.graphics.Rect? = null,
+        keyboardVisible: Boolean = keyboardBounds != null && !keyboardBounds.isEmpty,
     ) {
         _editableFocus.value = EditableFocusState(
             focused = focused,
             packageName = packageName,
             bounds = bounds?.let { android.graphics.Rect(it) },
+            keyboardBounds = keyboardBounds?.let { android.graphics.Rect(it) },
+            keyboardVisible = keyboardVisible,
             updatedAtMs = System.currentTimeMillis(),
         )
     }
@@ -96,6 +104,7 @@ object FlowHostBridge {
         if (!connected) {
             pasteIntoFocusedField = null
             focusedInputBounds = null
+            keyboardBoundsProvider = null
             accessibilityWindowManager = null
             _editableFocus.value = EditableFocusState()
         }

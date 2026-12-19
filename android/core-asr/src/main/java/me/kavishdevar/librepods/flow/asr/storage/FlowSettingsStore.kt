@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.kavishdevar.librepods.flow.asr.model.AudioSourceKind
+import me.kavishdevar.librepods.flow.asr.model.BubbleSize
 import me.kavishdevar.librepods.flow.asr.model.CohereSpeechModel
 import me.kavishdevar.librepods.flow.asr.model.CohereTextModel
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
@@ -54,7 +55,14 @@ class FlowSettingsStore(private val file: File) {
         localThreadCount = s.localThreadCount.coerceIn(2, 6),
         localIdleUnloadSeconds = s.localIdleUnloadSeconds.coerceIn(15, 600),
         chunkCadenceMs = s.chunkCadenceMs.coerceIn(FlowSettings.MIN_CHUNK_CADENCE_MS, FlowSettings.MAX_CHUNK_CADENCE_MS),
-        overlayYFraction = s.overlayYFraction.coerceIn(0.04f, 0.86f),
+        overlayXFraction = s.overlayXFraction.coerceIn(0.02f, 0.98f),
+        overlayYFraction = s.overlayYFraction.coerceIn(0.04f, 0.92f),
+        quickBubbleXFraction = s.quickBubbleXFraction.coerceIn(0.02f, 0.98f),
+        quickBubbleYFraction = s.quickBubbleYFraction.coerceIn(0.04f, 0.92f),
+        bubbleSnoozeMinutes = s.bubbleSnoozeMinutes.coerceIn(
+            FlowSettings.MIN_BUBBLE_SNOOZE_MINUTES,
+            FlowSettings.MAX_BUBBLE_SNOOZE_MINUTES,
+        ),
         speechLanguage = s.speechLanguage.trim().ifBlank { "en" }.lowercase(),
     )
 
@@ -87,23 +95,37 @@ class FlowSettingsStore(private val file: File) {
                 }
             }
             val settingsVersion = json.optInt("settingsVersion", 1)
-            val keepClip = if (settingsVersion < SETTINGS_VERSION) {
+            val keepClip = if (settingsVersion < 3) {
                 false
             } else {
                 json.optBoolean("keepOnClipboardAfterPaste", false)
             }
-            val ghostEnabled = if (settingsVersion < SETTINGS_VERSION) {
+            val ghostEnabled = if (settingsVersion < 3) {
                 false
             } else {
                 json.optBoolean("ghostPreviewEnabled", false)
             }
+            // Flow v4: auto-appear above the keyboard on text input and leave volume keys untouched.
             val quickBubble = if (settingsVersion < SETTINGS_VERSION) {
-                false
+                true
             } else {
-                json.optBoolean("showQuickBubbleOnTextFocus", false)
+                json.optBoolean("showQuickBubbleOnTextFocus", true)
+            }
+            val volumeShortcut = if (settingsVersion < SETTINGS_VERSION) {
+                VolumeShortcutMode.OFF
+            } else {
+                enumOrDefault(json.optString("volumeShortcutMode"), VolumeShortcutMode.OFF)
+            }
+            val rawFloatingStyle = json.optString("floatingUiStyle")
+            val floatingStyle = if (settingsVersion < SETTINGS_VERSION &&
+                (rawFloatingStyle.isBlank() || rawFloatingStyle == FloatingUiStyle.DYNAMIC_PILL.name)
+            ) {
+                FloatingUiStyle.WISPR_FLOW
+            } else {
+                enumOrDefault(rawFloatingStyle, FloatingUiStyle.WISPR_FLOW)
             }
             val rawPolishBrain = json.optString("polishBrain")
-            val migratedPolishBrain = if (settingsVersion < SETTINGS_VERSION &&
+            val migratedPolishBrain = if (settingsVersion < 3 &&
                 (rawPolishBrain.isBlank() || rawPolishBrain == PolishBrainChoice.AUTO.name)
             ) {
                 PolishBrainChoice.LOCAL_CLEAN
@@ -139,14 +161,22 @@ class FlowSettingsStore(private val file: File) {
                     chunkedQueueEnabled = json.optBoolean("chunkedQueueEnabled", true),
                     chunkCadenceMs = json.optInt("chunkCadenceMs", FlowSettings.DEFAULT_CHUNK_CADENCE_MS),
                     studioStyle = enumOrDefault(json.optString("studioStyle"), FlowStudioStyle.APPLE_GLASS),
-                    floatingUiStyle = enumOrDefault(json.optString("floatingUiStyle"), FloatingUiStyle.DYNAMIC_PILL),
+                    floatingUiStyle = floatingStyle,
                     showLiveWordTicker = json.optBoolean("showLiveWordTicker", true),
                     ghostPreviewEnabled = ghostEnabled,
                     showQuickBubbleOnTextFocus = quickBubble,
                     persistentEdgeBubbleEnabled = json.optBoolean("persistentEdgeBubbleEnabled", false),
-                    overlayAnchorEdge = enumOrDefault(json.optString("overlayAnchorEdge"), OverlayAnchorEdge.TOP_CENTER),
+                    overlayAnchorEdge = enumOrDefault(json.optString("overlayAnchorEdge"), OverlayAnchorEdge.RIGHT_EDGE),
                     overlayYFraction = json.optDouble("overlayYFraction", FlowSettings.DEFAULT_OVERLAY_Y_FRACTION.toDouble()).toFloat(),
-                    volumeShortcutMode = enumOrDefault(json.optString("volumeShortcutMode"), VolumeShortcutMode.OFF),
+                    overlayXFraction = json.optDouble("overlayXFraction", FlowSettings.DEFAULT_OVERLAY_X_FRACTION.toDouble()).toFloat(),
+                    hasCustomOverlayPosition = json.optBoolean("hasCustomOverlayPosition", false),
+                    quickBubbleXFraction = json.optDouble("quickBubbleXFraction", FlowSettings.DEFAULT_QUICK_BUBBLE_X_FRACTION.toDouble()).toFloat(),
+                    quickBubbleYFraction = json.optDouble("quickBubbleYFraction", FlowSettings.DEFAULT_QUICK_BUBBLE_Y_FRACTION.toDouble()).toFloat(),
+                    hasCustomQuickBubblePosition = json.optBoolean("hasCustomQuickBubblePosition", false),
+                    bubbleSize = enumOrDefault(json.optString("bubbleSize"), BubbleSize.STANDARD),
+                    bubbleSnoozeMinutes = json.optInt("bubbleSnoozeMinutes", FlowSettings.DEFAULT_BUBBLE_SNOOZE_MINUTES),
+                    cohereQuotaSaverSinglePass = json.optBoolean("cohereQuotaSaverSinglePass", true),
+                    volumeShortcutMode = volumeShortcut,
                 )
             )
         }.getOrDefault(FlowSettings())
@@ -193,6 +223,14 @@ class FlowSettingsStore(private val file: File) {
             put("persistentEdgeBubbleEnabled", s.persistentEdgeBubbleEnabled)
             put("overlayAnchorEdge", s.overlayAnchorEdge.name)
             put("overlayYFraction", s.overlayYFraction.toDouble())
+            put("overlayXFraction", s.overlayXFraction.toDouble())
+            put("hasCustomOverlayPosition", s.hasCustomOverlayPosition)
+            put("quickBubbleXFraction", s.quickBubbleXFraction.toDouble())
+            put("quickBubbleYFraction", s.quickBubbleYFraction.toDouble())
+            put("hasCustomQuickBubblePosition", s.hasCustomQuickBubblePosition)
+            put("bubbleSize", s.bubbleSize.name)
+            put("bubbleSnoozeMinutes", s.bubbleSnoozeMinutes)
+            put("cohereQuotaSaverSinglePass", s.cohereQuotaSaverSinglePass)
             put("volumeShortcutMode", s.volumeShortcutMode.name)
         }
         val atomic = AtomicFile(file)
@@ -211,6 +249,6 @@ class FlowSettingsStore(private val file: File) {
 
     companion object {
         private const val VOCAB_PACK_VERSION = 2
-        private const val SETTINGS_VERSION = 3
+        private const val SETTINGS_VERSION = 4
     }
 }

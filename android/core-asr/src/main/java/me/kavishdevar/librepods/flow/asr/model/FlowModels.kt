@@ -198,27 +198,27 @@ enum class SpeechProviderChoice(
     GEMINI_LIVE(
         label = "Gemini Live 1 (Streaming)",
         shortLabel = "Gemini Live",
-        summary = "Real-time WebSocket streaming with whisper pickup and 1,000-term vocabulary.",
+        summary = "Streaming WebSocket · Free 50K TPM/key (no per-chunk RPM burn) · real-time words.",
     ),
     COHERE_POWER(
         label = "Cohere Transcribe 2 (Power · 2B)",
         shortLabel = "Cohere 2B",
-        summary = "Direct Cohere API · highest accuracy (4.39% WER), 2s rolling queue, Clean mode.",
+        summary = "Direct Cohere API · 4.39% WER · Trial: 20 RPM, 1,000 calls/mo.",
     ),
     COHERE_LIGHT(
         label = "Cohere Transcribe 2 Nano (Light)",
         shortLabel = "Cohere Light",
-        summary = "Direct Cohere API · lightweight 450M speed with native Clean mode.",
+        summary = "Direct Cohere API · 450M fast · Trial: 20 RPM, 1,000 calls/mo.",
     ),
     OPENROUTER_COHERE_POWER(
         label = "OpenRouter · Cohere 2B",
         shortLabel = "OR Cohere 2B",
-        summary = "Pay-as-you-go $0.09/hr · unlimited beyond Cohere's 1,000/mo free trial.",
+        summary = "Pay-as-you-go via OpenRouter ($0.09/hr 2B; subject to OpenRouter availability).",
     ),
     OPENROUTER_COHERE_LIGHT(
         label = "OpenRouter · Cohere Nano",
         shortLabel = "OR Nano",
-        summary = "Pay-as-you-go $0.03/hr · 33+ hours per $1.",
+        summary = "Pay-as-you-go via OpenRouter ($0.03/hr Nano; subject to OpenRouter availability).",
     ),
     LOCAL_COHERE_NANO(
         label = "On-Device Cohere Nano (Offline)",
@@ -228,7 +228,7 @@ enum class SpeechProviderChoice(
     GROQ_WHISPER(
         label = "Groq Whisper v3 Turbo",
         shortLabel = "Groq Whisper",
-        summary = "Fast cloud batch transcription in 2s rolling chunks.",
+        summary = "Fast cloud batch transcription in rolling chunks.",
     ),
 }
 
@@ -343,18 +343,31 @@ enum class FlowStudioStyle(val label: String, val summary: String) {
  * Selectable cross-app floating dictation UI styles.
  */
 enum class FloatingUiStyle(val label: String, val summary: String) {
+    WISPR_FLOW(
+        label = "Wispr Flow",
+        summary = "Sleek dark pill with loudness-reactive sound bars and 2-line live spoken words.",
+    ),
     DYNAMIC_PILL(
-        label = "Dynamic Pill",
-        summary = "Apple Liquid Glass capsule with reflective edges, live 5–6 spoken words, and quick controls.",
+        label = "Liquid Glass Pill",
+        summary = "Apple Liquid Glass capsule with reflective edges, live 5-6 spoken words, and quick controls.",
     ),
     FLOATING_ORB(
-        label = "Magnetic Edge Orb",
-        summary = "Translucent Liquid Glass orb that snaps smoothly to the screen edge with a 5–6 word bubble.",
+        label = "Liquid Glass Orb",
+        summary = "Translucent Liquid Glass orb that sits cleanly anywhere with a 5-6 word bubble.",
     ),
     MINIMAL_BAR(
-        label = "Whisper Bar",
-        summary = "Ultra-slim Liquid Glass bar showing only a live dot, 5–6 spoken words, and 1-tap Done/Hide.",
+        label = "Slim Bar",
+        summary = "Ultra-slim bar showing reactive bars, 5-6 spoken words, and 1-tap Done/Hide.",
     ),
+}
+
+/**
+ * Selectable floating popup size multiplier applied instantly to both the quick-launch bubble and active popup.
+ */
+enum class BubbleSize(val label: String, val scale: Float) {
+    COMPACT("Compact", 0.88f),
+    STANDARD("Standard", 1.0f),
+    LARGE("Large", 1.14f),
 }
 
 /**
@@ -558,13 +571,21 @@ data class FlowSettings(
     val chunkedQueueEnabled: Boolean = true,
     val chunkCadenceMs: Int = DEFAULT_CHUNK_CADENCE_MS,
     val studioStyle: FlowStudioStyle = FlowStudioStyle.APPLE_GLASS,
-    val floatingUiStyle: FloatingUiStyle = FloatingUiStyle.DYNAMIC_PILL,
+    val floatingUiStyle: FloatingUiStyle = FloatingUiStyle.WISPR_FLOW,
     val showLiveWordTicker: Boolean = true,
     val ghostPreviewEnabled: Boolean = false,
-    val showQuickBubbleOnTextFocus: Boolean = false,
+    val showQuickBubbleOnTextFocus: Boolean = true,
     val persistentEdgeBubbleEnabled: Boolean = false,
-    val overlayAnchorEdge: OverlayAnchorEdge = OverlayAnchorEdge.TOP_CENTER,
+    val overlayAnchorEdge: OverlayAnchorEdge = OverlayAnchorEdge.RIGHT_EDGE,
     val overlayYFraction: Float = DEFAULT_OVERLAY_Y_FRACTION,
+    val overlayXFraction: Float = DEFAULT_OVERLAY_X_FRACTION,
+    val hasCustomOverlayPosition: Boolean = false,
+    val quickBubbleXFraction: Float = DEFAULT_QUICK_BUBBLE_X_FRACTION,
+    val quickBubbleYFraction: Float = DEFAULT_QUICK_BUBBLE_Y_FRACTION,
+    val hasCustomQuickBubblePosition: Boolean = false,
+    val bubbleSize: BubbleSize = BubbleSize.STANDARD,
+    val bubbleSnoozeMinutes: Int = DEFAULT_BUBBLE_SNOOZE_MINUTES,
+    val cohereQuotaSaverSinglePass: Boolean = true,
     val volumeShortcutMode: VolumeShortcutMode = VolumeShortcutMode.OFF,
 ) {
     companion object {
@@ -575,7 +596,13 @@ data class FlowSettings(
         const val DEFAULT_CHUNK_CADENCE_MS = 2_000
         const val MIN_CHUNK_CADENCE_MS = 1_500
         const val MAX_CHUNK_CADENCE_MS = 4_000
-        const val DEFAULT_OVERLAY_Y_FRACTION = 0.09f
+        const val DEFAULT_OVERLAY_X_FRACTION = 0.92f
+        const val DEFAULT_OVERLAY_Y_FRACTION = 0.52f
+        const val DEFAULT_QUICK_BUBBLE_X_FRACTION = 0.94f
+        const val DEFAULT_QUICK_BUBBLE_Y_FRACTION = 0.52f
+        const val DEFAULT_BUBBLE_SNOOZE_MINUTES = 15
+        const val MIN_BUBBLE_SNOOZE_MINUTES = 5
+        const val MAX_BUBBLE_SNOOZE_MINUTES = 60
         const val MAX_CUSTOM_VOCABULARY = 1_000
         const val EXYNOS_2500_RECOMMENDED_THREADS = 4
         const val DEFAULT_LOCAL_IDLE_UNLOAD_SEC = 90

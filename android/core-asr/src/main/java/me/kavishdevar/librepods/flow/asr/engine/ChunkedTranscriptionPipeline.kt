@@ -26,7 +26,7 @@ class RollingChunkSlicer(
     private val minChunkMs: Int = 1_500,
     private val maxChunkMs: Int = 2_600,
     private val overlapMs: Int = 350,
-    private val speechRmsThreshold: Float = 0.007f,
+    private val speechRmsThreshold: Float = 0.0035f,
 ) {
     private val buffer = ByteArrayOutputStream()
     private var accumulatedMs = 0

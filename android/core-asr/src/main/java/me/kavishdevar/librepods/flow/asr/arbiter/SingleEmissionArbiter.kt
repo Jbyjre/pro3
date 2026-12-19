@@ -63,6 +63,16 @@ object TranscriptSanityGuard {
         return true
     }
 
+    /**
+     * Flags live transcripts that are suspiciously short for a longer recording so Flow can
+     * automatically run full-WAV batch recovery on the lossless disk file.
+     */
+    fun isSuspiciouslyTruncated(text: String, activeSpeechMs: Long): Boolean {
+        if (activeSpeechMs < 7_000L) return false
+        val wordCount = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+        return wordCount < 4
+    }
+
     internal fun hasRepetitionLoop(normalizedLower: String): Boolean {
         val tokens = normalizedLower
             .replace(Regex("[^a-z0-9' ]"), " ")

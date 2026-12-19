@@ -50,7 +50,13 @@ class FlowDictationService : Service() {
         super.onCreate()
         hub = FlowEngineHub.get(this)
         ensureChannel()
-        overlay = FlowOverlayController(this, hub.controller, hub.settingsStore)
+        overlay = FlowOverlayController(
+            context = this,
+            controller = hub.controller,
+            settingsStore = hub.settingsStore,
+            dismissDock = hub.dismissDock,
+            onSnoozeRequested = { hub.snoozeBubble() },
+        )
         scope.launch {
             hub.controller.uiState.collect { state ->
                 if (state.phase != FlowPhase.IDLE) {

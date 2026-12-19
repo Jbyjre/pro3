@@ -58,6 +58,12 @@ object LocalTranscriptCleaner {
 
     private val CLAUSE_BOUNDARY_WORDS = setOf("and", "but", "because", "so", "then", "also", "or", "if", "when", "which")
 
+    // Prevent Strategy 3 from dropping a preceding noun/verb when the speaker continues with a new phrase.
+    private val CONTINUATION_WORDS = setOf(
+        "keep", "also", "both", "still", "just", "leave", "add",
+        "dont", "don't", "do", "make", "i", "we", "that", "it",
+    )
+
     fun clean(
         raw: String,
         customVocabulary: List<String> = emptyList(),
@@ -189,7 +195,7 @@ object LocalTranscriptCleaner {
                     afterTokens[firstClauseEnd].value.endsWith(":") -> firstClauseEnd + 1
                 else -> firstClauseEnd
             }
-            if (replacementClauseCount == 1) {
+            if (replacementClauseCount == 1 && firstAfterNorm !in CONTINUATION_WORDS) {
                 val keptBefore = beforeRaw.substring(0, beforeTokens.last().range.first)
                 current = keptBefore + afterRaw
                 continue
@@ -327,12 +333,14 @@ object PolishFidelityGuard {
         val candUnique = candContent.toSet()
 
         // Content preservation guard: reject summaries or dropped details.
+        val minSurvivingRatio = if (allowFormatting) 0.72 else 0.78
+        val maxNovelRatio = if (allowFormatting) 0.28 else 0.22
         if (rawContent.size >= 4) {
             if (candContent.size < rawContent.size * 0.68) {
                 return fallback
             }
             val surviving = rawUnique.count { it in candUnique }
-            if (rawUnique.isNotEmpty() && surviving.toDouble() / rawUnique.size.toDouble() < 0.72) {
+            if (rawUnique.isNotEmpty() && surviving.toDouble() / rawUnique.size.toDouble() < minSurvivingRatio) {
                 return fallback
             }
         }
@@ -341,7 +349,7 @@ object PolishFidelityGuard {
         if (candContent.size >= 5) {
             val vocabTokens = customVocabulary.flatMap { tokenizeAll(it) }.toSet()
             val novelCount = candContent.count { it !in rawUnique && it !in vocabTokens }
-            if (novelCount.toDouble() / candContent.size.toDouble() > 0.28) {
+            if (novelCount.toDouble() / candContent.size.toDouble() > maxNovelRatio) {
                 return fallback
             }
         }

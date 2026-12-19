@@ -79,20 +79,32 @@ fun rememberFlowPalette(): FlowPalette {
  * Calm ambient studio radial backdrop mirroring `PhoneScreen`'s `drawStudio` Liquid Glass hero stage.
  */
 fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFlowStudioBackdrop(dark: Boolean, accent: Color) {
-    val baseTop = if (dark) Color(0xFF141518) else Color(0xFFFFFFFF)
-    val baseBottom = if (dark) Color(0xFF0A0A0D) else Color(0xFFF3F4F8)
+    val baseTop = if (dark) Color(0xFF212329) else Color(0xFFFFFFFF)
+    val baseMid = if (dark) Color(0xFF121317) else Color(0xFFF1F2F6)
+    val baseBottom = if (dark) Color(0xFF08090C) else Color(0xFFDDE1EA)
     drawRect(
-        brush = Brush.verticalGradient(listOf(baseTop, baseBottom)),
+        brush = Brush.verticalGradient(listOf(baseTop, baseMid, baseBottom)),
         size = size,
     )
+    val keyCenter = Offset(size.width * 0.5f, size.height * 0.14f)
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(accent.copy(alpha = if (dark) 0.18f else 0.10f), Color.Transparent),
-            center = Offset(size.width * 0.5f, size.height * 0.18f),
+            colors = listOf(Color.White.copy(alpha = if (dark) 0.12f else 0.85f), Color.Transparent),
+            center = keyCenter,
             radius = size.maxDimension * 0.72f,
         ),
-        center = Offset(size.width * 0.5f, size.height * 0.18f),
+        center = keyCenter,
         radius = size.maxDimension * 0.72f,
+    )
+    val glowCenter = Offset(size.width * 0.5f, size.height * 0.52f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = if (dark) 0.24f else 0.15f), Color.Transparent),
+            center = glowCenter,
+            radius = size.maxDimension * 0.62f,
+        ),
+        center = glowCenter,
+        radius = size.maxDimension * 0.62f,
     )
 }
 
