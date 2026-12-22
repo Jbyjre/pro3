@@ -96,8 +96,11 @@ class FlowDictationService : Service() {
             }
             ACTION_CANCEL -> {
                 hub.controller.cancelRecording {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    // Not if another dictation was started while this one was being put away.
+                    if (!hub.controller.uiState.value.isActiveRecording) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
                 return START_NOT_STICKY
             }
@@ -116,14 +119,8 @@ class FlowDictationService : Service() {
     }
 
     private fun startDictationForeground() {
-        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
-            Log.w(TAG, "RECORD_AUDIO not granted — opening Flow tab for permission prompt")
-            FlowHostBridge.openFlowTabIntent?.invoke(this)?.let { openIntent ->
-                openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { startActivity(openIntent) }
-            }
+        if (!hasMicPermission(this)) {
+            askForMicPermission(this)
             stopSelf()
             return
         }
@@ -233,8 +230,32 @@ class FlowDictationService : Service() {
             FlowEngineHub.get(context).controller.uiState.value.isActiveRecording
 
         fun startFromForeground(context: Context) {
-            val intent = Intent(context, FlowDictationService::class.java).setAction(ACTION_START)
-            ContextCompat.startForegroundService(context, intent)
+            start(context, ACTION_START)
+        }
+
+        /**
+         * Starts the recording service. Android closes the whole app if a service started this way
+         * never shows its "microphone in use" notification, and it cannot show one without the
+         * microphone permission, so check that first.
+         */
+        internal fun start(context: Context, action: String) {
+            if (!hasMicPermission(context)) {
+                askForMicPermission(context)
+                return
+            }
+            ContextCompat.startForegroundService(context, Intent(context, FlowDictationService::class.java).setAction(action))
+        }
+
+        private fun hasMicPermission(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+        private fun askForMicPermission(context: Context) {
+            Log.w(TAG, "RECORD_AUDIO not granted — opening Flow tab for permission prompt")
+            FlowHostBridge.openFlowTabIntent?.invoke(context)?.let { openIntent ->
+                openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(openIntent) }
+            }
         }
 
         fun stop(context: Context) {
@@ -294,7 +315,7 @@ class FlowTriggerActivity : Activity() {
             if (alreadyRecording && serviceAction == FlowDictationService.ACTION_TOGGLE) {
                 runCatching { startService(Intent(this, FlowDictationService::class.java).setAction(FlowDictationService.ACTION_STOP)) }
             } else {
-                ContextCompat.startForegroundService(this, serviceIntent)
+                FlowDictationService.start(this, serviceAction)
             }
         }
         finishWithoutAnimation()

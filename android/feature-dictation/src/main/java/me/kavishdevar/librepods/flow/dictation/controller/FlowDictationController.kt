@@ -1,35 +1,29 @@
 package me.kavishdevar.librepods.flow.dictation.controller
 
 import android.content.Context
-import android.graphics.Rect
-import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.VibratorManager
 import android.util.Log
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import me.kavishdevar.librepods.flow.asr.arbiter.AndroidDevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.DevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector
 import me.kavishdevar.librepods.flow.asr.arbiter.SingleEmissionArbiter
@@ -40,8 +34,6 @@ import me.kavishdevar.librepods.flow.asr.audio.BuiltInMicCaptureSource
 import me.kavishdevar.librepods.flow.asr.audio.ExternalPcmCaptureSource
 import me.kavishdevar.librepods.flow.asr.audio.PcmFanOutBus
 import me.kavishdevar.librepods.flow.asr.audio.WaveformSnapshot
-import me.kavishdevar.librepods.flow.asr.controller.VolumeShortcutDetector
-import me.kavishdevar.librepods.flow.asr.engine.ApiKeyHealthChecker
 import me.kavishdevar.librepods.flow.asr.engine.ChunkedTranscriptionPipeline
 import me.kavishdevar.librepods.flow.asr.engine.CloudCallResult
 import me.kavishdevar.librepods.flow.asr.engine.CohereChatPolishClient
@@ -49,20 +41,17 @@ import me.kavishdevar.librepods.flow.asr.engine.CohereTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiBatchTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveConfig
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveTranscribeClient
-import me.kavishdevar.librepods.flow.asr.engine.KeyHealthResult
 import me.kavishdevar.librepods.flow.asr.engine.LiveWordTicker
-import me.kavishdevar.librepods.flow.asr.engine.LocalTranscriptCleaner
-import me.kavishdevar.librepods.flow.asr.engine.PolishAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.OpenRouterTranscribeClient
+import me.kavishdevar.librepods.flow.asr.engine.PolishAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.PolishFidelityGuard
-import me.kavishdevar.librepods.flow.asr.engine.PunctuationGuard
 import me.kavishdevar.librepods.flow.asr.local.EnergyVadChunker
 import me.kavishdevar.librepods.flow.asr.local.LocalAsrProcessClient
 import me.kavishdevar.librepods.flow.asr.local.LocalModelManager
 import me.kavishdevar.librepods.flow.asr.local.LocalRuntimeRegistry
 import me.kavishdevar.librepods.flow.asr.model.ApiVendor
+import me.kavishdevar.librepods.flow.asr.model.AudioSourceKind
 import me.kavishdevar.librepods.flow.asr.model.CohereSpeechModel
-import me.kavishdevar.librepods.flow.asr.model.CohereTextModel
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
 import me.kavishdevar.librepods.flow.asr.model.DictationSession
 import me.kavishdevar.librepods.flow.asr.model.EngineTag
@@ -76,7 +65,6 @@ import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
 import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
 import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
-import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.model.WritingStyle
 import me.kavishdevar.librepods.flow.asr.storage.AppendOnlyWavWriter
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
@@ -87,327 +75,15 @@ import me.kavishdevar.librepods.flow.asr.vault.FlowKeyVault
 import me.kavishdevar.librepods.flow.asr.vault.FlowQuotaTracker
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.bridge.PasteOutcome
-import me.kavishdevar.librepods.flow.dictation.overlay.FlowDismissDockController
-import me.kavishdevar.librepods.flow.dictation.overlay.FlowOverlayController
-import me.kavishdevar.librepods.flow.dictation.overlay.FlowQuickLaunchController
-import me.kavishdevar.librepods.flow.dictation.service.FlowDictationService
-import me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
-
-enum class FlowPhase {
-    IDLE,
-    STARTING,
-    LISTENING,
-    POLISHING,
-    INSERTED,
-    READY_TO_PASTE,
-    SAVED_OFFLINE,
-    ERROR,
-}
-
-/** Explicit re-transcription target offered inside the Recovery & History dialog. */
-enum class ReTranscribeTarget(val label: String, val subtitle: String) {
-    COHERE_POWER("Cohere Transcribe 2 (Power · 2B)", "Highest accuracy, verbatim mode"),
-    COHERE_LIGHT("Cohere Transcribe 2 Nano (Light)", "Fast lightweight API, verbatim mode"),
-    OPENROUTER_COHERE("OpenRouter · Cohere Transcribe 2", "Pay-as-you-go fallback"),
-    GEMINI_BATCH("Google Gemini Transcribe 1", "Up to 8 hr, verbatim mode, <=100 proper nouns"),
-    LOCAL_NANO("On-Device Cohere Nano (Offline)", "100% private in :asr process"),
-}
-
-data class FlowUiState(
-    val phase: FlowPhase = FlowPhase.IDLE,
-    val activeSessionId: Long? = null,
-    val elapsedMs: Long = 0L,
-    val liveInterimText: String = "",
-    val liveFinalizedText: String = "",
-    val liveTickerWords: String = "",
-    val liveTickerTemporarilyHidden: Boolean = false,
-    val lastDeliveredText: String = "",
-    val activeMode: ExecutionMode = ExecutionMode.CLOUD_PRIMARY,
-    val effectiveModeNote: String? = null,
-    val activePersona: DictationPersona = DictationPersona.CLAUDE_PROMPT,
-    val targetPackage: String? = null,
-    val targetAppName: String? = null,
-    val focusedFieldBounds: Rect? = null,
-    val privacyLockActive: Boolean = false,
-    val activeKeyLabel: String? = null,
-    val winningEngine: EngineTag? = null,
-    val statusMessage: String? = null,
-    val waveform: WaveformSnapshot = WaveformSnapshot(),
-    val playingAudioSessionId: Long? = null,
-    val busySessionId: Long? = null,
-) {
-    val isActiveRecording: Boolean
-        get() = phase == FlowPhase.STARTING || phase == FlowPhase.LISTENING
-
-    val isBusy: Boolean
-        get() = isActiveRecording || phase == FlowPhase.POLISHING
-
-    val livePreview: String
-        get() = when {
-            liveInterimText.isBlank() -> liveFinalizedText
-            liveFinalizedText.isBlank() -> liveInterimText
-            else -> "$liveFinalizedText $liveInterimText".trim()
-        }
-}
-
-/**
- * Singleton hub owning Flow's durable stores, encrypted multi-key vault, local model manager,
- * volume-key shortcut detector, API health results, and runtime controller.
- */
-class FlowEngineHub private constructor(private val appContext: Context) {
-    val settingsStore = FlowSettingsStore(appContext)
-    val sessionStore = SqliteFlowSessionStore(appContext)
-    val keyVault = FlowKeyVault(appContext)
-    val quotaTracker = FlowQuotaTracker(appContext)
-    val dismissDock = FlowDismissDockController(appContext)
-    val modelManager = LocalModelManager(appContext)
-    val localAsrClient = LocalAsrProcessClient(appContext)
-    val controller = FlowDictationController(
-        context = appContext,
-        settingsStore = settingsStore,
-        sessionStore = sessionStore,
-        keyVault = keyVault,
-        modelManager = modelManager,
-        localAsrClient = localAsrClient,
-        pressureProbe = AndroidDevicePressureProbe(appContext),
-        quotaTracker = quotaTracker,
-    )
-
-    private val hubScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val _snoozeUntilMs = MutableStateFlow(0L)
-    val snoozeUntilMs: StateFlow<Long> = _snoozeUntilMs.asStateFlow()
-    private var snoozeExpireJob: Job? = null
-    private val _dismissedUntilByPkg = MutableStateFlow<Map<String, Long>>(emptyMap())
-    private var previewOverlay: FlowOverlayController? = null
-    private val _isLivePreviewShowing = MutableStateFlow(false)
-    val isLivePreviewShowing: StateFlow<Boolean> = _isLivePreviewShowing.asStateFlow()
-
-    private val quickLaunchController = FlowQuickLaunchController(
-        context = appContext,
-        settingsStore = settingsStore,
-        dismissDock = dismissDock,
-        onDismissNow = { pkg -> dismissBubbleForCurrentFocus(pkg) },
-        onSnooze = { snoozeBubble() },
-    )
-    private var quickHideJob: Job? = null
-    private val _keyHealth = MutableStateFlow<Map<String, KeyHealthResult>>(emptyMap())
-    val keyHealth: StateFlow<Map<String, KeyHealthResult>> = _keyHealth.asStateFlow()
-    private val _testingKeys = MutableStateFlow(false)
-    val testingKeys: StateFlow<Boolean> = _testingKeys.asStateFlow()
-
-    val volumeShortcutDetector = VolumeShortcutDetector(
-        modeProvider = { settingsStore.current.volumeShortcutMode },
-        shouldIntercept = { !FlowHostBridge.isOverlaySuppressed() },
-        onTrigger = { handleVolumeShortcutTriggered() },
-        onShortTapVolumeAdjust = { direction ->
-            runCatching {
-                val am = appContext.getSystemService(AudioManager::class.java)
-                val flag = if (direction > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                am?.adjustSuggestedStreamVolume(flag, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI)
-            }
-        },
-    )
-
-    init {
-        FlowHostBridge.shouldInterceptHardwareKeys = {
-            settingsStore.current.volumeShortcutMode != VolumeShortcutMode.OFF
-        }
-        FlowHostBridge.onHardwareKeyEvent = { event -> volumeShortcutDetector.onKeyEvent(event) }
-        Thread({
-            runCatching { sessionStore.recoverInterruptedSessions() }
-            runCatching { sessionStore.refresh() }
-            runCatching { modelManager.refresh() }
-        }, "flow-startup-recovery").apply { isDaemon = true }.start()
-        mainScope.launch {
-            combine(
-                FlowHostBridge.editableFocus,
-                controller.uiState,
-                settingsStore.state,
-                _snoozeUntilMs,
-                _dismissedUntilByPkg,
-            ) { focus, ui, settings, snoozeUntil, dismissedMap ->
-                QuickBubbleInput(focus, ui, settings, snoozeUntil, dismissedMap)
-            }.collect { (focus, ui, settings, snoozeUntil, dismissedMap) ->
-                val now = System.currentTimeMillis()
-                if (ui.phase != FlowPhase.IDLE && previewOverlay?.isShowingPreview == true) {
-                    dismissLiveOverlayPreview()
-                }
-                val isSnoozed = snoozeUntil > now
-                val pkgKey = focus.packageName.orEmpty()
-                val isDismissedForPkg = (dismissedMap[pkgKey] ?: 0L) > now
-                val previewActive = _isLivePreviewShowing.value
-                val shouldShow = settings.showQuickBubbleOnTextFocus &&
-                    (focus.focused || focus.keyboardVisible) &&
-                    ui.phase == FlowPhase.IDLE &&
-                    !isSnoozed &&
-                    !isDismissedForPkg &&
-                    !FlowHostBridge.isOverlaySuppressed() &&
-                    !previewActive
-                if (shouldShow) {
-                    quickHideJob?.cancel()
-                    quickHideJob = null
-                    quickLaunchController.showForField(focus.packageName, focus.bounds, focus.keyboardBounds)
-                } else if (!settings.showQuickBubbleOnTextFocus ||
-                    ui.phase != FlowPhase.IDLE ||
-                    isSnoozed ||
-                    isDismissedForPkg ||
-                    FlowHostBridge.isOverlaySuppressed() ||
-                    previewActive
-                ) {
-                    quickHideJob?.cancel()
-                    quickHideJob = null
-                    quickLaunchController.hide()
-                } else if (quickHideJob == null) {
-                    quickHideJob = mainScope.launch {
-                        delay(180L)
-                        quickLaunchController.hide()
-                        quickHideJob = null
-                    }
-                }
-            }
-        }
-    }
-
-    private data class QuickBubbleInput(
-        val focus: me.kavishdevar.librepods.flow.dictation.bridge.EditableFocusState,
-        val ui: FlowUiState,
-        val settings: FlowSettings,
-        val snoozeUntilMs: Long,
-        val dismissedByPkg: Map<String, Long>,
-    )
-
-    /** Snoozes the auto-appearing quick popup globally; manual shortcuts still work immediately. */
-    fun snoozeBubble(minutes: Int = settingsStore.current.bubbleSnoozeMinutes) {
-        val mins = minutes.coerceIn(1, 120)
-        val durationMs = mins * 60_000L
-        val until = System.currentTimeMillis() + durationMs
-        _snoozeUntilMs.value = until
-        snoozeExpireJob?.cancel()
-        snoozeExpireJob = mainScope.launch {
-            delay(durationMs)
-            if (_snoozeUntilMs.value == until) {
-                _snoozeUntilMs.value = 0L
-            }
-        }
-        quickLaunchController.hide()
-    }
-
-    fun clearSnooze() {
-        snoozeExpireJob?.cancel()
-        snoozeExpireJob = null
-        _snoozeUntilMs.value = 0L
-        _dismissedUntilByPkg.value = emptyMap()
-    }
-
-    /** Temporarily hides the quick bubble for the current app for 2 minutes. */
-    fun dismissBubbleForCurrentFocus(packageName: String?) {
-        val key = packageName.orEmpty()
-        val until = System.currentTimeMillis() + 120_000L
-        _dismissedUntilByPkg.update { it + (key to until) }
-        mainScope.launch {
-            delay(120_000L)
-            _dismissedUntilByPkg.update { current ->
-                if (current[key] == until) current - key else current
-            }
-        }
-    }
-
-    /** Spawns or hides a real draggable live preview popup over the current screen. */
-    fun toggleLiveOverlayPreview() {
-        mainScope.launch {
-            if (previewOverlay?.isShowingPreview == true) {
-                dismissLiveOverlayPreview()
-                return@launch
-            }
-            val overlay = FlowOverlayController(
-                context = appContext,
-                controller = controller,
-                settingsStore = settingsStore,
-                dismissDock = dismissDock,
-                onSnoozeRequested = { snoozeBubble() },
-                onDismissed = { _isLivePreviewShowing.value = false },
-            )
-            previewOverlay = overlay
-            val shown = overlay.showPreview()
-            _isLivePreviewShowing.value = shown
-            if (!shown) {
-                previewOverlay = null
-            } else {
-                quickLaunchController.hide()
-            }
-        }
-    }
-
-    fun dismissLiveOverlayPreview() {
-        previewOverlay?.dismissPreview()
-        previewOverlay = null
-        _isLivePreviewShowing.value = false
-    }
-
-    fun testKey(entry: ApiKeyEntry) {
-        hubScope.launch {
-            val result = ApiKeyHealthChecker.check(entry)
-            if (result.ok) {
-                keyVault.recordSuccess(entry.id)
-            } else if (result.httpStatus > 0) {
-                keyVault.recordFailure(entry.id, result.httpStatus, result.summary)
-            }
-            _keyHealth.update { it + (entry.id to result) }
-        }
-    }
-
-    fun testAllKeys() {
-        val entries = keyVault.current.keys.filter { it.enabled }
-        if (entries.isEmpty()) return
-        hubScope.launch {
-            _testingKeys.value = true
-            try {
-                val results = entries.map { entry ->
-                    async {
-                        val res = ApiKeyHealthChecker.check(entry)
-                        if (res.ok) keyVault.recordSuccess(entry.id)
-                        else if (res.httpStatus > 0) keyVault.recordFailure(entry.id, res.httpStatus, res.summary)
-                        entry.id to res
-                    }
-                }.awaitAll().toMap()
-                _keyHealth.update { it + results }
-            } finally {
-                _testingKeys.value = false
-            }
-        }
-    }
-
-    private fun handleVolumeShortcutTriggered() {
-        dismissLiveOverlayPreview()
-        runCatching {
-            val vm = appContext.getSystemService(VibratorManager::class.java)
-            vm?.defaultVibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-        }
-        if (controller.uiState.value.isActiveRecording) {
-            FlowDictationService.stop(appContext)
-        } else {
-            FlowTriggerActivity.launchToggle(appContext)
-        }
-    }
-
-    companion object {
-        @Volatile private var instance: FlowEngineHub? = null
-
-        fun get(context: Context): FlowEngineHub =
-            instance ?: synchronized(this) {
-                instance ?: FlowEngineHub(context.applicationContext).also { instance = it }
-            }
-    }
-}
 
 /**
  * Coordinates single-capture PCM fan-out, append-only zero-loss WAV recording,
  * Gemini Live (with multi-key handshake failover across all 6 Google keys),
  * 2-second rolling chunked pre-transcription (Cohere Power/Light, OpenRouter, Local Nano),
  * Single-Emission Dual-Engine Racing, fast LLM polish cascades, and cursor-safe delivery.
+ *
+ * Writing out a finished recording is [SpeechTranscriber]; tidying its words is [TranscriptFinisher];
+ * the parts of the recording in progress are a [RecordingRun].
  */
 class FlowDictationController(
     private val context: Context,
@@ -427,6 +103,8 @@ class FlowDictationController(
         readTimeoutMs = 10_000,
     ),
     private val quotaTracker: FlowQuotaTracker? = null,
+    /** Lets tests stand in for the microphone. */
+    private val captureFactory: ((FlowSettings) -> AudioCaptureSource)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val transitionLock = Any()
@@ -435,31 +113,20 @@ class FlowDictationController(
     private val _uiState = MutableStateFlow(FlowUiState())
     val uiState: StateFlow<FlowUiState> = _uiState.asStateFlow()
 
-    private var activeCapture: AudioCaptureSource? = null
-    private var activeBus: PcmFanOutBus? = null
-    private var activeWavWriter: AppendOnlyWavWriter? = null
-    private var activeSession: DictationSession? = null
-    private var activeGeminiLive: GeminiLiveTranscribeClient? = null
-    private var activeChunkedCloudPipeline: ChunkedTranscriptionPipeline? = null
-    private var activeChunkedCloudEngine: EngineTag? = null
-    private var activeChunkedLocalPipeline: ChunkedTranscriptionPipeline? = null
-    private var activeArbiter: SingleEmissionArbiter? = null
-    private var activeCloudKey: ApiKeyEntry? = null
-    private var activeAudioFile: File? = null
-    private var usedChunkedStream = false
-    private var startedElapsedRealtime: Long = 0L
+    private val transcriber = SpeechTranscriber(
+        keyVault, modelManager, localAsrClient, quotaTracker,
+        geminiBatchClient, cohereClient, openRouterClient, polishClient,
+    )
+    private val finisher = TranscriptFinisher(
+        scope, keyVault, quotaTracker, polishClient, punctuationClient, cohereChatClient, ::isOnline,
+    )
 
-    private var timerJob: Job? = null
-    private var waveformJob: Job? = null
-    private var micWatchdogJob: Job? = null
-    private var diskJob: Job? = null
-    private var cloudJob: Job? = null
-    private var cloudUpdatesJob: Job? = null
-    private var localJob: Job? = null
+    /** The recording in progress, if any. */
+    @Volatile private var current: RecordingRun? = null
+
+    /** The newest recording started; only it may change what the screen shows. */
+    @Volatile private var latestSessionId = 0L
     private var autoResetJob: Job? = null
-    private var localChunksAccumulated = mutableListOf<String>()
-
-    private var activeProvider: SpeechProviderChoice = SpeechProviderChoice.AUTO
     private var mediaPlayer: MediaPlayer? = null
     private val audioFocus = DictationAudioFocus(context)
 
@@ -495,32 +162,28 @@ class FlowDictationController(
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Failed creating durable session row", t)
-            recordingActive.set(false)
-            _uiState.update { it.copy(phase = FlowPhase.ERROR, statusMessage = "Could not create recording file.") }
-            return false
+            return failStart("Could not create recording file.")
         }
 
         val wavWriter = try {
             AppendOnlyWavWriter(audioFile)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed opening append-only WAV writer", t)
-            recordingActive.set(false)
-            _uiState.update { it.copy(phase = FlowPhase.ERROR, statusMessage = "Could not open disk audio writer.") }
-            return false
+            return failStart("Could not open disk audio writer.")
         }
 
         val bus = PcmFanOutBus(whisperBoostEnabled = settings.whisperBoostEnabled)
-        val capture = buildCaptureSource(settings)
+        val capture = captureFactory?.invoke(settings) ?: buildCaptureSource(settings)
 
         // Start disk writer BEFORE microphone so zero milliseconds of audio are ever lost.
         val diskChannel = bus.subscribe(capacity = 512, dropOldest = false)
-        diskJob = scope.launch {
+        val diskJob = scope.launch {
             for (frame in diskChannel) {
                 wavWriter.append(frame.pcm16Le)
             }
         }
 
-        if (settings.pauseMediaWhileDictating) audioFocus.pauseOtherSound()
+        if (settings.pauseMediaWhileDictating) synchronized(transitionLock) { audioFocus.pauseOtherSound() }
         val started = capture.start(
             onChunk = { pcmChunk -> bus.publish(pcmChunk) },
             onMeterSubframe = { subframe -> bus.publishMeterSample(subframe) },
@@ -530,14 +193,7 @@ class FlowDictationController(
             bus.closeAll()
             wavWriter.close()
             sessionStore.delete(session.id)
-            recordingActive.set(false)
-            _uiState.update {
-                it.copy(
-                    phase = FlowPhase.ERROR,
-                    statusMessage = "Microphone could not start. Check Microphone permission.",
-                )
-            }
-            return false
+            return failStart("Microphone could not start. Check Microphone permission.")
         }
 
         val startedAt = SystemClock.elapsedRealtime()
@@ -546,23 +202,13 @@ class FlowDictationController(
             strategy = settings.racingStrategy,
             graceWindowMs = settings.graceWindowMs,
             audioDurationMsProvider = { (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1_000L) },
+            heardSpeechProvider = { bus.heardSpeech },
         )
-
+        val run = RecordingRun(session, audioFile, bus, wavWriter, arbiter, startedAt, capture)
+        run.diskJob = diskJob
         synchronized(transitionLock) {
-            activeCapture = capture
-            activeBus = bus
-            activeWavWriter = wavWriter
-            activeSession = session
-            activeAudioFile = audioFile
-            activeArbiter = arbiter
-            activeCloudKey = null
-            activeGeminiLive = null
-            activeChunkedCloudPipeline = null
-            activeChunkedCloudEngine = null
-            activeChunkedLocalPipeline = null
-            usedChunkedStream = false
-            startedElapsedRealtime = startedAt
-            localChunksAccumulated = mutableListOf()
+            latestSessionId = session.id
+            current = run
         }
 
         _uiState.value = FlowUiState(
@@ -583,106 +229,111 @@ class FlowDictationController(
         // speaking before it could hear them, so wait for the first real sound data.
         scope.launch {
             withTimeoutOrNull(1_500L) {
-                while (recordingActive.get() && bus.totalAudioFrames == 0L) delay(20L)
+                while (current === run && bus.totalAudioFrames == 0L) delay(20L)
             }
-            _uiState.update { if (it.phase == FlowPhase.STARTING) it.copy(phase = FlowPhase.LISTENING) else it }
+            updateFor(run) { if (it.phase == FlowPhase.STARTING) it.copy(phase = FlowPhase.LISTENING) else it }
         }
 
-        waveformJob = scope.launch {
+        run.waveformJob = scope.launch {
             bus.waveform.collect { snap ->
-                _uiState.update { if (it.isActiveRecording) it.copy(waveform = snap) else it }
+                updateFor(run) { if (it.isActiveRecording) it.copy(waveform = snap) else it }
             }
         }
 
-        timerJob = scope.launch {
-            while (isActive && recordingActive.get()) {
+        run.timerJob = scope.launch {
+            while (isActive && current === run) {
                 val elapsed = SystemClock.elapsedRealtime() - startedAt
-                _uiState.update { if (it.isActiveRecording) it.copy(elapsedMs = elapsed) else it }
+                updateFor(run) { if (it.isActiveRecording) it.copy(elapsedMs = elapsed) else it }
                 delay(150L)
             }
         }
 
-        micWatchdogJob?.cancel()
-        micWatchdogJob = scope.launch {
-            if (capture.kind == me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.AIRPODS_NATIVE_AAC_ELD) {
-                delay(950L)
-                if (recordingActive.get() && (bus.totalAudioFrames == 0L || bus.lastNonZeroFrameAtMs == 0L)) {
-                    Log.w(TAG, "AirPods native mic produced no usable audio in 950 ms; failing over to built-in mic")
-                    runCatching { capture.stop() }
-                    val fallback = BuiltInMicCaptureSource(
-                        context = context,
-                        kind = me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.BUILT_IN_MIC,
-                        useUnprocessed = settings.useUnprocessedAudio,
-                    )
-                    val ok = fallback.start(
-                        onChunk = { chunk -> bus.publish(chunk) },
-                        onMeterSubframe = { subframe -> bus.publishMeterSample(subframe) },
-                    )
-                    if (ok && recordingActive.get()) {
-                        synchronized(transitionLock) {
-                            activeCapture = fallback
-                        }
-                        _uiState.update {
-                            if (it.isActiveRecording) {
-                                it.copy(statusMessage = "AirPods mic silent · Switched to phone mic")
-                            } else it
-                        }
-                    } else {
-                        runCatching { fallback.stop() }
-                    }
-                }
-                delay(1_050L)
-            } else {
-                delay(2_000L)
-            }
-            if (recordingActive.get() && bus.lastNonZeroFrameAtMs == 0L) {
-                _uiState.update {
-                    if (it.isActiveRecording) {
-                        it.copy(statusMessage = "Mic seems muted · Check microphone access")
-                    } else it
-                }
-            }
-        }
+        run.micWatchdogJob = scope.launch { watchMicrophone(run, settings) }
 
         val online = isOnline()
-        val resolvedProvider = resolveEffectiveProvider(settings, online)
-        activeProvider = resolvedProvider
+        val provider = resolveEffectiveProvider(settings, online)
+        run.provider = provider
         val wantCloud = effectiveMode != ExecutionMode.LOCAL_ONLY &&
-            resolvedProvider != SpeechProviderChoice.LOCAL_COHERE_NANO && online
+            provider != SpeechProviderChoice.LOCAL_COHERE_NANO && online
         val wantLocal = effectiveMode == ExecutionMode.LOCAL_ONLY ||
             effectiveMode == ExecutionMode.DUAL_RACE ||
-            resolvedProvider == SpeechProviderChoice.LOCAL_COHERE_NANO ||
+            provider == SpeechProviderChoice.LOCAL_COHERE_NANO ||
             (effectiveMode == ExecutionMode.CLOUD_PRIMARY && !online)
 
         if (wantCloud) {
-            when (resolvedProvider) {
+            when (provider) {
                 SpeechProviderChoice.GEMINI_LIVE -> {
                     val googleKeys = keyVault.resolveKeySequence(KeyCapability.LIVE_STREAMING, ApiVendor.GOOGLE_AI_STUDIO)
                     if (googleKeys.isNotEmpty()) {
-                        startGeminiLiveWithFailover(bus, settings, googleKeys.map { it.entry })
+                        startGeminiLiveWithFailover(run, settings, googleKeys.map { it.entry })
                     } else {
-                        _uiState.update { it.copy(statusMessage = "Recording safely · Add an API key in Key Vault.") }
+                        updateFor(run) { it.copy(statusMessage = "Recording safely · Add an API key in Key Vault.") }
                     }
                 }
                 SpeechProviderChoice.COHERE_POWER,
                 SpeechProviderChoice.COHERE_LIGHT,
                 SpeechProviderChoice.OPENROUTER_COHERE_POWER,
                 SpeechProviderChoice.OPENROUTER_COHERE_LIGHT -> {
-                    startChunkedCloudStreaming(bus, settings, resolvedProvider)
+                    startChunkedCloudStreaming(run, settings, provider)
                 }
                 else -> Unit
             }
         } else if (effectiveMode != ExecutionMode.LOCAL_ONLY && !online) {
-            _uiState.update {
+            updateFor(run) {
                 it.copy(statusMessage = "Offline — recording safely to disk for recovery / local Nano.")
             }
         }
 
         if (wantLocal) {
-            startLocalStreaming(bus, settings)
+            startLocalStreaming(run, settings)
         }
 
         return true
+    }
+
+    private fun failStart(message: String): Boolean {
+        recordingActive.set(false)
+        _uiState.update { it.copy(phase = FlowPhase.ERROR, statusMessage = message) }
+        // Without this the error stayed forever and the floating microphone button never came back.
+        scheduleAutoReset(6_000L)
+        return false
+    }
+
+    /** Falls back to the phone's microphone if AirPods send nothing, and warns if the microphone is muted. */
+    private suspend fun watchMicrophone(run: RecordingRun, settings: FlowSettings) {
+        val bus = run.bus
+        if (run.capture.kind == AudioSourceKind.AIRPODS_NATIVE_AAC_ELD) {
+            delay(950L)
+            if (current === run && (bus.totalAudioFrames == 0L || bus.lastNonZeroFrameAtMs == 0L)) {
+                Log.w(TAG, "AirPods native mic produced no usable audio in 950 ms; failing over to built-in mic")
+                runCatching { run.capture.stop() }
+                val fallback = BuiltInMicCaptureSource(
+                    context = context,
+                    kind = AudioSourceKind.BUILT_IN_MIC,
+                    useUnprocessed = settings.useUnprocessedAudio,
+                )
+                val ok = fallback.start(
+                    onChunk = { chunk -> bus.publish(chunk) },
+                    onMeterSubframe = { subframe -> bus.publishMeterSample(subframe) },
+                )
+                if (ok && current === run) {
+                    run.capture = fallback
+                    updateFor(run) {
+                        if (it.isActiveRecording) it.copy(statusMessage = "AirPods mic silent · Switched to phone mic") else it
+                    }
+                } else {
+                    runCatching { fallback.stop() }
+                }
+            }
+            delay(1_050L)
+        } else {
+            delay(2_000L)
+        }
+        if (current === run && bus.lastNonZeroFrameAtMs == 0L) {
+            updateFor(run) {
+                if (it.isActiveRecording) it.copy(statusMessage = "Mic seems muted · Check microphone access") else it
+            }
+        }
     }
 
     fun togglePrivacyLock() {
@@ -701,44 +352,22 @@ class FlowDictationController(
     }
 
     fun stopAndFinalize(onFinished: () -> Unit = {}) {
-        if (!recordingActive.compareAndSet(true, false)) {
+        val run = takeCurrentRun()
+        if (run == null) {
             onFinished()
             return
         }
         scope.launch {
-            val capture: AudioCaptureSource?
-            val bus: PcmFanOutBus?
-            val wavWriter: AppendOnlyWavWriter?
-            val session: DictationSession?
-            val audioFile: File?
-            val geminiLive: GeminiLiveTranscribeClient?
-            val chunkedCloud: ChunkedTranscriptionPipeline?
-            val chunkedCloudEngine: EngineTag?
-            val chunkedLocal: ChunkedTranscriptionPipeline?
-            val arbiter: SingleEmissionArbiter?
-            val cloudKey: ApiKeyEntry?
-            val wasChunked: Boolean
-            val provider: SpeechProviderChoice
             val settings = settingsStore.current
+            val session = run.session
+            val audioFile = run.audioFile
+            val arbiter = run.arbiter
+            val provider = run.provider
+            val geminiLive = run.geminiLive
+            val chunkedCloud = run.chunkedCloud
+            val chunkedLocal = run.chunkedLocal
 
-            synchronized(transitionLock) {
-                capture = activeCapture.also { activeCapture = null }
-                bus = activeBus.also { activeBus = null }
-                wavWriter = activeWavWriter.also { activeWavWriter = null }
-                session = activeSession.also { activeSession = null }
-                audioFile = activeAudioFile.also { activeAudioFile = null }
-                geminiLive = activeGeminiLive.also { activeGeminiLive = null }
-                chunkedCloud = activeChunkedCloudPipeline.also { activeChunkedCloudPipeline = null }
-                chunkedCloudEngine = activeChunkedCloudEngine.also { activeChunkedCloudEngine = null }
-                chunkedLocal = activeChunkedLocalPipeline.also { activeChunkedLocalPipeline = null }
-                arbiter = activeArbiter.also { activeArbiter = null }
-                cloudKey = activeCloudKey.also { activeCloudKey = null }
-                wasChunked = usedChunkedStream
-                usedChunkedStream = false
-                provider = activeProvider
-            }
-
-            _uiState.update {
+            updateFor(run) {
                 it.copy(
                     phase = FlowPhase.POLISHING,
                     waveform = WaveformSnapshot(),
@@ -747,31 +376,26 @@ class FlowDictationController(
             }
 
             // Hold capture open briefly so the trailing syllable spoken as Stop is tapped is never clipped.
-            micWatchdogJob?.cancel()
-            micWatchdogJob = null
+            run.micWatchdogJob?.cancel()
             delay(350L)
-            runCatching { capture?.stop() }
-            audioFocus.release()
-            runCatching { bus?.closeAll() }
-            timerJob?.cancelAndJoin()
-            waveformJob?.cancelAndJoin()
-            runCatching { diskJob?.join() }
-            runCatching { wavWriter?.close() }
-            runCatching { cloudJob?.join() }
-            runCatching { localJob?.join() }
-
-            if (session == null || audioFile == null || arbiter == null) {
-                _uiState.update { it.copy(phase = FlowPhase.IDLE) }
-                onFinished()
-                return@launch
-            }
+            runCatching { run.capture.stop() }
+            releaseAudioFocusIfIdle()
+            runCatching { run.bus.closeAll() }
+            run.timerJob?.cancelAndJoin()
+            run.waveformJob?.cancelAndJoin()
+            runCatching { run.diskJob?.join() }
+            runCatching { run.wavWriter.close() }
+            // A dead connection can leave a send stuck; the whole recording is on disk either way.
+            withTimeoutOrNull(5_000L) { run.cloudJob?.join() }
+            runCatching { run.localJob?.join() }
 
             val inspected = WavHeaderRepair.repairAndInspect(audioFile)
             val elapsedMs = inspected.durationMs.takeIf { it > 0L }
-                ?: (SystemClock.elapsedRealtime() - startedElapsedRealtime).coerceAtLeast(0L)
+                ?: (SystemClock.elapsedRealtime() - run.startedAtMs).coerceAtLeast(0L)
 
-            val partialChunkedFallback = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            val style = writingStyleFor(session.persona, settings)
+            val partialFallback = java.util.concurrent.atomic.AtomicReference<Pair<String, EngineTag>?>(null)
+            val heard = run.bus.heardSpeech
+            val style = finisher.writingStyleFor(session.persona, settings)
             val onDevice = session.executionMode == ExecutionMode.LOCAL_ONLY ||
                 provider == SpeechProviderChoice.LOCAL_COHERE_NANO
 
@@ -782,13 +406,13 @@ class FlowDictationController(
                 settings.finalAccuracyPassEnabled &&
                 session.executionMode != ExecutionMode.DUAL_RACE &&
                 hasSound &&
-                (if (onDevice) isLocalReady(settings) else isOnline())
+                (if (onDevice) transcriber.isOnDeviceReady(settings) else isOnline())
             ) {
                 scope.async {
                     if (onDevice) {
-                        transcribeOnDevice(audioFile, settings)
+                        transcriber.onDevice(audioFile, settings)
                     } else {
-                        runCloudBatchTranscription(audioFile, settings, style = style, preferred = provider)
+                        transcriber.cloud(audioFile, settings, style = style, preferred = provider)
                     }
                 }
             } else {
@@ -799,15 +423,16 @@ class FlowDictationController(
                 when {
                     geminiLive != null -> {
                         val liveText = runCatching { geminiLive.finishAndAwaitFinal() }.getOrDefault("")
-                        cloudUpdatesJob?.cancel()
+                        run.cloudUpdatesJob?.cancel()
                         val lastUpdate = geminiLive.updates.value
                         val liveHttpStatus = lastUpdate.httpStatus
+                        val cloudKey = run.cloudKey
                         if (liveHttpStatus != null && cloudKey != null && liveText.isBlank()) {
                             keyVault.recordFailure(cloudKey.id, liveHttpStatus, lastUpdate.error ?: "Live error")
                         }
                         if (liveText.isNotBlank() && TranscriptSanityGuard.isSuspiciouslyTruncated(liveText, elapsedMs)) {
                             Log.w(TAG, "Gemini Live output looks truncated for ${elapsedMs} ms audio; running full-WAV batch recovery")
-                            partialChunkedFallback.set(liveText)
+                            partialFallback.set(liveText to EngineTag.GEMINI_LIVE_1)
                             arbiter.markFailed(isCloud = true)
                         } else if (liveText.isNotBlank()) {
                             cloudKey?.let { keyVault.recordSuccess(it.id) }
@@ -827,15 +452,15 @@ class FlowDictationController(
                     chunkedCloud != null -> {
                         val stitched = runCatching { chunkedCloud.finishAndJoin(timeoutMs = 14_000L) }.getOrDefault("")
                         if (stitched.isNotBlank()) {
-                            partialChunkedFallback.set(stitched)
+                            partialFallback.set(stitched to (run.chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2))
                         }
                         if (stitched.isNotBlank() && !chunkedCloud.hasChunkFailures) {
                             val cand = TranscriptCandidate(
                                 sessionId = session.id,
-                                engine = chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2,
+                                engine = run.chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2,
                                 isCloud = true,
                                 text = stitched,
-                                keyLabel = cloudKey?.label,
+                                keyLabel = run.cloudKey?.label,
                             )
                             val submitted = arbiter.submit(cand)
                             if (!submitted && arbiter.hasEmitted) saveLateAlternate(session.id, cand)
@@ -851,7 +476,7 @@ class FlowDictationController(
             val localFinalizeJob = scope.launch {
                 val localText = when {
                     chunkedLocal != null -> runCatching { chunkedLocal.finishAndJoin(timeoutMs = 15_000L) }.getOrDefault("")
-                    else -> localChunksAccumulated.joinToString(" ").trim()
+                    else -> synchronized(run.localChunks) { run.localChunks.joinToString(" ") }.trim()
                 }
                 if (localText.isNotBlank()) {
                     val localTag = if (settings.activeLocalModel == LocalModelKind.PARAKEET_TDT_06B) {
@@ -877,15 +502,15 @@ class FlowDictationController(
             var fromWholeRecording = false
 
             val wholeResult: CloudCallResult.Success? = wholeRecording?.let { pass ->
-                _uiState.update { it.copy(statusMessage = "Writing your words...") }
+                updateFor(run) { it.copy(statusMessage = "Writing your words...") }
                 val budgetMs = (12_000L + elapsedMs / 4L).coerceAtMost(60_000L)
                 withTimeoutOrNull(budgetMs) { pass.await() } as? CloudCallResult.Success
             }
             wholeRecording?.cancel()
 
-            val livePreview = (geminiLive?.updates?.value?.displayPreview ?: _uiState.value.liveFinalizedText).trim()
+            val livePreview = (geminiLive?.updates?.value?.displayPreview ?: run.livePreview).trim()
             if (wholeResult != null &&
-                FinalAccuracySelector.shouldPrefer(wholeResult.text, livePreview, elapsedMs)
+                FinalAccuracySelector.shouldPrefer(wholeResult.text, livePreview, elapsedMs, heard)
             ) {
                 fromWholeRecording = true
                 winningCandidate = TranscriptCandidate(
@@ -915,8 +540,8 @@ class FlowDictationController(
                 inspected.valid &&
                 isOnline()
             ) {
-                _uiState.update { it.copy(statusMessage = "Running recovery transcription...") }
-                val batchResult = runCloudBatchTranscription(audioFile, settings, style = style, preferred = provider)
+                updateFor(run) { it.copy(statusMessage = "Running recovery transcription...") }
+                val batchResult = transcriber.cloud(audioFile, settings, style = style, preferred = provider)
                 if (batchResult is CloudCallResult.Success) {
                     fromWholeRecording = true
                     winningCandidate = TranscriptCandidate(
@@ -930,7 +555,7 @@ class FlowDictationController(
             }
             // A whole-recording result that looked short is still better than nothing.
             if (winningCandidate == null && wholeResult != null &&
-                TranscriptSanityGuard.isValid(wholeResult.text, elapsedMs)
+                TranscriptSanityGuard.isValid(wholeResult.text, elapsedMs, heard)
             ) {
                 fromWholeRecording = true
                 winningCandidate = TranscriptCandidate(
@@ -948,7 +573,7 @@ class FlowDictationController(
                 LocalRuntimeRegistry.currentRuntime().isAvailable &&
                 modelManager.isInstalled(settings.activeLocalModel)
             ) {
-                _uiState.update { it.copy(statusMessage = "Transcribing offline with Local Nano...") }
+                updateFor(run) { it.copy(statusMessage = "Transcribing offline with Local Nano...") }
                 val localRes = localAsrClient.transcribeWavFile(
                     wavFile = audioFile,
                     model = settings.activeLocalModel,
@@ -974,14 +599,14 @@ class FlowDictationController(
             }
 
             // Recovery Cascade 3: Keep stitched partial chunk output rather than losing everything.
-            val partialText = partialChunkedFallback.get()?.trim()
-            if (winningCandidate == null && !partialText.isNullOrBlank()) {
+            val partial = partialFallback.get()
+            if (winningCandidate == null && partial != null && partial.first.isNotBlank()) {
                 winningCandidate = TranscriptCandidate(
                     sessionId = session.id,
-                    engine = chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2,
+                    engine = partial.second,
                     isCloud = true,
-                    text = partialText,
-                    keyLabel = cloudKey?.label,
+                    text = partial.first.trim(),
+                    keyLabel = run.cloudKey?.label,
                 )
             }
 
@@ -991,14 +616,14 @@ class FlowDictationController(
                     (inspected.peaks.maxOrNull() ?: 0f) < 0.008f
                 if (isSilentOrTiny) {
                     sessionStore.delete(session.id)
-                    _uiState.update {
+                    updateFor(run) {
                         it.copy(
                             phase = FlowPhase.IDLE,
                             activeSessionId = null,
                             statusMessage = "No speech detected",
                         )
                     }
-                    scheduleAutoReset(1_800L)
+                    if (isLatest(run)) scheduleAutoReset(1_800L)
                     onFinished()
                     return@launch
                 }
@@ -1011,14 +636,14 @@ class FlowDictationController(
                     waveformPeaks = inspected.peaks,
                 )
                 sessionStore.update(saved)
-                _uiState.update {
+                updateFor(run) {
                     it.copy(
                         phase = FlowPhase.SAVED_OFFLINE,
                         statusMessage = "Audio saved safely · Recover anytime in Flow",
                         activeSessionId = saved.id,
                     )
                 }
-                scheduleAutoReset(3_500L)
+                if (isLatest(run)) scheduleAutoReset(3_500L)
                 onFinished()
                 return@launch
             }
@@ -1041,15 +666,16 @@ class FlowDictationController(
             )
             sessionStore.update(baseCompleted)
 
-            val finalPolished = finishTranscript(
+            val finalPolished = finisher.finish(
                 raw = rawWinner,
                 persona = session.persona,
                 targetAppName = session.targetAppName,
                 settings = settings,
                 onDevice = session.executionMode == ExecutionMode.LOCAL_ONLY,
-                // Only a cloud pass over the whole recording applies the "smart" style itself.
-                alreadyTidied = fromWholeRecording && winningCandidate.isCloud,
-                fromChunkedStream = wasChunked && !fromWholeRecording,
+                // Only some services, given the whole recording, apply the "smart" style themselves.
+                alreadyTidied = fromWholeRecording && winningCandidate.engine in SpeechTranscriber.TIDIES_OWN_TEXT,
+                fromChunkedStream = run.usedChunkedStream && !fromWholeRecording,
+                onStatus = { message -> updateFor(run) { it.copy(statusMessage = message) } },
             )
 
             val completed = if (finalPolished != rawWinner) {
@@ -1060,71 +686,53 @@ class FlowDictationController(
             } else {
                 baseCompleted
             }
-            deliverTranscript(completed, settings)
+            deliverTranscript(run, completed, settings)
             onFinished()
         }
     }
 
     fun cancelRecording(onFinished: () -> Unit = {}) {
-        if (!recordingActive.compareAndSet(true, false)) {
+        val run = takeCurrentRun()
+        if (run == null) {
             onFinished()
             return
         }
         scope.launch {
-            val capture: AudioCaptureSource?
-            val bus: PcmFanOutBus?
-            val wavWriter: AppendOnlyWavWriter?
-            val session: DictationSession?
-            val audioFile: File?
-            val geminiLive: GeminiLiveTranscribeClient?
+            val session = run.session
+            run.micWatchdogJob?.cancel()
+            runCatching { run.capture.stop() }
+            releaseAudioFocusIfIdle()
+            runCatching { run.bus.closeAll() }
+            runCatching { run.geminiLive?.close() }
+            run.timerJob?.cancelAndJoin()
+            run.waveformJob?.cancelAndJoin()
+            run.cloudUpdatesJob?.cancel()
+            // Nothing is going to be written out, so stop sending the sound anywhere.
+            run.cloudJob?.cancel()
+            run.localJob?.cancel()
+            runCatching { run.diskJob?.join() }
+            runCatching { run.wavWriter.close() }
 
-            synchronized(transitionLock) {
-                capture = activeCapture.also { activeCapture = null }
-                bus = activeBus.also { activeBus = null }
-                wavWriter = activeWavWriter.also { activeWavWriter = null }
-                session = activeSession.also { activeSession = null }
-                audioFile = activeAudioFile.also { activeAudioFile = null }
-                geminiLive = activeGeminiLive.also { activeGeminiLive = null }
-                activeChunkedCloudPipeline = null
-                activeChunkedLocalPipeline = null
-                activeArbiter = null
-                activeCloudKey = null
-            }
-
-            micWatchdogJob?.cancel()
-            micWatchdogJob = null
-            runCatching { capture?.stop() }
-            audioFocus.release()
-            runCatching { bus?.closeAll() }
-            runCatching { geminiLive?.close() }
-            timerJob?.cancelAndJoin()
-            waveformJob?.cancelAndJoin()
-            cloudUpdatesJob?.cancel()
-            runCatching { diskJob?.join() }
-            runCatching { wavWriter?.close() }
-
-            if (session != null && audioFile != null) {
-                val inspected = WavHeaderRepair.repairAndInspect(audioFile)
-                val hasSpeech = inspected.valid &&
-                    inspected.durationMs >= 1_500L &&
-                    (inspected.peaks.maxOrNull() ?: 0f) >= 0.008f
-                if (hasSpeech) {
-                    sessionStore.update(
-                        session.copy(
-                            updatedAtMs = System.currentTimeMillis(),
-                            durationMs = inspected.durationMs,
-                            audioBytes = inspected.dataBytes,
-                            status = SessionStatus.NEEDS_RECOVERY,
-                            errorMessage = "Cancelled mid-ramble — recording kept in Recovery.",
-                            waveformPeaks = inspected.peaks,
-                        )
+            val inspected = WavHeaderRepair.repairAndInspect(run.audioFile)
+            val hasSpeech = inspected.valid &&
+                inspected.durationMs >= 1_500L &&
+                (inspected.peaks.maxOrNull() ?: 0f) >= 0.008f
+            if (hasSpeech) {
+                sessionStore.update(
+                    session.copy(
+                        updatedAtMs = System.currentTimeMillis(),
+                        durationMs = inspected.durationMs,
+                        audioBytes = inspected.dataBytes,
+                        status = SessionStatus.NEEDS_RECOVERY,
+                        errorMessage = "Cancelled mid-ramble — recording kept in Recovery.",
+                        waveformPeaks = inspected.peaks,
                     )
-                } else {
-                    sessionStore.delete(session.id)
-                }
+                )
+            } else {
+                sessionStore.delete(session.id)
             }
 
-            _uiState.update {
+            updateFor(run) {
                 it.copy(
                     phase = FlowPhase.IDLE,
                     activeSessionId = null,
@@ -1139,6 +747,21 @@ class FlowDictationController(
             }
             onFinished()
         }
+    }
+
+    private fun takeCurrentRun(): RecordingRun? = synchronized(transitionLock) {
+        if (!recordingActive.compareAndSet(true, false)) null else current.also { current = null }
+    }
+
+    private fun isLatest(run: RecordingRun): Boolean = latestSessionId == run.session.id
+
+    /** Screen updates from a recording are dropped once a newer one has started. */
+    private fun updateFor(run: RecordingRun, change: (FlowUiState) -> FlowUiState) {
+        _uiState.update { if (isLatest(run)) change(it) else it }
+    }
+
+    private fun releaseAudioFocusIfIdle() = synchronized(transitionLock) {
+        if (!recordingActive.get()) audioFocus.release()
     }
 
     fun pasteOrCopyReadyTranscript(): PasteOutcome {
@@ -1189,30 +812,31 @@ class FlowDictationController(
                         CloudCallResult.Failure(res.error ?: "Local Cohere Nano unavailable")
                     }
                 }
-                ReTranscribeTarget.COHERE_POWER -> runCloudBatchTranscription(
+                ReTranscribeTarget.COHERE_POWER -> transcriber.cloud(
                     file, settings, forcedVendor = ApiVendor.COHERE, cohereModel = CohereSpeechModel.POWER_2B,
                 )
-                ReTranscribeTarget.COHERE_LIGHT -> runCloudBatchTranscription(
+                ReTranscribeTarget.COHERE_LIGHT -> transcriber.cloud(
                     file, settings, forcedVendor = ApiVendor.COHERE, cohereModel = CohereSpeechModel.LIGHT_NANO,
                 )
-                ReTranscribeTarget.OPENROUTER_COHERE -> runCloudBatchTranscription(
+                ReTranscribeTarget.OPENROUTER_COHERE -> transcriber.cloud(
                     file, settings, forcedVendor = ApiVendor.OPENROUTER, cohereModel = settings.cohereSpeechModel,
                 )
-                ReTranscribeTarget.GEMINI_BATCH -> runCloudBatchTranscription(
+                ReTranscribeTarget.GEMINI_BATCH -> transcriber.cloud(
                     file, settings, forcedVendor = ApiVendor.GOOGLE_AI_STUDIO,
                 )
             }
 
             when (result) {
                 is CloudCallResult.Success -> {
-                    val cleaned = finishTranscript(
+                    val cleaned = finisher.finish(
                         raw = result.text,
                         persona = session.persona,
                         targetAppName = session.targetAppName,
                         settings = settings,
                         onDevice = target == ReTranscribeTarget.LOCAL_NANO,
-                        alreadyTidied = target != ReTranscribeTarget.LOCAL_NANO,
+                        alreadyTidied = result.engine in SpeechTranscriber.TIDIES_OWN_TEXT,
                         fromChunkedStream = false,
+                        onStatus = { message -> _uiState.update { it.copy(statusMessage = message) } },
                     )
                     val updated = session.copy(
                         updatedAtMs = System.currentTimeMillis(),
@@ -1268,7 +892,7 @@ class FlowDictationController(
             val formats = persona == DictationPersona.EMAIL || persona == DictationPersona.STRUCTURED_NOTES
             if (!formats || settings.polishBrain == PolishBrainChoice.LOCAL_CLEAN || !isOnline()) {
                 // Asking to clean a saved dictation always tidies it, whatever the everyday settings say.
-                val cleaned = finishTranscript(
+                val cleaned = finisher.finish(
                     raw = sourceText,
                     persona = persona,
                     targetAppName = session.targetAppName,
@@ -1283,6 +907,7 @@ class FlowDictationController(
                     onDevice = false,
                     alreadyTidied = false,
                     fromChunkedStream = false,
+                    onStatus = { message -> _uiState.update { it.copy(statusMessage = message) } },
                 )
                 val updated = session.copy(
                     updatedAtMs = System.currentTimeMillis(),
@@ -1302,7 +927,7 @@ class FlowDictationController(
             }
 
             _uiState.update { it.copy(busySessionId = sessionId, statusMessage = "Cleaning as ${persona.shortLabel}...") }
-            when (val result = runPolishCascade(sourceText, persona, session.targetAppName, settings, fromChunkedStream = false)) {
+            when (val result = finisher.polish(sourceText, persona, session.targetAppName, settings, fromChunkedStream = false)) {
                 is CloudCallResult.Success -> {
                     val guarded = PolishFidelityGuard.validate(
                         raw = sourceText,
@@ -1422,15 +1047,16 @@ class FlowDictationController(
             else -> SpeechProviderChoice.LOCAL_COHERE_NANO
         }
     }
-
-    private fun startGeminiLiveWithFailover(bus: PcmFanOutBus, settings: FlowSettings, keys: List<ApiKeyEntry>) {
-        val bufferedEarlyFrames = ArrayList<ByteArray>(30)
-        val cloudChannel = bus.subscribe(capacity = 256, dropOldest = false)
+    private fun startGeminiLiveWithFailover(run: RecordingRun, settings: FlowSettings, keys: List<ApiKeyEntry>) {
+        // The sound so far, replayed to the next key if the first one is refused while connecting.
+        val heard = ArrayList<ByteArray>()
+        val swap = Any()
+        val cloudChannel = run.bus.subscribe(capacity = 256, dropOldest = false)
 
         fun connectKey(index: Int) {
             val key = keys[index]
-            activeCloudKey = key
-            _uiState.update { it.copy(activeKeyLabel = key.label) }
+            run.cloudKey = key
+            updateFor(run) { it.copy(activeKeyLabel = key.label) }
             val client = GeminiLiveTranscribeClient(
                 config = GeminiLiveConfig(
                     apiKey = key.secret,
@@ -1441,19 +1067,20 @@ class FlowDictationController(
                     allowSessionResumption = !key.zdrEnabled,
                 )
             )
-            activeGeminiLive = client
             quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
             client.start()
-            synchronized(bufferedEarlyFrames) {
-                for (pcm in bufferedEarlyFrames) client.sendPcmChunk(pcm)
+            // Replay and switch in one step, so no piece of sound is sent twice or out of order.
+            synchronized(swap) {
+                for (pcm in heard) client.sendPcmChunk(pcm)
+                run.geminiLive = client
             }
-            cloudUpdatesJob?.cancel()
-            cloudUpdatesJob = scope.launch {
+            run.cloudUpdatesJob?.cancel()
+            run.cloudUpdatesJob = scope.launch {
                 var didSetup = false
                 client.updates.collect { u ->
                     if (u.setupComplete) didSetup = true
                     // Automatic live handshake failover across all 6 Google keys before setupComplete!
-                    if (!didSetup && u.httpStatus in setOf(429, 401, 403) && index + 1 < keys.size && recordingActive.get()) {
+                    if (!didSetup && u.httpStatus in setOf(429, 401, 403) && index + 1 < keys.size && current === run) {
                         keyVault.recordFailure(key.id, u.httpStatus ?: 429, u.error ?: "Handshake error")
                         client.close()
                         connectKey(index + 1)
@@ -1461,7 +1088,8 @@ class FlowDictationController(
                     }
                     val preview = u.displayPreview
                     val ticker = LiveWordTicker.extractTailWords(preview, maxWords = 6)
-                    _uiState.update { state ->
+                    run.livePreview = preview
+                    updateFor(run) { state ->
                         if (!state.isActiveRecording) state
                         else state.copy(
                             liveInterimText = u.interimText,
@@ -1479,18 +1107,18 @@ class FlowDictationController(
         }
 
         connectKey(0)
-        cloudJob = scope.launch {
+        run.cloudJob = scope.launch {
             for (frame in cloudChannel) {
-                synchronized(bufferedEarlyFrames) {
-                    if (bufferedEarlyFrames.size < 45) bufferedEarlyFrames.add(frame.pcm16Le)
+                synchronized(swap) {
+                    if (heard.size < MAX_REPLAY_FRAMES) heard.add(frame.pcm16Le)
+                    run.geminiLive?.sendPcmChunk(frame.pcm16Le)
                 }
-                activeGeminiLive?.sendPcmChunk(frame.pcm16Le)
             }
         }
     }
 
     private fun startChunkedCloudStreaming(
-        bus: PcmFanOutBus,
+        run: RecordingRun,
         settings: FlowSettings,
         provider: SpeechProviderChoice,
     ) {
@@ -1502,16 +1130,14 @@ class FlowDictationController(
         }
         val firstKey = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, vendor).firstOrNull()?.entry
         if (firstKey == null) {
-            _uiState.update { it.copy(statusMessage = "Recording safely · Add a ${vendor.displayName} key in Key Vault.") }
+            updateFor(run) { it.copy(statusMessage = "Recording safely · Add a ${vendor.displayName} key in Key Vault.") }
             return
         }
         // Protect Cohere's 1,000 calls/month free trial by sending 1 full-WAV call on Stop instead of 5-15 chunk calls.
         if (vendor == ApiVendor.COHERE && settings.cohereQuotaSaverSinglePass && !firstKey.paidTier) {
-            activeCloudKey = firstKey
-            activeChunkedCloudEngine = engineTag
-            activeChunkedCloudPipeline = null
-            usedChunkedStream = false
-            _uiState.update {
+            run.cloudKey = firstKey
+            run.chunkedCloudEngine = engineTag
+            updateFor(run) {
                 it.copy(
                     activeKeyLabel = firstKey.label,
                     statusMessage = "Cohere Quota-Saver · Listening",
@@ -1529,10 +1155,10 @@ class FlowDictationController(
         } else {
             settings.chunkCadenceMs
         }
-        activeCloudKey = firstKey
-        activeChunkedCloudEngine = engineTag
-        usedChunkedStream = true
-        _uiState.update { it.copy(activeKeyLabel = firstKey.label, statusMessage = "${provider.shortLabel} · ${cadenceMs / 1000}s queue") }
+        run.cloudKey = firstKey
+        run.chunkedCloudEngine = engineTag
+        run.usedChunkedStream = true
+        updateFor(run) { it.copy(activeKeyLabel = firstKey.label, statusMessage = "${provider.shortLabel} · ${cadenceMs / 1000}s queue") }
 
         val pipeline = ChunkedTranscriptionPipeline(
             scope = scope,
@@ -1562,7 +1188,7 @@ class FlowDictationController(
                     when (r) {
                         is CloudCallResult.Success -> {
                             keyVault.recordSuccess(key.id)
-                            activeCloudKey = key
+                            run.cloudKey = key
                             resultText = r.text
                             break
                         }
@@ -1574,7 +1200,8 @@ class FlowDictationController(
                 resultText
             },
             onLiveTextUpdate = { stitched, ticker ->
-                _uiState.update { state ->
+                run.livePreview = stitched
+                updateFor(run) { state ->
                     if (!state.isActiveRecording) state
                     else state.copy(
                         liveFinalizedText = stitched,
@@ -1584,19 +1211,19 @@ class FlowDictationController(
                 }
             },
         )
-        activeChunkedCloudPipeline = pipeline
-        val cloudChannel = bus.subscribe(capacity = 256, dropOldest = false)
-        cloudJob = scope.launch {
+        run.chunkedCloud = pipeline
+        val cloudChannel = run.bus.subscribe(capacity = 256, dropOldest = false)
+        run.cloudJob = scope.launch {
             for (frame in cloudChannel) {
                 pipeline.feedPcm(frame.pcm16Le)
             }
         }
     }
 
-    private fun startLocalStreaming(bus: PcmFanOutBus, settings: FlowSettings) {
+    private fun startLocalStreaming(run: RecordingRun, settings: FlowSettings) {
         val model = settings.activeLocalModel
         if (settings.chunkedQueueEnabled) {
-            usedChunkedStream = true
+            run.usedChunkedStream = true
             val pipeline = ChunkedTranscriptionPipeline(
                 scope = scope,
                 targetChunkMs = settings.chunkCadenceMs.coerceAtLeast(2_000),
@@ -1615,7 +1242,8 @@ class FlowDictationController(
                     ).text
                 },
                 onLiveTextUpdate = { stitched, ticker ->
-                    _uiState.update { state ->
+                    if (run.livePreview.isBlank()) run.livePreview = stitched
+                    updateFor(run) { state ->
                         if (!state.isActiveRecording) state
                         else state.copy(
                             liveFinalizedText = if (state.liveFinalizedText.isBlank() || state.privacyLockActive) stitched else state.liveFinalizedText,
@@ -1624,9 +1252,9 @@ class FlowDictationController(
                     }
                 },
             )
-            activeChunkedLocalPipeline = pipeline
-            val localChannel = bus.subscribe(capacity = 256, dropOldest = false)
-            localJob = scope.launch {
+            run.chunkedLocal = pipeline
+            val localChannel = run.bus.subscribe(capacity = 256, dropOldest = false)
+            run.localJob = scope.launch {
                 for (frame in localChannel) {
                     pipeline.feedPcm(frame.pcm16Le)
                 }
@@ -1635,17 +1263,17 @@ class FlowDictationController(
         }
 
         val chunker = EnergyVadChunker(maxChunkMs = model.maxChunkSeconds * 1_000)
-        val localChannel = bus.subscribe(capacity = 256, dropOldest = false)
-        localJob = scope.launch {
+        val localChannel = run.bus.subscribe(capacity = 256, dropOldest = false)
+        run.localJob = scope.launch {
             for (frame in localChannel) {
                 val readyChunk = chunker.feed(frame.pcm16Le) ?: continue
-                processLocalVadChunk(readyChunk, settings)
+                processLocalVadChunk(run, readyChunk, settings)
             }
-            chunker.flush()?.let { tail -> processLocalVadChunk(tail, settings) }
+            chunker.flush()?.let { tail -> processLocalVadChunk(run, tail, settings) }
         }
     }
 
-    private suspend fun processLocalVadChunk(chunk: ByteArray, settings: FlowSettings) {
+    private suspend fun processLocalVadChunk(run: RecordingRun, chunk: ByteArray, settings: FlowSettings) {
         if (!LocalRuntimeRegistry.currentRuntime().isAvailable || !modelManager.isInstalled(settings.activeLocalModel)) {
             return
         }
@@ -1659,10 +1287,10 @@ class FlowDictationController(
         )
         val localText = res.text
         if (!localText.isNullOrBlank()) {
-            localChunksAccumulated.add(localText.trim())
-            val joined = localChunksAccumulated.joinToString(" ")
+            run.localChunks.add(localText.trim())
+            val joined = synchronized(run.localChunks) { run.localChunks.joinToString(" ") }
             val ticker = LiveWordTicker.extractTailWords(localText, maxWords = 6)
-            _uiState.update { state ->
+            updateFor(run) { state ->
                 if (state.isActiveRecording && state.liveFinalizedText.isBlank()) {
                     state.copy(liveFinalizedText = joined, liveTickerWords = ticker)
                 } else state
@@ -1683,336 +1311,13 @@ class FlowDictationController(
         )
     }
 
-    private fun runCloudBatchTranscription(
-        audioFile: File,
-        settings: FlowSettings,
-        forcedVendor: ApiVendor? = null,
-        cohereModel: CohereSpeechModel? = null,
-        style: WritingStyle = settings.writingStyle,
-        preferred: SpeechProviderChoice = settings.speechProvider,
-    ): CloudCallResult {
-        // The service the user picked goes first; the others are only backups.
-        val first = when (preferred) {
-            SpeechProviderChoice.COHERE_POWER, SpeechProviderChoice.COHERE_LIGHT -> ApiVendor.COHERE
-            SpeechProviderChoice.OPENROUTER_COHERE_POWER,
-            SpeechProviderChoice.OPENROUTER_COHERE_LIGHT -> ApiVendor.OPENROUTER
-            else -> ApiVendor.GOOGLE_AI_STUDIO
-        }
-        val tryOrder = if (forcedVendor != null) {
-            listOf(forcedVendor)
-        } else {
-            listOf(
-                first,
-                ApiVendor.GOOGLE_AI_STUDIO,
-                ApiVendor.COHERE,
-                ApiVendor.OPENROUTER,
-                ApiVendor.OPENAI_COMPATIBLE,
-            ).distinct()
-        }
-        val speechModel = cohereModel ?: when (preferred) {
-            SpeechProviderChoice.COHERE_LIGHT, SpeechProviderChoice.OPENROUTER_COHERE_LIGHT -> CohereSpeechModel.LIGHT_NANO
-            SpeechProviderChoice.COHERE_POWER, SpeechProviderChoice.OPENROUTER_COHERE_POWER -> CohereSpeechModel.POWER_2B
-            else -> settings.cohereSpeechModel
-        }
-        var lastFailure = CloudCallResult.Failure("No cloud API key configured in Key Vault.")
-        for (vendor in tryOrder) {
-            val sequence = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, vendor)
-            for (resolution in sequence) {
-                val key = resolution.entry
-                quotaTracker?.recordCall(vendor)
-                val res = when (vendor) {
-                    ApiVendor.COHERE -> cohereClient.transcribeFile(
-                        audioFile = audioFile,
-                        key = key,
-                        model = speechModel,
-                        language = settings.speechLanguage,
-                        cleanMode = style != WritingStyle.EXACT,
-                    )
-                    ApiVendor.OPENROUTER -> openRouterClient.transcribeFile(
-                        audioFile = audioFile,
-                        key = key,
-                        model = speechModel,
-                    )
-                    ApiVendor.GOOGLE_AI_STUDIO -> geminiBatchClient.transcribeFile(
-                        audioFile = audioFile,
-                        key = key,
-                        smartMode = style == WritingStyle.SMART,
-                        customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
-                        languageCodes = GeminiLiveTranscribeClient.resolveLanguageCodes(settings.speechLanguage),
-                    )
-                    ApiVendor.OPENAI_COMPATIBLE -> polishClient.transcribeWav(
-                        audioFile = audioFile,
-                        key = key,
-                        customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
-                    )
-                }
-                when (res) {
-                    is CloudCallResult.Success -> {
-                        keyVault.recordSuccess(key.id)
-                        return res
-                    }
-                    is CloudCallResult.Failure -> {
-                        if (res.httpStatus > 0) {
-                            keyVault.recordFailure(key.id, res.httpStatus, res.message, res.retryAfterMs)
-                        }
-                        lastFailure = res
-                    }
-                }
-            }
-        }
-        return lastFailure
-    }
-
-    private fun isLocalReady(settings: FlowSettings): Boolean =
-        LocalRuntimeRegistry.currentRuntime().isAvailable && modelManager.isInstalled(settings.activeLocalModel)
-
-    private suspend fun transcribeOnDevice(audioFile: File, settings: FlowSettings): CloudCallResult {
-        val result = localAsrClient.transcribeWavFile(
-            wavFile = audioFile,
-            model = settings.activeLocalModel,
-            threads = settings.localThreadCount,
-            idleUnloadSeconds = settings.localIdleUnloadSeconds,
-            language = settings.speechLanguage,
-            cleanMode = false,
-        )
-        val text = result.text?.trim()
-        if (text.isNullOrBlank()) return CloudCallResult.Failure(result.error ?: "On-device transcription unavailable")
-        val engine = if (settings.activeLocalModel == LocalModelKind.PARAKEET_TDT_06B) {
-            EngineTag.LOCAL_PARAKEET_TDT
-        } else {
-            EngineTag.LOCAL_COHERE_NANO
-        }
-        return CloudCallResult.Success(text, engine, "On-device")
-    }
-
-    private fun writingStyleFor(persona: DictationPersona, settings: FlowSettings): WritingStyle =
-        if (persona == DictationPersona.VERBATIM) WritingStyle.EXACT else settings.writingStyle
-
-    /** Turns the speech service's text into what gets typed, following the chosen writing style. */
-    private suspend fun finishTranscript(
-        raw: String,
-        persona: DictationPersona,
-        targetAppName: String?,
-        settings: FlowSettings,
-        onDevice: Boolean,
-        alreadyTidied: Boolean,
-        fromChunkedStream: Boolean,
-    ): String {
-        if (raw.isBlank() || settings.polishBrain == PolishBrainChoice.OFF) return raw
-        val style = writingStyleFor(persona, settings)
-        val cloudAllowed = !onDevice && settings.polishBrain != PolishBrainChoice.LOCAL_CLEAN && isOnline()
-
-        // Email and Notes personas are an explicit request to reshape the text.
-        val formats = persona == DictationPersona.EMAIL || persona == DictationPersona.STRUCTURED_NOTES
-        if (formats && cloudAllowed && style != WritingStyle.EXACT) {
-            _uiState.update { it.copy(statusMessage = "Formatting as ${persona.shortLabel}...") }
-            val job = scope.async { runPolishCascade(raw, persona, targetAppName, settings, fromChunkedStream) }
-            val polished = withTimeoutOrNull(15_000L) { job.await() }
-            job.cancel()
-            if (polished is CloudCallResult.Success) {
-                return PolishFidelityGuard.validate(raw, polished.text, persona, settings.customVocabulary)
-            }
-        }
-
-        if (style == WritingStyle.SMART && alreadyTidied) return raw
-        var text = raw
-        if (cloudAllowed && PunctuationGuard.needsPunctuation(text)) {
-            _uiState.update { it.copy(statusMessage = "Adding punctuation...") }
-            text = addPunctuation(text, settings) ?: text
-        }
-        return if (style == WritingStyle.EXACT) {
-            text
-        } else {
-            LocalTranscriptCleaner.clean(text, settings.customVocabulary, fromChunkedStream)
-        }
-    }
-
-    /** Punctuation only: the answer is used only if every word is unchanged. Null keeps the original. */
-    private suspend fun addPunctuation(text: String, settings: FlowSettings): String? {
-        val brain = settings.polishBrain
-        val choices = buildList {
-            brain.preferredVendor?.let { add(it to brain.modelId) }
-            add(ApiVendor.GOOGLE_AI_STUDIO to PolishAndOpenAiClient.GEMINI_POLISH_CASCADE[0])
-            add(ApiVendor.GOOGLE_AI_STUDIO to PolishAndOpenAiClient.GEMINI_POLISH_CASCADE[1])
-            add(ApiVendor.COHERE to CohereTextModel.COMMAND_R7B_LIGHT.modelId)
-            add(ApiVendor.OPENROUTER to null)
-            add(ApiVendor.OPENAI_COMPATIBLE to null)
-        }.distinct()
-        val budgetMs = (5_000L + FinalAccuracySelector.countWords(text) * 5L).coerceAtMost(15_000L)
-        val job = scope.async {
-            for ((vendor, model) in choices) {
-                for (resolution in keyVault.resolveKeySequence(KeyCapability.AI_POLISH, vendor)) {
-                    if (!isActive) return@async null
-                    val key = resolution.entry
-                    quotaTracker?.recordCall(vendor)
-                    val result = punctuationClient.polishTranscript(
-                        rawTranscript = text,
-                        persona = DictationPersona.VERBATIM,
-                        targetAppName = null,
-                        customVocabulary = emptyList(),
-                        key = key,
-                        modelOverride = model,
-                        systemPromptOverride = PunctuationGuard.SYSTEM_PROMPT,
-                    )
-                    when (result) {
-                        is CloudCallResult.Success -> {
-                            keyVault.recordSuccess(key.id)
-                            return@async PunctuationGuard.accept(text, result.text)
-                        }
-                        is CloudCallResult.Failure -> if (result.httpStatus > 0) {
-                            keyVault.recordFailure(key.id, result.httpStatus, result.message, result.retryAfterMs)
-                        }
-                    }
-                }
-            }
-            null
-        }
-        val punctuated = withTimeoutOrNull(budgetMs) { job.await() }
-        job.cancel()
-        return punctuated
-    }
-
-    /**
-     * Traverses ALL configured keys (e.g., all 6 Google AI Studio keys) AND high-quota model cascade
-     * (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemma-4-26b-a4b-it`) before falling back
-     * to Cohere v2 Chat and other configured services.
-     */
-    private fun runPolishCascade(
-        rawTranscript: String,
-        persona: DictationPersona,
-        targetAppName: String?,
-        settings: FlowSettings,
-        fromChunkedStream: Boolean,
-    ): CloudCallResult {
-        val brain = settings.polishBrain
-        if (brain == PolishBrainChoice.OFF) {
-            return CloudCallResult.Success(rawTranscript, EngineTag.GEMINI_POLISH, "Off")
-        }
-        if (brain == PolishBrainChoice.LOCAL_CLEAN) {
-            val cleaned = LocalTranscriptCleaner.clean(rawTranscript, settings.customVocabulary, fromChunkedStream)
-            return CloudCallResult.Success(cleaned, EngineTag.LOCAL_CLEAN_POLISH, "On-device")
-        }
-
-        var lastFailure = CloudCallResult.Failure("Add a Google AI Studio or Cohere key to polish text.")
-
-        // 1. User picked an explicit vendor/model brain — try all keys for that vendor first.
-        if (brain != PolishBrainChoice.AUTO && brain.preferredVendor != null) {
-            val vendor = brain.preferredVendor
-            val keys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, vendor)
-            for (resKey in keys) {
-                quotaTracker?.recordCall(resKey.entry.vendor)
-                val r = invokePolish(rawTranscript, persona, targetAppName, settings.customVocabulary, resKey.entry, brain.modelId, fromChunkedStream)
-                if (r is CloudCallResult.Success) {
-                    keyVault.recordSuccess(resKey.entry.id)
-                    return r
-                }
-                if (r is CloudCallResult.Failure) {
-                    if (r.httpStatus > 0) keyVault.recordFailure(resKey.entry.id, r.httpStatus, r.message, r.retryAfterMs)
-                    lastFailure = r
-                }
-            }
-        }
-
-        // 2. AUTO / fallback: cascade Google high-quota models across ALL 6 Google keys!
-        val googleKeys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, ApiVendor.GOOGLE_AI_STUDIO)
-        if (googleKeys.isNotEmpty()) {
-            for (modelId in PolishAndOpenAiClient.GEMINI_POLISH_CASCADE) {
-                for (resKey in googleKeys) {
-                    quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
-                    val r = polishClient.polishTranscript(
-                        rawTranscript = rawTranscript,
-                        persona = persona,
-                        targetAppName = targetAppName,
-                        customVocabulary = settings.customVocabulary,
-                        key = resKey.entry,
-                        modelOverride = modelId,
-                        fromChunkedStream = fromChunkedStream,
-                    )
-                    if (r is CloudCallResult.Success) {
-                        keyVault.recordSuccess(resKey.entry.id)
-                        return r
-                    }
-                    if (r is CloudCallResult.Failure) {
-                        if (r.httpStatus > 0) keyVault.recordFailure(resKey.entry.id, r.httpStatus, r.message, r.retryAfterMs)
-                        lastFailure = r
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback to Cohere v2 Chat -> OpenRouter -> OpenAI-Compatible.
-        val cohereKeys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, ApiVendor.COHERE)
-        for (resKey in cohereKeys) {
-            quotaTracker?.recordCall(ApiVendor.COHERE)
-            val r = cohereChatClient.polishTranscript(
-                rawTranscript = rawTranscript,
-                persona = persona,
-                targetAppName = targetAppName,
-                customVocabulary = settings.customVocabulary,
-                key = resKey.entry,
-                model = settings.cohereTextModel,
-                fromChunkedStream = fromChunkedStream,
-            )
-            if (r is CloudCallResult.Success) {
-                keyVault.recordSuccess(resKey.entry.id)
-                return r
-            }
-            if (r is CloudCallResult.Failure) {
-                if (r.httpStatus > 0) keyVault.recordFailure(resKey.entry.id, r.httpStatus, r.message, r.retryAfterMs)
-                lastFailure = r
-            }
-        }
-
-        for (vendor in listOf(ApiVendor.OPENROUTER, ApiVendor.OPENAI_COMPATIBLE)) {
-            val keys = keyVault.resolveKeySequence(KeyCapability.AI_POLISH, vendor)
-            for (resKey in keys) {
-                quotaTracker?.recordCall(vendor)
-                val r = polishClient.polishTranscript(
-                    rawTranscript = rawTranscript,
-                    persona = persona,
-                    targetAppName = targetAppName,
-                    customVocabulary = settings.customVocabulary,
-                    key = resKey.entry,
-                    fromChunkedStream = fromChunkedStream,
-                )
-                if (r is CloudCallResult.Success) {
-                    keyVault.recordSuccess(resKey.entry.id)
-                    return r
-                }
-                if (r is CloudCallResult.Failure) {
-                    if (r.httpStatus > 0) keyVault.recordFailure(resKey.entry.id, r.httpStatus, r.message, r.retryAfterMs)
-                    lastFailure = r
-                }
-            }
-        }
-
-        return lastFailure
-    }
-
-    private fun invokePolish(
-        rawTranscript: String,
-        persona: DictationPersona,
-        targetAppName: String?,
-        vocab: List<String>,
-        key: ApiKeyEntry,
-        modelId: String?,
-        fromChunkedStream: Boolean,
-    ): CloudCallResult = when (key.vendor) {
-        ApiVendor.COHERE -> {
-            val cohereModel = CohereTextModel.entries.firstOrNull { it.modelId == modelId }
-                ?: settingsStore.current.cohereTextModel
-            cohereChatClient.polishTranscript(rawTranscript, persona, targetAppName, vocab, key, cohereModel, fromChunkedStream)
-        }
-        else -> polishClient.polishTranscript(rawTranscript, persona, targetAppName, vocab, key, modelId, fromChunkedStream)
-    }
-
     private fun buildCaptureSource(settings: FlowSettings): AudioCaptureSource {
-        if (settings.audioSource == me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.AIRPODS_NATIVE_AAC_ELD) {
+        if (settings.audioSource == AudioSourceKind.AIRPODS_NATIVE_AAC_ELD) {
             val bridge = FlowHostBridge.airPodsMicBridge
             if (bridge != null && bridge.isAirPodsConnected()) {
                 var externalSource: ExternalPcmCaptureSource? = null
                 externalSource = ExternalPcmCaptureSource(
-                    kind = me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.AIRPODS_NATIVE_AAC_ELD,
+                    kind = AudioSourceKind.AIRPODS_NATIVE_AAC_ELD,
                     onStartStream = {
                         bridge.startNativeMic { pcm, rate, ch -> externalSource?.pushPcm(pcm, rate, ch) }
                     },
@@ -2021,10 +1326,10 @@ class FlowDictationController(
                 return externalSource
             }
         }
-        val effectiveKind = if (settings.audioSource == me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.SYSTEM_DEFAULT) {
-            me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.SYSTEM_DEFAULT
+        val effectiveKind = if (settings.audioSource == AudioSourceKind.SYSTEM_DEFAULT) {
+            AudioSourceKind.SYSTEM_DEFAULT
         } else {
-            me.kavishdevar.librepods.flow.asr.model.AudioSourceKind.BUILT_IN_MIC
+            AudioSourceKind.BUILT_IN_MIC
         }
         return BuiltInMicCaptureSource(
             context = context,
@@ -2033,13 +1338,13 @@ class FlowDictationController(
         )
     }
 
-    private suspend fun deliverTranscript(session: DictationSession, settings: FlowSettings) {
+    private suspend fun deliverTranscript(run: RecordingRun, session: DictationSession, settings: FlowSettings) {
         val text = session.bestText
         val outcome = withContext(Dispatchers.Main) { deliverTextNow(text, settings) }
         val appLabel = session.targetAppName?.let { " into $it" }.orEmpty()
         when (outcome) {
             PasteOutcome.INSERTED -> {
-                _uiState.update {
+                updateFor(run) {
                     it.copy(
                         phase = FlowPhase.INSERTED,
                         lastDeliveredText = text,
@@ -2048,10 +1353,10 @@ class FlowDictationController(
                         statusMessage = "Inserted$appLabel",
                     )
                 }
-                scheduleAutoReset(2_000L)
+                if (isLatest(run)) scheduleAutoReset(2_000L)
             }
             PasteOutcome.COPIED_ARTIFACT_MODE -> {
-                _uiState.update {
+                updateFor(run) {
                     it.copy(
                         phase = FlowPhase.READY_TO_PASTE,
                         lastDeliveredText = text,
@@ -2060,10 +1365,10 @@ class FlowDictationController(
                         statusMessage = "Ready to paste · Tap or Copy",
                     )
                 }
-                scheduleAutoReset(12_000L)
+                if (isLatest(run)) scheduleAutoReset(12_000L)
             }
             PasteOutcome.COPIED_ONLY -> {
-                _uiState.update {
+                updateFor(run) {
                     it.copy(
                         phase = FlowPhase.READY_TO_PASTE,
                         lastDeliveredText = text,
@@ -2072,7 +1377,7 @@ class FlowDictationController(
                         statusMessage = "Copied to clipboard",
                     )
                 }
-                scheduleAutoReset(6_000L)
+                if (isLatest(run)) scheduleAutoReset(6_000L)
             }
         }
     }
@@ -2126,5 +1431,8 @@ class FlowDictationController(
 
     private companion object {
         const val TAG = "FlowController"
+
+        /** 30 seconds of 100 ms pieces. */
+        const val MAX_REPLAY_FRAMES = 300
     }
 }
