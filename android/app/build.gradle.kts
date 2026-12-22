@@ -149,7 +149,9 @@ android {
             it.systemProperty("roborazzi.test.record", "true")
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             // Optional pre-downloaded Robolectric Android images (offline or rate-limited hosts).
-            System.getenv("ROBOLECTRIC_DEPS_DIR")?.let { dir -> it.systemProperty("robolectric.dependency.dir", dir) }
+            providers.environmentVariable("ROBOLECTRIC_DEPS_DIR").orNull?.takeIf { it.isNotBlank() }?.let { dir ->
+                it.systemProperty("robolectric.dependency.dir", dir)
+            }
         }
     }
 

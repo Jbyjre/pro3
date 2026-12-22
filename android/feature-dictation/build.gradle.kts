@@ -39,7 +39,7 @@ android {
                 "--add-opens=java.base/java.util=ALL-UNNAMED",
             )
             it.maxHeapSize = "2g"
-            System.getenv("ROBOLECTRIC_DEPS_DIR")?.let { dir ->
+            providers.environmentVariable("ROBOLECTRIC_DEPS_DIR").orNull?.takeIf { it.isNotBlank() }?.let { dir ->
                 it.systemProperty("robolectric.dependency.dir", dir)
             }
         }

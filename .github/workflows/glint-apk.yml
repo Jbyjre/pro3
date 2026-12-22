@@ -83,6 +83,42 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "ndk;30.0.14904198" "cmake;3.22.1" > /dev/null
 
+      - name: Restore Robolectric Android image
+        if: github.event_name != 'schedule'
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric-deps
+          key: robolectric-deps-16-13921718-i7-v1
+
+      - name: Prepare Robolectric Android image
+        if: github.event_name != 'schedule'
+        run: |
+          set -euo pipefail
+          ROBO_DIR="$HOME/.robolectric-deps"
+          ROBO_JAR="android-all-instrumented-16-robolectric-13921718-i7.jar"
+          ROBO_PATH="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/$ROBO_JAR"
+          ROBO_MIRROR="https://maven-central.storage-download.googleapis.com/maven2/$ROBO_PATH"
+          ROBO_URL="https://repo1.maven.org/maven2/$ROBO_PATH"
+          mkdir -p "$ROBO_DIR"
+          robo_ok() {
+            [ -f "$ROBO_DIR/$ROBO_JAR" ] && \
+              [ "$(head -c 2 "$ROBO_DIR/$ROBO_JAR")" = "PK" ] && \
+              [ "$(stat -c %s "$ROBO_DIR/$ROBO_JAR")" -gt 10000000 ]
+          }
+          if ! robo_ok; then
+            rm -f "$ROBO_DIR/$ROBO_JAR"
+            for wait in 2 4 8 16 32; do
+              curl -sS -L -f --retry 2 -o "$ROBO_DIR/$ROBO_JAR" "$ROBO_MIRROR" && robo_ok && break
+              rm -f "$ROBO_DIR/$ROBO_JAR"
+              curl -sS -L -f --retry 2 -o "$ROBO_DIR/$ROBO_JAR" "$ROBO_URL" && robo_ok && break
+              echo "Robolectric download failed; retrying in ${wait}s..."
+              rm -f "$ROBO_DIR/$ROBO_JAR"
+              sleep "$wait"
+            done
+            robo_ok || { echo "Failed to fetch valid $ROBO_JAR" >&2; exit 1; }
+          fi
+          echo "ROBOLECTRIC_DEPS_DIR=$ROBO_DIR" >> "$GITHUB_ENV"
+
       - name: Unit tests
         if: github.event_name != 'schedule'
         working-directory: android
