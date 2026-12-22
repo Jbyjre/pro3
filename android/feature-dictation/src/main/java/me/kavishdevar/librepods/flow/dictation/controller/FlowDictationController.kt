@@ -939,7 +939,8 @@ class FlowDictationController(
                 return@launch
             }
 
-            // Final accuracy pass: re-transcribe the full raw WAV with gemini-transcribe-1 verbatim.
+            // Final accuracy pass: re-transcribe the full raw WAV with gemini-transcribe-1 verbatim,
+            // failing over across all configured Google AI Studio keys within the 12 s budget.
             if (settings.finalAccuracyPassEnabled &&
                 session.executionMode != ExecutionMode.LOCAL_ONLY &&
                 inspected.valid &&
@@ -950,50 +951,57 @@ class FlowDictationController(
                 val googleKeys = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
                 if (googleKeys.isNotEmpty()) {
                     _uiState.update { it.copy(statusMessage = "Checking final accuracy...") }
-                    val key = googleKeys.first().entry
-                    quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
+                    val initialWinner = winningCandidate
                     val apiVocab = VocabularyPacks.filterApiHintTerms(settings.customVocabulary)
-                    val accuracyResult = withTimeoutOrNull(12_000L) {
-                        withContext(Dispatchers.IO) {
-                            finalAccuracyBatchClient.transcribeFile(
-                                audioFile = audioFile,
-                                key = key,
-                                smartMode = false,
-                                customVocabulary = apiVocab,
-                            )
+                    val completedInTime = withTimeoutOrNull(12_000L) {
+                        for (resolution in googleKeys) {
+                            val key = resolution.entry
+                            quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
+                            val accuracyResult = withContext(Dispatchers.IO) {
+                                finalAccuracyBatchClient.transcribeFile(
+                                    audioFile = audioFile,
+                                    key = key,
+                                    smartMode = false,
+                                    customVocabulary = apiVocab,
+                                )
+                            }
+                            when (accuracyResult) {
+                                is CloudCallResult.Success -> {
+                                    keyVault.recordSuccess(key.id)
+                                    val candidateText = accuracyResult.text.trim()
+                                    if (me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector.shouldPrefer(
+                                            candidateText = candidateText,
+                                            liveText = initialWinner.text,
+                                            elapsedMs = elapsedMs,
+                                        )
+                                    ) {
+                                        alternateCandidate = initialWinner
+                                        winningCandidate = TranscriptCandidate(
+                                            sessionId = session.id,
+                                            engine = accuracyResult.engine,
+                                            isCloud = true,
+                                            text = candidateText,
+                                            keyLabel = accuracyResult.keyLabel,
+                                        )
+                                    }
+                                    break
+                                }
+                                is CloudCallResult.Failure -> {
+                                    if (accuracyResult.httpStatus > 0) {
+                                        keyVault.recordFailure(
+                                            key.id,
+                                            accuracyResult.httpStatus,
+                                            accuracyResult.message,
+                                            accuracyResult.retryAfterMs,
+                                        )
+                                    }
+                                }
+                            }
                         }
+                        true
                     }
-                    when (accuracyResult) {
-                        is CloudCallResult.Success -> {
-                            keyVault.recordSuccess(key.id)
-                            val candidateText = accuracyResult.text.trim()
-                            if (me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector.shouldPrefer(
-                                    candidateText = candidateText,
-                                    liveText = winningCandidate.text,
-                                    elapsedMs = elapsedMs,
-                                )
-                            ) {
-                                alternateCandidate = winningCandidate
-                                winningCandidate = TranscriptCandidate(
-                                    sessionId = session.id,
-                                    engine = accuracyResult.engine,
-                                    isCloud = true,
-                                    text = candidateText,
-                                    keyLabel = accuracyResult.keyLabel,
-                                )
-                            }
-                        }
-                        is CloudCallResult.Failure -> {
-                            if (accuracyResult.httpStatus > 0) {
-                                keyVault.recordFailure(
-                                    key.id,
-                                    accuracyResult.httpStatus,
-                                    accuracyResult.message,
-                                    accuracyResult.retryAfterMs,
-                                )
-                            }
-                        }
-                        null -> Log.w(TAG, "Final accuracy pass timed out after 12 s; keeping live transcript")
+                    if (completedInTime == null) {
+                        Log.w(TAG, "Final accuracy pass timed out after 12 s; keeping live transcript")
                     }
                 }
             }

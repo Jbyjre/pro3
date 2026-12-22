@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -160,7 +161,7 @@ class FlowQuickLaunchController(
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val reduceTransparency = FlowHostBridge.isReduceTransparencyEnabled(context)
-        val blurEnabled = !reduceTransparency && !isWispr && FlowSystemBlur.isEnabled(wm)
+        val platformBlurAvailable = !reduceTransparency && FlowSystemBlur.isEnabled(wm)
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -187,27 +188,43 @@ class FlowQuickLaunchController(
             setContent {
                 val cfg by settingsStore.state.collectAsState()
                 val wispr = cfg.floatingUiStyle == FloatingUiStyle.WISPR_FLOW
+                val windowBlurred = platformBlurAvailable && !wispr
+
+                LaunchedEffect(cfg.floatingUiStyle, cfg.bubbleSize, windowBlurred, systemBlur) {
+                    val b = systemBlur ?: return@LaunchedEffect
+                    if (windowBlurred) {
+                        val radiusPx = (18f * density).roundToInt()
+                        val cornerPx = (22f * cfg.bubbleSize.scale * density)
+                        val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
+                        b.applyTo(this@apply, radiusPx, cornerPx, tint)
+                    } else {
+                        b.clearFrom(this@apply)
+                    }
+                }
+
                 FlowQuickMicBubble(
                     dark = isDark,
                     solid = reduceTransparency,
-                    hasBlurredWindow = blurEnabled && !wispr,
+                    hasBlurredWindow = windowBlurred,
                     wisprStyle = wispr,
                     bubbleSize = cfg.bubbleSize,
                     onClick = { FlowTriggerActivity.launchStart(context) },
                 )
             }
-            if (blurEnabled) {
+            if (platformBlurAvailable) {
                 addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) {
                         post {
                             if (bubbleView !== v) return@post
-                            if (settingsStore.current.floatingUiStyle == FloatingUiStyle.WISPR_FLOW) return@post
                             val b = FlowSystemBlur.create(v) ?: return@post
                             systemBlur = b
-                            val radiusPx = (18f * density).roundToInt()
-                            val cornerPx = (22f * settingsStore.current.bubbleSize.scale * density)
-                            val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
-                            b.applyTo(v, radiusPx, cornerPx, tint)
+                            val cfgNow = settingsStore.current
+                            if (cfgNow.floatingUiStyle != FloatingUiStyle.WISPR_FLOW) {
+                                val radiusPx = (18f * density).roundToInt()
+                                val cornerPx = (22f * cfgNow.bubbleSize.scale * density)
+                                val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
+                                b.applyTo(v, radiusPx, cornerPx, tint)
+                            }
                         }
                     }
 

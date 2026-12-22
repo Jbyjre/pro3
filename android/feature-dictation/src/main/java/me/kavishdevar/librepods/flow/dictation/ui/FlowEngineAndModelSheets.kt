@@ -44,7 +44,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,7 +93,10 @@ fun FlowEngineSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val settings by settingsStore.state.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     var vocabInput by remember { mutableStateOf("") }
     var vocabSearch by remember { mutableStateOf("") }
 
@@ -491,7 +495,10 @@ fun FlowModelManagerSheet(
 ) {
     val models by modelManager.states.collectAsState()
     val settings by settingsStore.state.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     val runtime = remember { LocalRuntimeRegistry.currentRuntime() }
     val freeStorageGb = remember(models) { (modelManager.availableStorageMb() / 1024f) }
     val usedMb = remember(models) { modelManager.totalUsedMb() }
@@ -694,7 +701,10 @@ fun FlowTriggersSheet(
     val context = LocalContext.current
     val settings by settingsStore.state.collectAsState()
     val accessConnected by FlowHostBridge.accessibilityConnected.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
 
     val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val overlayOk = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)

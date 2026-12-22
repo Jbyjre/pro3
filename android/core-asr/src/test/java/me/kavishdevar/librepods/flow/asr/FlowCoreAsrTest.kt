@@ -1229,6 +1229,26 @@ class FlowCoreAsrTest {
         defaultBus.closeAll()
     }
 
+    @Test
+    fun googleBatchRecoveryFailoverAdvancesPastRateLimitedKey() {
+        val vault = FlowKeyVault(cipher = TestXorCipher(), storage = InMemoryVaultStorage())
+        val key1 = vault.upsertKey(
+            ApiKeyEntry(vendor = ApiVendor.GOOGLE_AI_STUDIO, label = "Key 1", secret = "gkey-111111"),
+            makeActive = true,
+        )
+        val key2 = vault.upsertKey(
+            ApiKeyEntry(vendor = ApiVendor.GOOGLE_AI_STUDIO, label = "Key 2", secret = "gkey-222222"),
+        )
+        vault.setPolicy(KeyPolicy.EXPLICIT_FAILOVER)
+
+        val initialSeq = vault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
+        assertEquals(listOf(key1.id, key2.id), initialSeq.map { it.entry.id })
+
+        vault.recordFailure(key1.id, httpStatus = 429, reason = "Quota exceeded", retryAfterMs = 60_000L)
+        val after429Seq = vault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
+        assertEquals(listOf(key2.id), after429Seq.map { it.entry.id })
+    }
+
     private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {
         val out = ByteArray(input.size)
         var offset = 0
