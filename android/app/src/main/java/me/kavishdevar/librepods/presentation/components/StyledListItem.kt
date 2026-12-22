@@ -18,6 +18,12 @@
 
 package me.kavishdevar.librepods.presentation.components
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import me.kavishdevar.librepods.presentation.glint.touchGlow
 
 import androidx.compose.ui.text.style.TextAlign
@@ -274,6 +280,15 @@ private fun StyledListItemContent(
                         }
                     )
                     .touchGlow(MaterialTheme.colorScheme.onSurface, enabled)
+                    // The tap detector below is invisible to a screen reader; this says the row is a button.
+                    .then(
+                        if (onClick == null) Modifier else Modifier.semantics(mergeDescendants = true) {
+                            role = if (selected != null) Role.RadioButton else Role.Button
+                            if (selected != null) this.selected = selected
+                            if (!enabled) disabled()
+                            this.onClick { if (currentEnabled) currentOnClick?.invoke(); true }
+                        }
+                    )
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {

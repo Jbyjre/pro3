@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +22,7 @@ import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Live state emitted while streaming audio to Google Gemini Transcribe Live 1 (`gemini-transcribe-live-1`).
@@ -79,7 +81,9 @@ class GeminiLiveTranscribeClient(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
-    private val pendingPreSetupAudio = ArrayDeque<ByteArray>()
+    private val sendLock = Any()
+    private val pendingAudio = ArrayDeque<ByteArray>()
+    private val sentencesAfterStop = AtomicInteger(0)
     private val stopping = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
 
@@ -101,22 +105,15 @@ class GeminiLiveTranscribeClient(
         connectInternal(handle = null)
     }
 
-    /** Queues or immediately streams one 100 ms 16 kHz mono PCM frame. Never sends before `setupComplete`. */
+    /** Queues one 100 ms 16 kHz mono PCM frame and sends whatever is due. Never sends before `setupComplete`. */
     fun sendPcmChunk(pcm16Le: ByteArray) {
         if (closed.get() || stopping.get() || pcm16Le.isEmpty()) return
-        val activeWs: FlowWebSocket?
         synchronized(lock) {
-            if (!setupReady || ws == null) {
-                // Keep up to 6 seconds (~60 chunks) while WebSocket handshake completes so first words are never clipped.
-                while (pendingPreSetupAudio.size >= MAX_PRE_SETUP_CHUNKS) {
-                    pendingPreSetupAudio.pollFirst()
-                }
-                pendingPreSetupAudio.addLast(pcm16Le)
-                return
-            }
-            activeWs = ws
+            // Hold up to 30 seconds while the connection opens, so a slow network never eats the first words.
+            while (pendingAudio.size >= MAX_PENDING_CHUNKS) pendingAudio.pollFirst()
+            pendingAudio.addLast(pcm16Le)
         }
-        activeWs?.sendText(buildRealtimeAudioJson(pcm16Le))
+        sendPendingInOrder()
     }
 
     /**
@@ -131,23 +128,44 @@ class GeminiLiveTranscribeClient(
         if (!setupReady) {
             withTimeoutOrNull(2_500L) { setupDeferred.await() }
         }
-        flushPendingAudioLocked()
+        sendPendingInOrder()
         if (setupReady) {
             val quietTail = ByteArray(AudioFormatSpec.CHUNK_BYTES * 6)
             ws?.sendText(buildRealtimeAudioJson(quietTail))
         }
         ws?.sendText(buildAudioStreamEndJson())
-        withTimeoutOrNull(finalizeTimeoutMs) { finalCommitDeferred.await() }
+        awaitLastSentence(finalizeTimeoutMs)
         val result = currentBestTranscript()
         close()
         return result
+    }
+
+    /**
+     * The first sentence finished after Stop is often not the last one, so this waits until the
+     * service says the turn is over or nothing more has arrived for a moment.
+     */
+    private suspend fun awaitLastSentence(timeoutMs: Long) {
+        var waited = 0L
+        var quiet = 0L
+        var seen = 0
+        while (waited < timeoutMs && !finalCommitDeferred.isCompleted) {
+            val finished = sentencesAfterStop.get()
+            if (finished != seen) {
+                seen = finished
+                quiet = 0L
+            }
+            if (finished > 0 && quiet >= SETTLE_MS && _updates.value.interimText.isBlank()) return
+            delay(SETTLE_STEP_MS)
+            waited += SETTLE_STEP_MS
+            quiet += SETTLE_STEP_MS
+        }
     }
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         val socket = synchronized(lock) {
             setupReady = false
-            pendingPreSetupAudio.clear()
+            pendingAudio.clear()
             ws.also { ws = null }
         }
         runCatching { socket?.close(1000, "done") }
@@ -230,7 +248,7 @@ class GeminiLiveTranscribeClient(
             }
             if (!setupDeferred.isCompleted) setupDeferred.complete(true)
             _updates.value = _updates.value.copy(setupComplete = true, reconnecting = false)
-            flushPendingAudioLocked()
+            sendPendingInOrder()
             return
         }
 
@@ -281,7 +299,8 @@ class GeminiLiveTranscribeClient(
 
                 val turnDone = serverContent.optBoolean("turnComplete", false) ||
                     serverContent.optBoolean("turn_complete", false)
-                if (stopping.get() && !finalCommitDeferred.isCompleted && (turnDone || finalObj != null)) {
+                if (stopping.get() && finalObj != null) sentencesAfterStop.incrementAndGet()
+                if (stopping.get() && !finalCommitDeferred.isCompleted && turnDone) {
                     val finalized = verbatimSegments.joinToString(" ").trim()
                     val best = when {
                         finalized.isNotBlank() && nextInterim.isNotBlank() && !finalized.lowercase().endsWith(nextInterim.lowercase()) ->
@@ -302,25 +321,35 @@ class GeminiLiveTranscribeClient(
         }
     }
 
-    private fun flushPendingAudioLocked() {
-        val frames = mutableListOf<ByteArray>()
-        val activeWs: FlowWebSocket?
-        synchronized(lock) {
-            if (!setupReady) return
-            activeWs = ws
-            while (pendingPreSetupAudio.isNotEmpty()) {
-                frames.add(pendingPreSetupAudio.removeFirst())
-            }
-        }
-        if (activeWs != null) {
-            for (chunk in frames) {
-                activeWs.sendText(buildRealtimeAudioJson(chunk))
+    /**
+     * Every frame goes through this one queue. Sending new frames directly while an older batch was
+     * still going out let them overtake it, and the service then heard the opening words scrambled.
+     */
+    private fun sendPendingInOrder() {
+        synchronized(sendLock) {
+            while (true) {
+                val socket: FlowWebSocket
+                val frame: ByteArray
+                synchronized(lock) {
+                    socket = ws ?: return
+                    if (!setupReady) return
+                    frame = pendingAudio.pollFirst() ?: return
+                }
+                if (!socket.sendText(buildRealtimeAudioJson(frame))) {
+                    // The connection just dropped: keep the frame for the reconnect.
+                    synchronized(lock) { pendingAudio.addFirst(frame) }
+                    return
+                }
             }
         }
     }
 
     companion object {
-        private const val MAX_PRE_SETUP_CHUNKS = 60
+        private const val MAX_PENDING_CHUNKS = 300
+        private const val SETTLE_STEP_MS = 40L
+
+        /** After Stop, this long without another finished sentence means the last one has arrived. */
+        private const val SETTLE_MS = 720L
         const val DEFAULT_FINALIZE_TIMEOUT_MS = 6_000L
 
         /** Resolves BCP-47 language hint list for Live sessions (sends `["en-US"]` when `en`). */

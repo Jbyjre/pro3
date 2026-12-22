@@ -1220,6 +1220,7 @@ fun FlowMinimalWhisperBar(
             }
             val label = when {
                 state.isActiveRecording && showWordTicker && state.liveTickerWords.isNotBlank() -> state.liveTickerWords
+                state.phase == me.kavishdevar.librepods.flow.dictation.controller.FlowPhase.STARTING -> "Starting…"
                 state.isActiveRecording -> "Listening · ${formatElapsed(state.elapsedMs)}"
                 state.phase == FlowPhase.POLISHING -> "Cleaning..."
                 state.phase == FlowPhase.READY_TO_PASTE -> "Tap to paste"

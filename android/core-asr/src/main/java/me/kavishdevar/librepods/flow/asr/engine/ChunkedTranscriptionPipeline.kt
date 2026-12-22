@@ -134,7 +134,7 @@ object OverlapTranscriptStitcher {
     }
 
     private fun normalize(word: String): String =
-        word.lowercase().replace(Regex("[^a-z0-9']"), "")
+        word.lowercase().replace(Regex("[^\\p{L}\\p{N}']"), "")
 }
 
 /**

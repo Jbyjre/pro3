@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,12 +35,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -51,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -151,7 +154,7 @@ fun FlowKeyVaultSheet(
             }
 
             // 1-tap Cohere Developer Platform quick setup card
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -221,7 +224,7 @@ fun FlowKeyVaultSheet(
             }
 
             // Google AI Studio 6-Key summary & bulk quick button
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -274,7 +277,7 @@ fun FlowKeyVaultSheet(
             }
 
             // Verified Dec 2026 Rate Limits & Live Usage card
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -313,7 +316,7 @@ fun FlowKeyVaultSheet(
             }
 
             // Stored keys list with live Test All button
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -419,7 +422,7 @@ fun FlowKeyVaultSheet(
 
             // Add / Bulk-Import key form
             if (showAddForm) {
-                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -442,7 +445,9 @@ fun FlowKeyVaultSheet(
                         }
 
                         if (bulkMode) {
-                            OutlinedTextField(
+                            TextField(
+                                shape = FlowFieldShape,
+                                colors = flowFieldColors(),
                                 value = bulkText,
                                 onValueChange = { bulkText = it },
                                 label = { Text("Paste ${vendor.displayName} keys (one per line)") },
@@ -456,14 +461,18 @@ fun FlowKeyVaultSheet(
                                 color = palette.secondary,
                             )
                         } else {
-                            OutlinedTextField(
+                            TextField(
+                                shape = FlowFieldShape,
+                                colors = flowFieldColors(),
                                 value = label,
                                 onValueChange = { label = it },
                                 label = { Text("Profile label (optional)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedTextField(
+                            TextField(
+                                shape = FlowFieldShape,
+                                colors = flowFieldColors(),
                                 value = secret,
                                 onValueChange = { secret = it },
                                 label = { Text("API key (${vendor.keyPrefixHint})") },
@@ -472,7 +481,9 @@ fun FlowKeyVaultSheet(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             if (vendor == ApiVendor.OPENAI_COMPATIBLE) {
-                                OutlinedTextField(
+                                TextField(
+                                    shape = FlowFieldShape,
+                                    colors = flowFieldColors(),
                                     value = customBaseUrl,
                                     onValueChange = { customBaseUrl = it },
                                     label = { Text("Custom Base URL (optional)") },
@@ -491,7 +502,7 @@ fun FlowKeyVaultSheet(
                                 Text("Paid tier / Cloud credits", color = palette.ink, style = MaterialTheme.typography.labelLarge)
                                 Text("Non-training billing badge", color = palette.secondary, style = MaterialTheme.typography.bodySmall)
                             }
-                            Switch(checked = paidTier, onCheckedChange = { paidTier = it })
+                            LocalFlowAppParts.current.switch(paidTier) { paidTier = it }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -505,7 +516,7 @@ fun FlowKeyVaultSheet(
                                 }
                                 Text("Disables Gemini server-side session resumption cache", color = palette.secondary, style = MaterialTheme.typography.bodySmall)
                             }
-                            Switch(checked = zdrEnabled, onCheckedChange = { zdrEnabled = it })
+                            LocalFlowAppParts.current.switch(zdrEnabled) { zdrEnabled = it }
                         }
                         Button(
                             onClick = {
@@ -561,7 +572,7 @@ fun FlowKeyVaultSheet(
             }
 
             // Key selection strategy picker
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Multi-key strategy", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     KeyPolicy.entries.forEach { policy ->
@@ -589,7 +600,7 @@ fun FlowKeyVaultSheet(
 
             // Per-capability binding panel
             if (snap.policy == KeyPolicy.PER_CAPABILITY && snap.keys.isNotEmpty()) {
-                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Per-capability key binding", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         KeyCapability.entries.forEach { cap ->
@@ -624,15 +635,14 @@ internal fun FilterPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) palette.accentSoft else palette.surfaceElevated)
-            .border(1.dp, if (selected) palette.accent else palette.line, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) lerp(palette.accent, Color.Black, 0.14f) else palette.ink.copy(alpha = 0.07f))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         Text(
             text = text,
-            color = if (selected) palette.accent else palette.ink,
+            color = if (selected) Color.White else palette.ink,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
         )

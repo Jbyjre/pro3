@@ -23,6 +23,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.Wallpapers.GREEN_DOMINATED_EXAMPLE
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.currentRecomposeScope
 import me.kavishdevar.librepods.presentation.theme.DesignSystem
 import me.kavishdevar.librepods.presentation.theme.LibrePodsTheme
 import me.kavishdevar.librepods.presentation.theme.LocalDesignSystem
@@ -35,8 +36,13 @@ fun StyledList(
     description: String? = null,
     content: @Composable StyledListScope.() -> Unit
 ) {
-    val scope = StyledListScope()
+    // Running `content` collects the rows. Compose can later re-run it on its own (something it
+    // reads changed); those rows arrive after the card is drawn, so redraw the whole list then,
+    // or a row that appears or disappears would never show.
+    val list = currentRecomposeScope
+    val scope = StyledListScope(onLateRow = { list.invalidate() })
     scope.content()
+    scope.collected = true
 
     val m3eEnabled = LocalDesignSystem.current == DesignSystem.Material
 
@@ -92,14 +98,15 @@ fun StyledList(
     }
 }
 
-class StyledListScope {
+class StyledListScope(private val onLateRow: () -> Unit = {}) {
+    internal var collected = false
     internal val items =
         mutableListOf<@Composable (Int, Int) -> Unit>()
 
     fun item(
         content: @Composable (index: Int, count: Int) -> Unit
     ) {
-        items += content
+        if (collected) onLateRow() else items += content
     }
 }
 

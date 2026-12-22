@@ -105,10 +105,10 @@ fun FlowAppearanceSheet(
             // Live animated preview card
             Surface(
                 color = palette.surface,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(0.8.dp, palette.line.copy(alpha = 0.65f), RoundedCornerShape(24.dp)),
+                    .border(0.8.dp, palette.line.copy(alpha = 0.65f), RoundedCornerShape(28.dp)),
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -151,7 +151,7 @@ fun FlowAppearanceSheet(
             }
 
             // Floating popup UI selector
-            Surface(color = palette.surface, shape = RoundedCornerShape(24.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Popup style", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     FloatingUiStyle.entries.forEach { style ->
@@ -167,7 +167,7 @@ fun FlowAppearanceSheet(
             }
 
             // Popup size selector
-            Surface(color = palette.surface, shape = RoundedCornerShape(24.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Popup size", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,7 +184,7 @@ fun FlowAppearanceSheet(
             }
 
             // Smart floating & snooze behaviors
-            Surface(color = palette.surface, shape = RoundedCornerShape(24.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Smart popup behavior", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     AppearanceToggleRow(
@@ -247,7 +247,7 @@ fun FlowAppearanceSheet(
             }
 
             // Flow tab studio style selector
-            Surface(color = palette.surface, shape = RoundedCornerShape(24.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Flow tab layout", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     FlowStudioStyle.entries.forEach { style ->
@@ -359,6 +359,6 @@ private fun AppearanceToggleRow(
             Text(title, color = palette.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.secondary, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        LocalFlowAppParts.current.switch(checked, onCheckedChange)
     }
 }

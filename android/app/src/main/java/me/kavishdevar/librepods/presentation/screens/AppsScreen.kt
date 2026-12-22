@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -170,7 +171,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
 
     Column(Modifier.fillMaxSize().background(colors.background).imePadding()) {
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp),
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = topPadding, bottom = 20.dp),
         ) {
             item(key = "instructions") {
@@ -191,7 +192,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                     trailingIcon = { if (query.text.isNotEmpty()) IconButton(onClick = { query.clearText() }) {
                         Icon(Icons.Default.Close, "Clear search", tint = colors.ink)
                     } },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(50),
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface,
                         focusedTextColor = colors.ink, unfocusedTextColor = colors.ink,
@@ -207,8 +208,9 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                         FilterChip(
                             selected = filterKey == key, onClick = { filterKey = key },
                             shape = RoundedCornerShape(50), label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp),
+                            border = null,
                             colors = FilterChipDefaults.filterChipColors(containerColor = colors.surface, labelColor = colors.ink,
-                                selectedContainerColor = colors.ink, selectedLabelColor = colors.surface),
+                                selectedContainerColor = lerp(colors.accent, Color.Black, 0.14f), selectedLabelColor = Color.White),
                         )
                     }
                     for (cat in presentCategories) {
@@ -217,8 +219,9 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                             selected = active,
                             onClick = { filterKey = if (active) "all" else cat.name },
                             shape = RoundedCornerShape(50), label = { Text(cat.label) }, modifier = Modifier.heightIn(min = 48.dp),
+                            border = null,
                             colors = FilterChipDefaults.filterChipColors(containerColor = colors.surface, labelColor = colors.ink,
-                                selectedContainerColor = colors.ink, selectedLabelColor = colors.surface),
+                                selectedContainerColor = lerp(colors.accent, Color.Black, 0.14f), selectedLabelColor = Color.White),
                         )
                     }
                 }
@@ -261,8 +264,8 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                 val on = app.pkg in selected
                 val fill by animateColorAsState(if (on) colors.ink.copy(alpha = 0.055f) else Color.Transparent,
                     tween(if (reduced) 0 else 160), label = "Chosen app")
-                val first = if (index == 0) 22.dp else 0.dp
-                val last = if (index == shown.lastIndex) 22.dp else 0.dp
+                val first = if (index == 0) 28.dp else 0.dp
+                val last = if (index == shown.lastIndex) 28.dp else 0.dp
                 val movement = if (reduced) Modifier else Modifier.animateItem(
                     fadeInSpec = tween(160), placementSpec = tween(180), fadeOutSpec = tween(120))
                 Column(movement.fillMaxWidth()
@@ -290,7 +293,7 @@ fun AppsScreen(preset: List<AppEntry>? = null, onDone: () -> Unit = {}) {
                                 }
                             }
                             Checkbox(checked = on, onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(checkedColor = colors.ink, checkmarkColor = colors.surface, uncheckedColor = colors.secondary))
+                                colors = CheckboxDefaults.colors(checkedColor = colors.accent, checkmarkColor = Color.White, uncheckedColor = colors.secondary))
                         }
                         // A chosen app can have its own rule: how strict, how long, and optional words.
                         if (on) IconButton(onClick = { editing = app }, modifier = Modifier.size(48.dp)) {

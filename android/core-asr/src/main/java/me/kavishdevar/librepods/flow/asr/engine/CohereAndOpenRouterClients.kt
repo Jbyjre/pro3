@@ -290,11 +290,12 @@ class CohereChatPolishClient(
         key: ApiKeyEntry,
         model: CohereTextModel = CohereTextModel.COMMAND_R7B_LIGHT,
         fromChunkedStream: Boolean = false,
+        systemPromptOverride: String? = null,
     ): CloudCallResult {
-        if (rawTranscript.isBlank() || persona == DictationPersona.VERBATIM) {
+        if (rawTranscript.isBlank() || (persona == DictationPersona.VERBATIM && systemPromptOverride == null)) {
             return CloudCallResult.Success(rawTranscript.trim(), EngineTag.COHERE_POLISH, key.label)
         }
-        val systemPrompt = ContextPromptBuilder.buildSystemPrompt(
+        val systemPrompt = systemPromptOverride ?: ContextPromptBuilder.buildSystemPrompt(
             persona = persona,
             targetAppName = targetAppName,
             customVocabulary = customVocabulary,
@@ -366,7 +367,7 @@ class CohereChatPolishClient(
                 }
                 if (sb.isNotEmpty()) return sb.toString().trim()
             }
-            GroqAndOpenAiClient.parseOpenAiChoiceText(rawJson)
+            PolishAndOpenAiClient.parseOpenAiChoiceText(rawJson)
         }.getOrDefault("")
     }
 }

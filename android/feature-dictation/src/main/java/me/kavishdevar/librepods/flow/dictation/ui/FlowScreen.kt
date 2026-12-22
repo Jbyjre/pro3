@@ -1,5 +1,8 @@
 package me.kavishdevar.librepods.flow.dictation.ui
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -129,12 +132,11 @@ private enum class HistorySort(val label: String) {
 /**
  * Primary **Flow** tab screen hosted inside `pro`'s bottom navigation bar.
  *
- * Visually aligned 1:1 with the AirPods and Phone tabs:
- * - Calm `16.dp` horizontal margins on `MaterialTheme.colorScheme.surfaceContainer`
- * - Top centered status dot & concise readiness line (no duplicate giant title beneath the Liquid Glass header)
- * - `32.dp` Liquid Glass studio hero adapting across [FlowStudioStyle.APPLE_GLASS], [FlowStudioStyle.COMPACT_PRO], and [FlowStudioStyle.FOCUS_MINIMAL]
- * - Grouped `28.dp` iOS-style settings list with colored icon tiles and hairline inset dividers
- * - Searchable Recent Dictations & Recovery drawer with audio replay, 6-target Re-transcribe, Re-polish, Alternate compare, and Clear all
+ * Drawn like the AirPods tab: 16 dp margins, 28 dp cards, small bold section names, and glass only on
+ * things you press. From the top: the Speak button, a bold line saying what is happening, a dot with
+ * what is missing (tap it to fix it), where it listens, the settings rows, and past dictations with
+ * replay, re-transcribe, re-clean, compare and delete. Icons, selector, switch and arrow come from the
+ * app through [LocalFlowAppParts].
  */
 @Composable
 fun FlowScreen(
@@ -267,38 +269,6 @@ fun FlowScreen(
     ) {
         Spacer(Modifier.height(topBarSpace))
 
-        // Calm centered status indicator matching AirPods/Phone aesthetic
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
-                .then(
-                    if (readinessAction != null) Modifier.clickable(role = Role.Button, onClick = readinessAction)
-                    else Modifier
-                )
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(readinessDot))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = readinessMessage,
-                color = palette.ink.copy(alpha = 0.84f),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (readinessAction != null) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = palette.secondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-
         // Snoozed quick-popup resume banner
         val nowMs = System.currentTimeMillis()
         if (snoozeUntilMs > nowMs) {
@@ -325,7 +295,7 @@ fun FlowScreen(
 
         val latestReadableSession = remember(sessions) { sessions.firstOrNull { it.bestText.isNotBlank() } }
 
-        // 32.dp Liquid Glass studio hero adapting to the chosen FlowStudioStyle
+        // The studio hero, adapting to the chosen FlowStudioStyle
         FlowStudioHero(
             studioStyle = settings.studioStyle,
             uiState = uiState,
@@ -334,12 +304,47 @@ fun FlowScreen(
             showWordTicker = settings.showLiveWordTicker,
             speechLabel = settings.speechProvider.shortLabel,
             polishLabel = settings.polishBrain.shortLabel,
-            chunkSecondsLabel = if (settings.chunkedQueueEnabled) "${settings.chunkCadenceMs / 1000}s queue" else "Single pass",
+            styleLabel = settings.writingStyle.label.substringBefore(" ("),
             palette = palette,
             reduceMotion = reduceMotion,
             reduceTransparency = reduceTransparency,
             onToggleRecord = onToggleRecord,
             onCancel = { FlowDictationService.cancel(context) },
+            status = {
+                // The dot line, as on the AirPods tab: under the bold line, tappable when it needs you.
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .then(
+                            if (readinessAction != null) Modifier.clickable(role = Role.Button, onClick = readinessAction)
+                            else Modifier
+                        )
+                        .heightIn(min = if (readinessAction != null) 48.dp else 28.dp)
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(readinessDot))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = readinessMessage,
+                        color = palette.secondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (readinessAction != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = palette.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            },
             onSelectMode = { mode ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 hub.settingsStore.update { it.copy(executionMode = mode) }
@@ -356,18 +361,15 @@ fun FlowScreen(
             },
         )
 
-        // Grouped 28.dp iOS-style settings list matching AirPods & Phone tabs
+        // The settings list, built like the AirPods tab's cards
         Surface(
             color = palette.surface,
             shape = RoundedCornerShape(28.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 FlowGroupedRow(
-                    icon = Icons.Filled.Lock,
-                    iconBg = Color(0xFF34C759),
+                    kind = FlowRowKind.KEYS,
                     title = "Key Vault",
                     summary = keySummary,
                     badge = if (hasAnyKey) "${enabledKeys.size}" else "Setup",
@@ -377,8 +379,7 @@ fun FlowScreen(
                 )
                 FlowRowDivider(palette)
                 FlowGroupedRow(
-                    icon = Icons.Filled.Build,
-                    iconBg = Color(0xFF007AFF),
+                    kind = FlowRowKind.MODELS,
                     title = "Models, Speed & Vocabulary",
                     summary = "${settings.speechProvider.shortLabel} · ${settings.polishBrain.shortLabel} · ${settings.customVocabulary.size} terms",
                     palette = palette,
@@ -386,8 +387,7 @@ fun FlowScreen(
                 )
                 FlowRowDivider(palette)
                 FlowGroupedRow(
-                    icon = Icons.Filled.Star,
-                    iconBg = Color(0xFFAF52DE),
+                    kind = FlowRowKind.OFFLINE_MODEL,
                     title = "On-Device Cohere Nano",
                     summary = if (installedModelsCount > 0) "Installed · offline ready" else "284 MB download · runs locally",
                     badge = if (installedModelsCount > 0) "Ready" else "Offline",
@@ -397,8 +397,7 @@ fun FlowScreen(
                 )
                 FlowRowDivider(palette)
                 FlowGroupedRow(
-                    icon = Icons.Filled.Settings,
-                    iconBg = Color(0xFFFF9500),
+                    kind = FlowRowKind.LOOK,
                     title = "Appearance & Floating UI",
                     summary = "${settings.studioStyle.label} · ${settings.floatingUiStyle.label}",
                     palette = palette,
@@ -408,8 +407,7 @@ fun FlowScreen(
                 val popupPart = if (settings.showQuickBubbleOnTextFocus) "Auto-popup on typing" else "Auto-popup off"
                 val volPart = if (settings.volumeShortcutMode == VolumeShortcutMode.OFF) "Volume keys off" else settings.volumeShortcutMode.label
                 FlowGroupedRow(
-                    icon = Icons.Filled.Info,
-                    iconBg = Color(0xFF5856D6),
+                    kind = FlowRowKind.SHORTCUTS,
                     title = "Shortcuts & Permissions",
                     summary = "$popupPart · $volPart",
                     palette = palette,
@@ -417,8 +415,7 @@ fun FlowScreen(
                 )
                 FlowRowDivider(palette)
                 FlowGroupedRow(
-                    icon = Icons.AutoMirrored.Filled.List,
-                    iconBg = Color(0xFF32ADE6),
+                    kind = FlowRowKind.INSIGHTS,
                     title = "Insights & Usage",
                     summary = if (insights.totalSessions > 0) {
                         "${"%,d".format(insights.totalWords)} words · ${insights.totalSessions} ${if (insights.totalSessions == 1) "dictation" else "dictations"}"
@@ -446,9 +443,10 @@ fun FlowScreen(
                 ) {
                     Text(
                         "Recent Dictations",
-                        color = palette.ink,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink.copy(alpha = 0.6f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 12.dp).semantics { heading() },
                     )
                     if (needsRecoveryCount > 0) {
                         MiniBadge(
@@ -479,24 +477,19 @@ fun FlowScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(50),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.surface,
+                        unfocusedContainerColor = palette.surface,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HistoryFilter.entries.forEach { f ->
-                    FilterPill(
-                        text = f.label,
-                        selected = historyFilter == f,
-                        palette = palette,
-                        onClick = { historyFilter = f },
-                    )
-                }
-            }
+            val filters = HistoryFilter.entries
+            LocalFlowAppParts.current.selector(filters.map { it.label }, filters.indexOf(historyFilter)) { historyFilter = filters[it] }
 
             if (sessions.isNotEmpty()) {
                 Row(
@@ -518,9 +511,7 @@ fun FlowScreen(
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
@@ -533,7 +524,7 @@ fun FlowScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Every dictation saves locally before it hits the network, so you can replay, swipe to delete, or re-transcribe with Cohere, Gemini, Groq, or on-device Nano anytime.",
+                            text = "Every dictation saves locally before it hits the network, so you can replay, swipe to delete, or re-transcribe with Cohere, Gemini, or on-device Nano anytime.",
                             color = palette.secondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -775,7 +766,8 @@ private fun FlowStudioHero(
     showWordTicker: Boolean,
     speechLabel: String,
     polishLabel: String,
-    chunkSecondsLabel: String,
+    styleLabel: String,
+    status: @Composable () -> Unit,
     palette: FlowPalette,
     reduceMotion: Boolean,
     reduceTransparency: Boolean,
@@ -803,14 +795,13 @@ private fun FlowStudioHero(
     )
 
     val heroBackdrop = rememberLayerBackdrop()
-    val heroShape = RoundedCornerShape(32.dp)
     val compact = studioStyle == FlowStudioStyle.COMPACT_PRO
     val minimal = studioStyle == FlowStudioStyle.FOCUS_MINIMAL
-    val verticalPad = if (compact) 16.dp else 22.dp
+    val verticalPad = if (compact) 4.dp else 16.dp
     val orbSize = when {
-        compact -> 64.dp
-        minimal -> 84.dp
-        else -> 76.dp
+        compact -> 72.dp
+        minimal -> 104.dp
+        else -> 96.dp
     }
     val waveformHeight = when {
         compact -> 36.dp
@@ -818,321 +809,218 @@ private fun FlowStudioHero(
         else -> 46.dp
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(heroShape)
-            .border(
-                width = 0.85.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        if (active) stageAccent.copy(alpha = 0.70f) else Color.White.copy(alpha = if (palette.dark) 0.34f else 0.90f),
-                        palette.line.copy(alpha = if (palette.dark) 0.25f else 0.35f),
-                    )
-                ),
-                shape = heroShape,
-            ),
+    // No boxed card: like the AirPods picture, the microphone sits straight on the page, with its
+    // state in bold under it, the status dot, then the mode selector.
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = verticalPad),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
     ) {
-        // Real studio gradient canvas recorded as the refraction backdrop layer for Kyant Liquid Glass controls.
-        Canvas(
-            modifier = Modifier
-                .matchParentSize()
-                .layerBackdrop(heroBackdrop),
-        ) {
-            drawFlowStudioBackdrop(palette.dark, stageAccent)
-        }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // A soft glow behind the button: something for its glass to bend.
+            Canvas(Modifier.matchParentSize().layerBackdrop(heroBackdrop)) {
+                drawFlowGlow(palette.dark, stageAccent, active)
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
+            ) {
+                FlowHeroWaveform(
+                    bars = uiState.waveform.bars,
+                    isActive = active,
+                    accent = stageAccent,
+                    idleColor = palette.line.copy(alpha = if (palette.dark) 0.8f else 0.75f),
+                    reduceMotion = reduceMotion,
+                    modifier = Modifier.fillMaxWidth().height(waveformHeight).padding(horizontal = 24.dp),
+                )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = verticalPad),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
-        ) {
-            if (!minimal) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .flowBackdropGlass(
-                            backdrop = heroBackdrop,
-                            dark = palette.dark,
-                            solid = reduceTransparency,
-                            shape = RoundedCornerShape(50),
-                            tier = FlowGlassTier.Inline,
-                            tint = if (reduceTransparency) {
-                                if (palette.dark) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
-                            } else {
-                                if (palette.dark) Color(0xFF181A20).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.56f)
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // Live 5–6 spoken word feedback strip while recording
+                if (active && showWordTicker && !uiState.liveTickerTemporarilyHidden && uiState.liveTickerWords.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .flowBackdropGlass(
+                                backdrop = heroBackdrop,
+                                dark = palette.dark,
+                                solid = reduceTransparency,
+                                shape = RoundedCornerShape(50),
+                                tier = FlowGlassTier.Inline,
+                                tint = stageAccent.copy(alpha = if (reduceTransparency) 0.24f else 0.16f),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        if (mode == ExecutionMode.LOCAL_ONLY) {
-                            Icon(Icons.Filled.Lock, contentDescription = null, tint = palette.privacyGreen, modifier = Modifier.size(13.dp))
-                        }
                         Text(
-                            text = "$targetAppLabel · ${uiState.activePersona.shortLabel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.secondary,
+                            text = uiState.liveTickerWords,
+                            color = stageAccent,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = when {
-                            active -> formatElapsed(uiState.elapsedMs)
-                            uiState.phase == FlowPhase.POLISHING -> "Cleaning"
-                            else -> chunkSecondsLabel
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (active) stageAccent else palette.secondary,
-                    )
                 }
-            }
 
-            if (!minimal) {
-                Text(
-                    text = "Zero-loss voice to text across every app.",
-                    color = palette.secondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                )
-            } else {
-                // Keep text present in semantics/tree for consistency across styles
-                Text(
-                    text = "Zero-loss voice to text across every app.",
-                    color = palette.secondary.copy(alpha = 0.75f),
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            FlowHeroWaveform(
-                bars = uiState.waveform.bars,
-                isActive = active,
-                accent = stageAccent,
-                idleColor = palette.line.copy(alpha = if (palette.dark) 0.55f else 0.75f),
-                reduceMotion = reduceMotion,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(waveformHeight)
-                    .padding(horizontal = 8.dp),
-            )
-
-            // Live 5–6 spoken word feedback strip while recording
-            if (active && showWordTicker && !uiState.liveTickerTemporarilyHidden && uiState.liveTickerWords.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .flowBackdropGlass(
-                            backdrop = heroBackdrop,
-                            dark = palette.dark,
-                            solid = reduceTransparency,
-                            shape = RoundedCornerShape(18.dp),
-                            tier = FlowGlassTier.Inline,
-                            tint = stageAccent.copy(alpha = if (reduceTransparency) 0.24f else 0.16f),
-                        )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                // Floating Liquid Glass Speak/Stop orb
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    Text(
-                        text = uiState.liveTickerWords,
-                        color = stageAccent,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        textAlign = TextAlign.Center,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // Floating Liquid Glass Speak/Stop orb
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                if (active) {
-                    IconButton(
-                        onClick = onCancel,
+                    if (active) {
+                        IconButton(
+                            onClick = onCancel,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .flowBackdropGlass(
+                                    backdrop = heroBackdrop,
+                                    dark = palette.dark,
+                                    solid = reduceTransparency,
+                                    shape = CircleShape,
+                                    tier = FlowGlassTier.Inline,
+                                )
+                                .clip(CircleShape),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel recording", tint = palette.secondary)
+                        }
+                    }
+                    Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(orbSize)
+                            .scale(if (reduceMotion) 1f else orbScale)
                             .flowBackdropGlass(
                                 backdrop = heroBackdrop,
                                 dark = palette.dark,
                                 solid = reduceTransparency,
                                 shape = CircleShape,
-                                tier = FlowGlassTier.Inline,
+                                tier = FlowGlassTier.Floating,
+                                tint = stageAccent.copy(alpha = if (reduceTransparency) 1f else 0.86f),
                             )
-                            .clip(CircleShape),
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Cancel recording", tint = palette.secondary)
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(orbSize)
-                        .scale(if (reduceMotion) 1f else orbScale)
-                        .flowBackdropGlass(
-                            backdrop = heroBackdrop,
-                            dark = palette.dark,
-                            solid = reduceTransparency,
-                            shape = CircleShape,
-                            tier = FlowGlassTier.Floating,
-                            tint = stageAccent.copy(alpha = if (reduceTransparency) 1f else 0.78f),
-                        )
-                        .clip(CircleShape)
-                        .semantics { contentDescription = if (active) "Finish dictation" else "Start Flow dictation" }
-                        .clickable(role = Role.Button, onClick = onToggleRecord),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val orbInk = if (palette.dark) Color(0xFF0A0C10) else Color.White
-                    if (active) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(orbInk)
-                        )
-                    } else {
-                        Text(
-                            text = "Speak",
-                            color = orbInk,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                if (active) {
-                    Spacer(Modifier.width(44.dp))
-                }
-            }
-
-            if (compact && !active) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MiniBadge(speechLabel, palette.accent, palette.accentSoft)
-                    MiniBadge(polishLabel, palette.polishViolet, palette.polishViolet.copy(alpha = 0.14f))
-                }
-            }
-
-            // Live transcript preview tray (concentric 16.dp inside 32.dp hero with 16.dp padding)
-            val preview = uiState.livePreview.ifBlank { uiState.lastDeliveredText }
-            AnimatedVisibility(visible = preview.isNotBlank() || !uiState.statusMessage.isNullOrBlank()) {
-                val trayAction = onOpenLatestReader ?: onCopyLatest
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .flowBackdropGlass(
-                            backdrop = heroBackdrop,
-                            dark = palette.dark,
-                            solid = reduceTransparency,
-                            shape = RoundedCornerShape(16.dp),
-                            tier = FlowGlassTier.Inline,
-                            tint = if (reduceTransparency) {
-                                palette.surfaceElevated
-                            } else {
-                                if (palette.dark) Color(0xFF1C1D24).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.68f)
-                            },
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = preview.isNotBlank(), onClick = trayAction)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (preview.isNotBlank()) {
-                        Text(
-                            text = preview,
-                            color = palette.ink,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = uiState.statusMessage
-                                ?: if (active && uiState.waveform.isWhisperDetected) "Whisper picked up clearly"
-                                else if (onOpenLatestReader != null) "Tap to read full"
-                                else "Tap to copy transcript",
-                            color = palette.secondary,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        uiState.winningEngine?.let { eng ->
-                            MiniBadge(eng.label, palette.accent, palette.accentSoft)
-                        }
-                    }
-                }
-            }
-
-            // Liquid Glass segmented capsule: Cloud / Local / Race
-            val capsuleSelected = if (palette.dark) Color(0xFF3A3A3C).copy(alpha = if (reduceTransparency) 1f else 0.88f)
-            else Color.White.copy(alpha = if (reduceTransparency) 1f else 0.92f)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .flowBackdropGlass(
-                        backdrop = heroBackdrop,
-                        dark = palette.dark,
-                        solid = reduceTransparency,
-                        shape = RoundedCornerShape(50),
-                        tier = FlowGlassTier.Inline,
-                        tint = if (reduceTransparency) {
-                            if (palette.dark) Color(0xFF1C1C1E) else palette.surfaceElevated
-                        } else {
-                            if (palette.dark) Color(0xFF16171C).copy(alpha = 0.48f) else Color.White.copy(alpha = 0.46f)
-                        },
-                    )
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ExecutionMode.entries.forEach { option ->
-                    val on = mode == option
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (on) capsuleSelected else Color.Transparent)
-                            .then(
-                                if (on) Modifier.border(
-                                    0.6.dp,
-                                    Color.White.copy(alpha = if (palette.dark) 0.24f else 0.85f),
-                                    RoundedCornerShape(50),
-                                ) else Modifier
-                            )
-                            .clickable { onSelectMode(option) }
-                            .padding(vertical = 8.dp),
+                            .clip(CircleShape)
+                            .semantics { contentDescription = if (active) "Finish dictation" else "Start Flow dictation" }
+                            .clickable(role = Role.Button, onClick = onToggleRecord),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = option.shortLabel,
-                            color = if (on) palette.ink else palette.secondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                        )
+                        if (active) {
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(7.dp)).background(Color.White))
+                        } else {
+                            Text(text = "Speak", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (active) {
+                        Spacer(Modifier.width(48.dp))
                     }
                 }
             }
         }
+
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = when {
+                    uiState.phase == FlowPhase.STARTING -> "Starting…"
+                    active -> "Listening · ${formatElapsed(uiState.elapsedMs)}"
+                    uiState.phase == FlowPhase.POLISHING -> "Cleaning up…"
+                    else -> "Talk, and it types in any app."
+                },
+                color = palette.ink,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            if (active || uiState.phase == FlowPhase.POLISHING) {
+                Text(
+                    text = "$targetAppLabel · $styleLabel",
+                    color = palette.secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            status()
+        }
+
+        if (compact && !active) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                MiniBadge(speechLabel, palette.accent, palette.accentSoft)
+                MiniBadge(polishLabel, palette.polishViolet, palette.polishViolet.copy(alpha = 0.14f))
+            }
+        }
+
+        // Live transcript preview: a plain card, like every other box of content.
+        val preview = uiState.livePreview.ifBlank { uiState.lastDeliveredText }
+        AnimatedVisibility(visible = preview.isNotBlank() || !uiState.statusMessage.isNullOrBlank()) {
+            val trayAction = onOpenLatestReader ?: onCopyLatest
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(palette.surface)
+                    .clickable(enabled = preview.isNotBlank(), onClick = trayAction)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (preview.isNotBlank()) {
+                    Text(
+                        text = preview,
+                        color = palette.ink,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = uiState.statusMessage
+                            ?: if (active && uiState.waveform.isWhisperDetected) "Whisper picked up clearly"
+                            else if (onOpenLatestReader != null) "Tap to read full"
+                            else "Tap to copy transcript",
+                        color = palette.secondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    uiState.winningEngine?.let { eng ->
+                        MiniBadge(eng.label, palette.accent, palette.accentSoft)
+                    }
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowSectionLabel("Where it listens", palette)
+            val modes = ExecutionMode.entries
+            LocalFlowAppParts.current.selector(modes.map { it.shortLabel }, modes.indexOf(mode)) { onSelectMode(modes[it]) }
+            Text(
+                text = when (mode) {
+                    ExecutionMode.CLOUD_PRIMARY -> "Your speech service writes it, and your phone takes over when you're offline."
+                    ExecutionMode.LOCAL_ONLY -> "Nothing leaves your phone. Needs the offline model below."
+                    ExecutionMode.DUAL_RACE -> "Your phone and the service both listen, and one result is used."
+                },
+                color = palette.ink.copy(alpha = 0.6f),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
     }
+}
+
+/** A section heading, drawn as the AirPods tab draws its own. */
+@Composable
+internal fun FlowSectionLabel(text: String, palette: FlowPalette, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = palette.ink.copy(alpha = 0.6f),
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier.padding(horizontal = 16.dp).semantics { heading() },
+    )
 }
 
 @Composable
 private fun FlowGroupedRow(
-    icon: ImageVector,
-    iconBg: Color,
+    kind: FlowRowKind,
     title: String,
     summary: String,
     palette: FlowPalette,
@@ -1144,31 +1032,22 @@ private fun FlowGroupedRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(iconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        LocalFlowAppParts.current.rowIcon(kind)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = title,
                 color = palette.ink,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = summary,
-                color = palette.secondary,
+                color = palette.ink.copy(alpha = if (palette.dark) 0.6f else 0.8f),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1177,21 +1056,16 @@ private fun FlowGroupedRow(
         if (badge != null) {
             MiniBadge(badge, badgeColor, badgeColor.copy(alpha = 0.14f))
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = palette.secondary.copy(alpha = 0.65f),
-            modifier = Modifier.size(20.dp),
-        )
+        LocalFlowAppParts.current.rowArrow()
     }
 }
 
 @Composable
 private fun FlowRowDivider(palette: FlowPalette) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 58.dp),
-        thickness = 0.5.dp,
-        color = palette.line.copy(alpha = 0.6f),
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 1.dp,
+        color = Color(0x40888888),
     )
 }
 
@@ -1444,9 +1318,8 @@ private fun SmallActionChip(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceElevated)
-            .border(0.8.dp, palette.line.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(50))
+            .background(palette.ink.copy(alpha = 0.07f))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

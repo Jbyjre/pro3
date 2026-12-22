@@ -18,7 +18,7 @@ data class KeyHealthResult(
 )
 
 /**
- * Verifies connectivity and key validity for Google AI Studio, Cohere, OpenRouter, Groq,
+ * Verifies connectivity and key validity for Google AI Studio, Cohere, OpenRouter,
  * and OpenAI-compatible endpoints without spending generation quota.
  */
 object ApiKeyHealthChecker {
@@ -28,7 +28,7 @@ object ApiKeyHealthChecker {
             ApiVendor.GOOGLE_AI_STUDIO -> "$baseUrl/v1beta/models?pageSize=1" to mapOf("x-goog-api-key" to entry.secret)
             ApiVendor.COHERE -> "$baseUrl/models?page_size=1" to mapOf("Authorization" to "Bearer ${entry.secret}")
             ApiVendor.OPENROUTER -> "$baseUrl/auth/key" to mapOf("Authorization" to "Bearer ${entry.secret}")
-            ApiVendor.GROQ, ApiVendor.OPENAI_COMPATIBLE -> "$baseUrl/models" to mapOf("Authorization" to "Bearer ${entry.secret}")
+            ApiVendor.OPENAI_COMPATIBLE -> "$baseUrl/models" to mapOf("Authorization" to "Bearer ${entry.secret}")
         }
         val startedNs = System.nanoTime()
         return try {

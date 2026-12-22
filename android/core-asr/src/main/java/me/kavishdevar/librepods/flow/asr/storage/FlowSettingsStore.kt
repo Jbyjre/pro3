@@ -21,6 +21,7 @@ import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
 import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
+import me.kavishdevar.librepods.flow.asr.model.WritingStyle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -78,11 +79,13 @@ class FlowSettingsStore(private val file: File) {
                 FlowSettings.DEFAULT_VOCABULARY
             }
             // Upgrade legacy 15-term starter list once without losing user-added custom terms.
-            val vocab = if (json.optInt("vocabPackVersion", 0) < VOCAB_PACK_VERSION) {
+            val upgradedVocab = if (json.optInt("vocabPackVersion", 0) < VOCAB_PACK_VERSION) {
                 VocabularyPacks.migrateIfLegacy(loadedVocab)
             } else {
                 loadedVocab
             }
+            // Flow v6 removed a speech service; drop its name from the starter words once.
+            val vocab = if (json.optInt("settingsVersion", 0) < 6) upgradedVocab - "Groq" else upgradedVocab
             val overridesObj = json.optJSONObject("personaOverrides")
             val overrides = buildMap {
                 if (overridesObj != null) {
@@ -125,23 +128,30 @@ class FlowSettingsStore(private val file: File) {
                 enumOrDefault(rawFloatingStyle, FloatingUiStyle.WISPR_FLOW)
             }
             // Flow v5: send raw un-normalized audio to ASR engines and enable final verbatim accuracy pass.
-            val whisperBoost = if (settingsVersion < SETTINGS_VERSION) {
+            val whisperBoost = if (settingsVersion < 5) {
                 false
             } else {
                 json.optBoolean("whisperBoostEnabled", false)
             }
-            val finalAccuracyPass = if (settingsVersion < SETTINGS_VERSION) {
+            val finalAccuracyPass = if (settingsVersion < 5) {
                 true
             } else {
                 json.optBoolean("finalAccuracyPassEnabled", true)
             }
             val rawPolishBrain = json.optString("polishBrain")
-            val migratedPolishBrain = if (settingsVersion < 3 &&
-                (rawPolishBrain.isBlank() || rawPolishBrain == PolishBrainChoice.AUTO.name)
+            // Flow v6: the old on-phone default added no punctuation, so it moves to Automatic once.
+            val migratedPolishBrain = if (settingsVersion < 6 &&
+                (rawPolishBrain.isBlank() || rawPolishBrain == PolishBrainChoice.LOCAL_CLEAN.name)
             ) {
-                PolishBrainChoice.LOCAL_CLEAN
+                PolishBrainChoice.AUTO
             } else {
-                enumOrDefault(rawPolishBrain, PolishBrainChoice.LOCAL_CLEAN)
+                enumOrDefault(rawPolishBrain, PolishBrainChoice.AUTO)
+            }
+            // Flow v6 writing style, carried over from the old "light cleanup" switch.
+            val writingStyle = if (settingsVersion < 6 && !json.optBoolean("smartModeEnabled", true)) {
+                WritingStyle.EXACT
+            } else {
+                enumOrDefault(json.optString("writingStyle"), WritingStyle.CLEAN)
             }
             sanitize(
                 FlowSettings(
@@ -151,9 +161,9 @@ class FlowSettingsStore(private val file: File) {
                     audioSource = enumOrDefault(json.optString("audioSource"), AudioSourceKind.BUILT_IN_MIC),
                     whisperBoostEnabled = whisperBoost,
                     useUnprocessedAudio = json.optBoolean("useUnprocessedAudio", false),
-                    smartModeEnabled = json.optBoolean("smartModeEnabled", true),
+                    writingStyle = writingStyle,
                     finalAccuracyPassEnabled = finalAccuracyPass,
-                    postPolishEnabled = json.optBoolean("postPolishEnabled", true),
+                    pauseMediaWhileDictating = json.optBoolean("pauseMediaWhileDictating", true),
                     defaultPersona = enumOrDefault(json.optString("defaultPersona"), DictationPersona.AUTO),
                     autoPasteEnabled = json.optBoolean("autoPasteEnabled", true),
                     keepOnClipboardAfterPaste = keepClip,
@@ -205,9 +215,9 @@ class FlowSettingsStore(private val file: File) {
             put("audioSource", s.audioSource.name)
             put("whisperBoostEnabled", s.whisperBoostEnabled)
             put("useUnprocessedAudio", s.useUnprocessedAudio)
-            put("smartModeEnabled", s.smartModeEnabled)
+            put("writingStyle", s.writingStyle.name)
             put("finalAccuracyPassEnabled", s.finalAccuracyPassEnabled)
-            put("postPolishEnabled", s.postPolishEnabled)
+            put("pauseMediaWhileDictating", s.pauseMediaWhileDictating)
             put("defaultPersona", s.defaultPersona.name)
             put("autoPasteEnabled", s.autoPasteEnabled)
             put("keepOnClipboardAfterPaste", s.keepOnClipboardAfterPaste)
@@ -262,6 +272,6 @@ class FlowSettingsStore(private val file: File) {
 
     companion object {
         private const val VOCAB_PACK_VERSION = 2
-        private const val SETTINGS_VERSION = 5
+        private const val SETTINGS_VERSION = 6
     }
 }

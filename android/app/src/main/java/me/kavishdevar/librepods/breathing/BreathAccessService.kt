@@ -932,8 +932,19 @@ class BreathAccessService : AccessibilityService() {
         }
 
         // Path 2: Silent transient ACTION_PASTE fallback (WebViews / Chrome / rich editors).
+        // These editors only take a paste, so the joining spaces go into the pasted text itself.
+        val toPaste = if (focused.isPassword) {
+            text
+        } else {
+            me.kavishdevar.librepods.flow.asr.engine.CursorTextSplicer.forPaste(
+                existing = if (focused.isShowingHintText) "" else focused.text?.toString().orEmpty(),
+                selStart = focused.textSelectionStart,
+                selEnd = focused.textSelectionEnd,
+                insertText = text,
+            )
+        }
         val previousClip = if (!keepOnClipboard) runCatching { clipboard?.primaryClip }.getOrNull() else null
-        val transientClip = android.content.ClipData.newPlainText("Flow transcript", text).apply {
+        val transientClip = android.content.ClipData.newPlainText("Flow transcript", toPaste).apply {
             if (!keepOnClipboard) {
                 description.extras = android.os.PersistableBundle().apply {
                     putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
@@ -974,6 +985,12 @@ class BreathAccessService : AccessibilityService() {
                         clipboard?.clearPrimaryClip()
                     }
                 }
+            }, 350L)
+        }
+        if (pasted && keepOnClipboard && toPaste != text) {
+            // What stays on the clipboard is the words alone, without the joining spaces.
+            main.postDelayed({
+                runCatching { clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flow transcript", text)) }
             }, 350L)
         }
         return if (pasted) {

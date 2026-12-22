@@ -126,9 +126,17 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
         val chunks = splitAtLowEnergy(floats)
         val texts = mutableListOf<String>()
         for (chunk in chunks) {
-            val t = runCatching { transcribeChunkFloat(chunk, language, cleanMode) }
-                .onFailure { Log.e(TAG, "Chunk inference error: ${it.message}", it) }
-                .getOrNull()
+            var attempt = runCatching { transcribeChunkFloat(chunk, language, cleanMode) }
+            if (attempt.isFailure) {
+                Log.w(TAG, "Part failed, trying it once more", attempt.exceptionOrNull())
+                attempt = runCatching { transcribeChunkFloat(chunk, language, cleanMode) }
+            }
+            // Returning the rest would silently drop up to half a minute of speech. Reporting a
+            // failure instead keeps the recording and lets another engine write it.
+            val t = attempt.getOrElse {
+                Log.e(TAG, "Chunk inference error: ${it.message}", it)
+                return null
+            }
             if (!t.isNullOrBlank()) texts += t
         }
         return texts.joinToString(" ").trim().takeIf { it.isNotEmpty() }

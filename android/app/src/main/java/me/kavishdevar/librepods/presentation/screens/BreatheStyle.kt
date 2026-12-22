@@ -4,21 +4,39 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import me.kavishdevar.librepods.presentation.glint.GlintComfort
+import me.kavishdevar.librepods.presentation.theme.sectionHeader
 
-/** Quiet neutral surfaces let the saved breathing color carry the visual identity. */
-internal data class BreatheColors(val background: Color, val surface: Color, val ink: Color, val secondary: Color, val line: Color)
+/**
+ * Breathe wears the same colours as the AirPods tab (grouped-list page, white or graphite cards,
+ * iOS blue for what is selected), so the saved breathing colour is the only strong colour here.
+ */
+internal data class BreatheColors(val background: Color, val surface: Color, val ink: Color, val secondary: Color, val line: Color, val accent: Color)
 
 @Composable
-internal fun breatheColors(): BreatheColors = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
-    BreatheColors(Color(0xFF111418), Color(0xFF1D2228), Color(0xFFF5F3ED), Color(0xFFB2B8BE), Color(0xFF353B42))
-} else {
-    BreatheColors(Color(0xFFF5F3EE), Color(0xFFFFFFFF), Color(0xFF20252A), Color(0xFF62696F), Color(0xFFE1E2DE))
+internal fun breatheColors(): BreatheColors = MaterialTheme.colorScheme.let {
+    BreatheColors(it.surfaceContainer, it.surface, it.onSurface, it.onSurface.copy(alpha = 0.62f), it.onSurface.copy(alpha = 0.12f), it.primary)
+}
+
+/** The corner every card on the AirPods tab has. */
+internal val BreatheCardShape = RoundedCornerShape(28.dp)
+
+/** A section heading, drawn as the AirPods tab draws its own. */
+@Composable
+internal fun BreatheSectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(text, color = MaterialTheme.colorScheme.sectionHeader, style = MaterialTheme.typography.labelSmallEmphasized,
+        modifier = modifier.padding(horizontal = 16.dp).semantics { heading() })
 }
 
 /** Observe comfort changes instead of leaving a remembered animation setting stale. */
