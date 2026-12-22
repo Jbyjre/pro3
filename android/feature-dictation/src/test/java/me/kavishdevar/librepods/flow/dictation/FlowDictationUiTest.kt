@@ -50,7 +50,7 @@ class FlowDictationUiTest {
                 FlowScreen(reduceMotion = true)
             }
         }
-        composeRule.onNodeWithText("Zero-loss voice to text across every app.").assertIsDisplayed()
+        composeRule.onNodeWithText("Talk, and it types in any app.").assertIsDisplayed()
         composeRule.onNodeWithText("Speak").assertIsDisplayed()
         composeRule.onNodeWithText("Key Vault").assertIsDisplayed()
         composeRule.onNodeWithText("Models, Speed & Vocabulary").assertIsDisplayed()

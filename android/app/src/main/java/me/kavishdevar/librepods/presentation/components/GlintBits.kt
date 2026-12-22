@@ -204,6 +204,8 @@ fun LiquidSegments(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     track: Color? = null,
+    /** The sliding drop's fill; the default suits a white track on the page. */
+    thumb: Color? = null,
     /** Optional symbol before each label, given (selected, colour). */
     icons: List<@Composable (Boolean, Color) -> Unit>? = null,
     /** Like [onSelect], with the tapped segment's centre in window coordinates. */
@@ -225,7 +227,7 @@ fun LiquidSegments(
     ) {
         val segment = maxWidth / options.size
         val x by animateDpAsState(segment * selected, if (reduceMotion) tween(0) else spring(0.8f, 420f), label = "segment")
-        val thumb = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.07f)
+        val drop = thumb ?: if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.07f)
         val sheen = if (dark) 0.22f else 0.65f
         Box(
             Modifier
@@ -238,7 +240,7 @@ fun LiquidSegments(
                     scaleX = 1f + 0.25f * travel
                     scaleY = 1f - 0.06f * travel
                 }
-                .background(thumb, RoundedCornerShape(18.dp))
+                .background(drop, RoundedCornerShape(18.dp))
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         0f to Color.White.copy(alpha = sheen * 0.5f), 0.45f to Color.Transparent, 1f to Color.White.copy(alpha = sheen * 0.12f)

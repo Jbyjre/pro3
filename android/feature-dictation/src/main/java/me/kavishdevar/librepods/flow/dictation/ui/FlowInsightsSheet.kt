@@ -80,8 +80,8 @@ fun FlowInsightsSheet(
             if (insights.totalSessions == 0) {
                 Surface(
                     color = palette.surface,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(22.dp)),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
@@ -141,8 +141,8 @@ fun FlowInsightsSheet(
                 // Today / 7-day / Dictations summary pill card
                 Surface(
                     color = palette.surface,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(28.dp)),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -157,8 +157,8 @@ fun FlowInsightsSheet(
                 // 7-day bar chart
                 Surface(
                     color = palette.surface,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(28.dp)),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -227,8 +227,8 @@ fun FlowInsightsSheet(
                 if (insights.topApps.isNotEmpty()) {
                     Surface(
                         color = palette.surface,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(28.dp)),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -270,8 +270,8 @@ fun FlowInsightsSheet(
                 // Engines & Longest dictation
                 Surface(
                     color = palette.surface,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.fillMaxWidth().border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(28.dp)),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -319,8 +319,8 @@ private fun InsightMetricCard(
 ) {
     Surface(
         color = palette.surface,
-        shape = RoundedCornerShape(22.dp),
-        modifier = modifier.border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+        shape = RoundedCornerShape(28.dp),
+        modifier = modifier.border(0.6.dp, palette.line.copy(alpha = 0.5f), RoundedCornerShape(28.dp)),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

@@ -3,7 +3,10 @@ package me.kavishdevar.librepods.flow.dictation.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
@@ -76,35 +79,17 @@ fun rememberFlowPalette(): FlowPalette {
 }
 
 /**
- * Calm ambient studio radial backdrop mirroring `PhoneScreen`'s `drawStudio` Liquid Glass hero stage.
+ * A soft pool of the accent colour behind the microphone button, so its glass has something to
+ * bend. It fades to nothing, leaving the page the same colour as the AirPods tab.
  */
-fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFlowStudioBackdrop(dark: Boolean, accent: Color) {
-    val baseTop = if (dark) Color(0xFF212329) else Color(0xFFFFFFFF)
-    val baseMid = if (dark) Color(0xFF121317) else Color(0xFFF1F2F6)
-    val baseBottom = if (dark) Color(0xFF08090C) else Color(0xFFDDE1EA)
-    drawRect(
-        brush = Brush.verticalGradient(listOf(baseTop, baseMid, baseBottom)),
-        size = size,
-    )
-    val keyCenter = Offset(size.width * 0.5f, size.height * 0.14f)
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFlowGlow(dark: Boolean, accent: Color, active: Boolean) {
+    val center = Offset(size.width * 0.5f, size.height * 0.68f)
+    val radius = size.minDimension * 0.72f
+    val strength = (if (dark) 0.22f else 0.14f) * (if (active) 1.5f else 1f)
     drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = if (dark) 0.12f else 0.85f), Color.Transparent),
-            center = keyCenter,
-            radius = size.maxDimension * 0.72f,
-        ),
-        center = keyCenter,
-        radius = size.maxDimension * 0.72f,
-    )
-    val glowCenter = Offset(size.width * 0.5f, size.height * 0.52f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(accent.copy(alpha = if (dark) 0.24f else 0.15f), Color.Transparent),
-            center = glowCenter,
-            radius = size.maxDimension * 0.62f,
-        ),
-        center = glowCenter,
-        radius = size.maxDimension * 0.62f,
+        brush = Brush.radialGradient(listOf(accent.copy(alpha = strength), Color.Transparent), center = center, radius = radius),
+        center = center,
+        radius = radius,
     )
 }
 
@@ -191,4 +176,18 @@ private fun idleBarHeight(index: Int): Float = when (index) {
     5, 8 -> 0.62f
     6, 7 -> 0.42f
     else -> 0.22f
+}
+
+/** Text boxes as the AirPods tab draws them: a soft filled shape with no outline. */
+internal val FlowFieldShape = RoundedCornerShape(14.dp)
+
+@Composable
+internal fun flowFieldColors(): TextFieldColors {
+    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    return TextFieldDefaults.colors(
+        focusedContainerColor = fill,
+        unfocusedContainerColor = fill,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+    )
 }

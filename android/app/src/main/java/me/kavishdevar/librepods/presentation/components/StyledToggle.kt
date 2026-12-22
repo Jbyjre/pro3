@@ -20,6 +20,8 @@
 
 package me.kavishdevar.librepods.presentation.components
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import me.kavishdevar.librepods.presentation.glint.RowIconTile
 import me.kavishdevar.librepods.presentation.glint.RowIcons
 import androidx.compose.ui.graphics.luminance
@@ -283,14 +285,16 @@ private fun StyledToggleContent(
                             }
                         )
                     }
-                    .clickable(
+                    // Toggleable, not just clickable, so a screen reader says "switch, on" or "off".
+                    .toggleable(
+                        value = checked,
+                        enabled = enabled,
+                        role = Role.Switch,
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() }
-                    ) {
-                        if (enabled) {
-                            scope.launch { haptics.performHapticFeedback(if (!currentChecked) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff) }
-                            onCheckedChange(!currentChecked)
-                        }
+                    ) { next ->
+                        scope.launch { haptics.performHapticFeedback(if (next) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff) }
+                        onCheckedChange(next)
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {

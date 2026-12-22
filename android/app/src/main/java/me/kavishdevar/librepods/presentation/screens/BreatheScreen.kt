@@ -4,8 +4,8 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,15 +24,20 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -49,6 +56,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.breathing.*
+import me.kavishdevar.librepods.presentation.components.LiquidSegments
+import me.kavishdevar.librepods.presentation.components.ListItemOrientation
+import me.kavishdevar.librepods.presentation.components.StyledList
+import me.kavishdevar.librepods.presentation.components.StyledListItem
+import me.kavishdevar.librepods.presentation.components.StyledToggle
+import me.kavishdevar.librepods.presentation.glint.GlintColors
+import me.kavishdevar.librepods.presentation.glint.RowIconTile
+import me.kavishdevar.librepods.presentation.glint.RowIcons
 import me.kavishdevar.librepods.presentation.navigation.LocalTabBarSpace
 import me.kavishdevar.librepods.presentation.theme.DesignSystem
 import me.kavishdevar.librepods.presentation.theme.LocalDesignSystem
@@ -119,49 +134,56 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
     }
     val topSpacer = if (m3e) 12.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
     Column(Modifier.fillMaxSize().background(colors.background)
-        .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(topSpacer))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("A MOMENT FOR YOU", color = colors.secondary, style = MaterialTheme.typography.labelSmall, letterSpacing = 1.8.sp)
-            Text("Breathe.", color = colors.ink, style = MaterialTheme.typography.headlineLarge.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.5).sp))
-            Text("A little space before your apps.", color = colors.secondary, style = MaterialTheme.typography.bodyLarge)
-        }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .then(if (ready) Modifier else Modifier.clickable(role = Role.Button) {
-                if (selected == 0) navigateToApps()
-                else if (!open(context, BreathAccess.settings(context))) open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }).heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(7.dp).background(if (ready) colors.ink else colors.secondary, RoundedCornerShape(50)))
-            Text(status, color = colors.ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            if (!ready) Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.ink, modifier = Modifier.size(18.dp))
-        }
         BreathPreviewCard(appearance, reduced, colors, resumeTick)
+        // The same stack as the AirPods tab: the picture, one bold line, then a dot with the state.
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("A little space before your apps.", color = colors.ink, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Row(Modifier.clip(RoundedCornerShape(50))
+                .then(if (ready) Modifier else Modifier.clickable(role = Role.Button) {
+                    if (selected == 0) navigateToApps()
+                    else if (!open(context, BreathAccess.settings(context))) open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }).heightIn(min = 48.dp).padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).background(if (ready) GlintColors.Green else GlintColors.Amber, CircleShape))
+                Text(status, color = colors.secondary, style = MaterialTheme.typography.bodySmall)
+                if (!ready) Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.secondary, modifier = Modifier.size(14.dp))
+            }
+        }
         if (rhythm.weekPauses > 0) {
             BreathRhythmCard(rhythm, topAppNames, colors, onEditApps = navigateToApps)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Your everyday pause", color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Surface(modifier = Modifier.animateContentSize(tween(if (reduced) 0 else 180)), color = colors.surface, shape = RoundedCornerShape(22.dp)) {
-                Column {
-                    BreatheActionRow(if (selected == 0) "Choose apps" else "Edit chosen apps",
-                        if (selected == 0) "Start with the apps you reach for most."
+        Column {
+            StyledList(title = "Your everyday pause", modifier = Modifier.animateContentSize(tween(if (reduced) 0 else 180))) {
+                StyledListItem(
+                    name = if (selected == 0) "Choose apps" else "Edit chosen apps",
+                    description = if (selected == 0) "Start with the apps you reach for most."
                         else if (ready) "$selected ${if (selected == 1) "app" else "apps"} · ${secondsLabel(appearance)} · ${appearance.mode.label}"
                         else "$selected ${if (selected == 1) "app" else "apps"} chosen · ${secondsLabel(appearance)} pause",
-                        colors, navigateToApps)
-                    if (!allowed || !connected || needsAttention) {
-                        HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.line)
-                        BreatheActionRow(if (allowed) "Check connection" else "Connect Breathe",
-                            when {
-                                !allowed -> "One permission in Android Settings."
-                                !connected -> "Access is on. Waiting for Android to connect."
-                                else -> "The pause couldn’t appear. Open a chosen app to retry."
-                            }, colors) {
+                    onClick = navigateToApps,
+                    orientation = ListItemOrientation.Vertical,
+                    leadingContent = { BreatheIcon(RowIcons.Apps, colors) },
+                )
+                if (!allowed || !connected || needsAttention) {
+                    StyledListItem(
+                        name = if (allowed) "Check connection" else "Connect Breathe",
+                        description = when {
+                            !allowed -> "One permission in Android Settings."
+                            !connected -> "Access is on. Waiting for Android to connect."
+                            else -> "The pause couldn’t appear. Open a chosen app to retry."
+                        },
+                        onClick = {
                             if (!open(context, BreathAccess.settings(context))) open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    }
+                        },
+                        orientation = ListItemOrientation.Vertical,
+                        leadingContent = { BreatheIcon(RowIcons.Accessibility, colors) },
+                    )
                 }
             }
             if (!allowed || !connected || needsAttention) {
+                Spacer(Modifier.height(12.dp))
                 BreatheDisclosure("Connection help", colors, reduced) {
                     Text(
                         when {
@@ -176,17 +198,17 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     TextButton(onClick = { open(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Open pro’s App info") }
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)) { Text("Open pro’s App info") }
                 }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Make it yours", color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                BreatheSectionLabel("Make it yours")
                 Text("Saved automatically", color = colors.secondary, style = MaterialTheme.typography.labelSmall)
             }
             fun save(next: BreathOptions) { appearance = next; BreathPrefs.setOptions(context, next) }
-            BreatheCard("Colors", "${appearance.chosenPalettes.size} of ${BreathPalette.entries.size}", colors) {
+            BreatheCard("Colors", "${appearance.chosenPalettes.size} of ${BreathPalette.entries.size}", colors, RowIcons.Sparkle) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val stacked = maxWidth < 340.dp || LocalDensity.current.fontScale > 1.3f
                     FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (stacked) 2 else 3,
@@ -209,14 +231,14 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     else if (appearance.paletteOrder == PaletteOrder.Random) "Each pause uses one of your colors at random, never the same one twice in a row."
                     else "Each pause uses the next of your colors, then starts over.", color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheCard("Grayscale phone", appearance.gray.label, colors) {
+            BreatheCard("Grayscale phone", appearance.gray.label, colors, RowIcons.Contrast) {
                 BreatheChoices(GrayMode.entries, appearance.gray, colors, reduced, { it.label }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn); save(appearance.copy(gray = it))
                 }
                 Text("On a grayscale screen colors look alike, so the layer switches to a light-and-dark Mono look. Automatic follows Android's grayscale filter and Samsung Sleep Mode. Choose Always if your phone's grayscale mode is not noticed.",
                     color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheCard("Length", secondsLabel(appearance), colors) {
+            BreatheCard("Length", secondsLabel(appearance), colors, RowIcons.History) {
                 var slider by remember(appearance.durationMs) { mutableFloatStateOf(appearance.seconds) }
                 Slider(
                     value = slider, onValueChange = { slider = it.roundToInt().toFloat() },
@@ -227,19 +249,26 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                             save(appearance.copy(durationMs = slider.roundToInt() * 1000L))
                         }
                     },
-                    colors = SliderDefaults.colors(thumbColor = colors.ink, activeTrackColor = colors.ink, inactiveTrackColor = colors.line,
-                        activeTickColor = colors.surface, inactiveTickColor = colors.secondary),
+                    // iOS's slider: a slim blue track under a white knob that casts a soft shadow.
+                    thumb = {
+                        Box(Modifier.size(width = 38.dp, height = 24.dp).shadow(4.dp, RoundedCornerShape(50))
+                            .background(Color.White, RoundedCornerShape(50)))
+                    },
+                    track = { state ->
+                        SliderDefaults.Track(state, modifier = Modifier.height(6.dp), thumbTrackGapSize = 0.dp, drawStopIndicator = null,
+                            drawTick = { _, _ -> }, colors = SliderDefaults.colors(activeTrackColor = colors.accent, inactiveTrackColor = colors.line))
+                    },
                     modifier = Modifier.semantics { stateDescription = "${slider.roundToInt()} seconds" },
                 )
                 Text("The whole run: from the layer covering your app to your app fully back.", color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheCard("Transition", appearance.transition.label, colors) {
+            BreatheCard("Transition", appearance.transition.label, colors, RowIcons.Motion) {
                 BreatheChoices(BreathTransition.entries, appearance.transition, colors, reduced, { it.label }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn); save(appearance.copy(transition = it))
                 }
                 Text(appearance.transition.note + ".", color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheCard("Words", appearance.words.label, colors) {
+            BreatheCard("Words", appearance.words.label, colors, RowIcons.Pencil) {
                 BreatheChoices(BreathWords.entries, appearance.words, colors, reduced, { it.label }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn); save(appearance.copy(words = it))
                 }
@@ -248,11 +277,16 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     LaunchedEffect(appearance.customText) {
                         if (appearance.customText != draft) draft = appearance.customText
                     }
-                    OutlinedTextField(
+                    TextField(
                         value = draft, onValueChange = { draft = it.take(BreathOptions.CUSTOM_TEXT_MAX); save(appearance.copy(customText = draft)) },
                         singleLine = true, label = { Text("Your words") }, modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = colors.ink, unfocusedTextColor = colors.ink, focusedBorderColor = colors.ink,
-                            unfocusedBorderColor = colors.line, focusedLabelColor = colors.ink, unfocusedLabelColor = colors.secondary, cursorColor = colors.ink),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedTextColor = colors.ink, unfocusedTextColor = colors.ink, cursorColor = colors.accent,
+                            focusedContainerColor = colors.ink.copy(alpha = 0.06f), unfocusedContainerColor = colors.ink.copy(alpha = 0.06f),
+                            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                            focusedLabelColor = colors.accent, unfocusedLabelColor = colors.secondary,
+                        ),
                     )
                 }
                 Text(when (appearance.words) {
@@ -261,20 +295,22 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     else -> "Breathe in, then breathe out."
                 }, color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheSwitchRow("Still color layer", if (reduced) "Reduced motion is on in your settings." else "A steady color, without the sweep.", appearance.still, colors) { save(appearance.copy(still = it)) }
-            BreatheSwitchRow("Gentle haptics", "A soft tick as you breathe out, and one as it ends.", appearance.haptics, colors) { save(appearance.copy(haptics = it)) }
-            BreatheSwitchRow("Show app name", "The name of the app you are opening, small, at the bottom.", appearance.showAppName, colors) { save(appearance.copy(showAppName = it)) }
+            StyledList {
+                StyledToggle("Still color layer", if (reduced) "Reduced motion is on in your settings." else "A steady color, without the sweep.", appearance.still) { save(appearance.copy(still = it)) }
+                StyledToggle("Gentle haptics", "A soft tick as you breathe out, and one as it ends.", appearance.haptics) { save(appearance.copy(haptics = it)) }
+                StyledToggle("Show app name", "The name of the app you are opening, small, at the bottom.", appearance.showAppName) { save(appearance.copy(showAppName = it)) }
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("How often", color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            BreatheCard("When to pause", appearance.mode.label, colors) {
+            BreatheSectionLabel("How often")
+            BreatheCard("When to pause", appearance.mode.label, colors, RowIcons.Press) {
                 BreatheChoices(PauseMode.entries, appearance.mode, colors, reduced, { it.label }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                     appearance = appearance.copy(mode = it); BreathPrefs.setOptions(context, appearance)
                 }
                 Text(appearance.mode.note + " You can choose differently for a single app in Choose apps.", color = colors.secondary, style = MaterialTheme.typography.bodySmall)
             }
-            BreatheCard("Cooldown", appearance.graceLabel(), colors) {
+            BreatheCard("Cooldown", appearance.graceLabel(), colors, RowIcons.Moon) {
                 BreatheChoices(BreathOptions.GRACE_CHOICES, appearance.graceMinutes, colors, reduced, { BreathOptions(graceMinutes = it).graceLabel() }) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                     appearance = appearance.copy(graceMinutes = it); BreathPrefs.setOptions(context, appearance)
@@ -294,7 +330,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(colors.ink.copy(alpha = 0.06f))
                             .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -315,7 +351,7 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                                 lastPauseAt = null
                                 scope.launch(Dispatchers.IO) { BreathHistory.clearCooldown(context) }
                             },
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.ink),
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.accent),
                         ) { Text("Ready now", fontWeight = FontWeight.SemiBold) }
                     }
                 }
@@ -343,8 +379,8 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
                     TextButton(onClick = {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Breathe decisions", BreathLog.asText()))
-                    }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Copy") }
-                    TextButton(onClick = { BreathLog.clear() }, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink)) { Text("Clear") }
+                    }, colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)) { Text("Copy") }
+                    TextButton(onClick = { BreathLog.clear() }, colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)) { Text("Clear") }
                 }
             }
         }
@@ -353,28 +389,23 @@ fun BreatheScreen(navigateToApps: () -> Unit = {}) {
 }
 
 @Composable
-private fun BreatheActionRow(title: String, detail: String, colors: BreatheColors, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).padding(18.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, color = colors.ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(detail, color = colors.secondary, style = MaterialTheme.typography.bodySmall)
-        }
-        Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.ink, modifier = Modifier.size(20.dp))
-    }
-}
+private fun BreatheIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, colors: BreatheColors) =
+    RowIconTile(icon, colors.ink, colors.surface.luminance() < 0.5f)
 
 @Composable
 private fun PaletteChoice(palette: BreathPalette, chosen: Boolean, colors: BreatheColors, reduced: Boolean, stacked: Boolean, modifier: Modifier, choose: () -> Unit) {
-    val outline by animateColorAsState(if (chosen) colors.ink else colors.line, tween(if (reduced) 0 else 160), label = "Palette outline")
+    val outline by animateColorAsState(if (chosen) colors.accent else colors.line, tween(if (reduced) 0 else 160), label = "Palette outline")
     val gradient = remember(palette) { Brush.linearGradient(palette.gradientColors.map { Color(it) }) }
     Column(modifier.clip(RoundedCornerShape(18.dp)).border(if (chosen) 2.dp else 1.dp, outline, RoundedCornerShape(18.dp))
         .background(colors.surface).toggleable(chosen, role = Role.Checkbox, onValueChange = { choose() }).padding(8.dp)) {
-        Box(Modifier.fillMaxWidth().height(if (stacked) 56.dp else 78.dp).clip(RoundedCornerShape(11.dp)).background(gradient))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(palette.label, color = colors.ink, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-            if (chosen) Icon(Icons.Default.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
+        // The tick sits on the colour, not beside the name, so long names keep the whole width.
+        Box(Modifier.fillMaxWidth().height(if (stacked) 56.dp else 78.dp).clip(RoundedCornerShape(11.dp)).background(gradient)) {
+            if (chosen) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Check, null, tint = Color(0xFF0088FF), modifier = Modifier.size(14.dp))
+            }
         }
+        Text(palette.label, color = colors.ink, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -382,14 +413,14 @@ private fun PaletteChoice(palette: BreathPalette, chosen: Boolean, colors: Breat
 private fun BreatheDisclosure(title: String, colors: BreatheColors, reduced: Boolean, content: @Composable ColumnScope.() -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(if (reduced) 0 else 160), label = "Help disclosure")
-    Column(Modifier.fillMaxWidth().animateContentSize(tween(if (reduced) 0 else 180))) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { expanded = !expanded }
-            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }.heightIn(min = 52.dp).padding(vertical = 12.dp),
+    Column(Modifier.fillMaxWidth().clip(BreatheCardShape).background(colors.surface).animateContentSize(tween(if (reduced) 0 else 180))) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }.heightIn(min = 58.dp).padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = colors.ink, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Icon(Icons.Default.KeyboardArrowDown, null, tint = colors.secondary, modifier = Modifier.rotate(rotation))
         }
-        if (expanded) Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        if (expanded) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -432,7 +463,7 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
             }
         }
     }
-    Surface(color = colors.surface, shape = RoundedCornerShape(28.dp)) {
+    Surface(color = colors.surface, shape = BreatheCardShape) {
         Column {
             Canvas(Modifier.fillMaxWidth().height(230.dp).semantics { contentDescription = "${secondsLabel(appearance)} breathing preview. ${appearance.saying.inHead}" }) {
                 drawIntoCanvas { canvas ->
@@ -456,7 +487,7 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
                     Text(secondsLabel(appearance), color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(if (renderer.motionReduced) "Still, by design" else if (appearance.saying.inHead == appearance.saying.outHead) "One steady phrase" else "Breathe in, then breathe out", color = colors.secondary, style = MaterialTheme.typography.bodySmall)
                 }
-                TextButton(onClick = { shown = BreathPalette.pick(appearance.chosenPalettes, appearance.paletteOrder, shown); replay++ }, enabled = !playing, colors = ButtonDefaults.textButtonColors(contentColor = colors.ink, disabledContentColor = colors.secondary)) {
+                TextButton(onClick = { shown = BreathPalette.pick(appearance.chosenPalettes, appearance.paletteOrder, shown); replay++ }, enabled = !playing, colors = ButtonDefaults.textButtonColors(contentColor = colors.accent, disabledContentColor = colors.secondary)) {
                     Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (playing) "Playing" else "Replay")
                 }
             }
@@ -467,48 +498,53 @@ private fun BreathPreviewCard(appearance: BreathOptions, reduced: Boolean, color
 private fun secondsLabel(options: BreathOptions) = "${options.seconds.roundToInt()} seconds"
 private fun BreathOptions.graceLabel(): String = when (graceMinutes) { 0 -> "Off"; 60 -> "1 hour"; else -> "$graceMinutes min" }
 
-/** A titled card holding one setting, with its current value on the right. */
+/** A titled card holding one setting, with its picture on the left and its current value on the right. */
 @Composable
-internal fun BreatheCard(title: String, value: String, colors: BreatheColors, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = colors.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+internal fun BreatheCard(title: String, value: String, colors: BreatheColors,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null, content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = colors.surface, shape = BreatheCardShape, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(title, color = colors.ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                Text(value, color = colors.secondary, style = MaterialTheme.typography.labelLarge)
+                icon?.let { RowIconTile(it, colors.ink, colors.surface.luminance() < 0.5f) }
+                Text(title, color = colors.ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(value, color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
             }
             content()
         }
     }
 }
 
-/** Pill choices that behave as one radio group: roomy targets, a clear outline on the chosen one. */
+/**
+ * One radio group. Two or three short answers use the sliding glass selector from the AirPods tab's
+ * listening modes; more (or large text) wrap as pills.
+ */
 @Composable
 internal fun <T> BreatheChoices(items: List<T>, chosen: T, colors: BreatheColors, reduced: Boolean, label: (T) -> String, onChoose: (T) -> Unit) {
+    val dark = colors.surface.luminance() < 0.5f
+    val slides = items.size in 2..3 && chosen in items && LocalDensity.current.fontScale <= 1.15f && items.all { label(it).length <= 13 }
+    if (slides) {
+        LiquidSegments(
+            options = items.map(label), selected = items.indexOf(chosen),
+            onSelect = { index -> if (items[index] != chosen) onChoose(items[index]) },
+            track = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EE),
+            thumb = if (dark) Color(0xBF5C5A5F) else Color.White,
+        )
+        return
+    }
     FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { item ->
             val on = item == chosen
-            val outline by animateColorAsState(if (on) colors.ink else colors.line, tween(if (reduced) 0 else 160), label = "Choice outline")
-            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(50)).border(if (on) 2.dp else 1.dp, outline, RoundedCornerShape(50))
+            // A touch darker than the accent, so white words on it stay easy to read.
+            val fill by animateColorAsState(if (on) lerp(colors.accent, Color.Black, 0.14f) else colors.ink.copy(alpha = 0.07f),
+                tween(if (reduced) 0 else 160), label = "Choice fill")
+            val rim = Color.White.copy(alpha = if (on) 0.45f else if (dark) 0.16f else 0.8f)
+            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(50)).background(fill)
+                .border(0.75.dp, Brush.verticalGradient(listOf(rim, Color.Transparent)), RoundedCornerShape(50))
                 .selectable(on, role = Role.RadioButton, onClick = { if (!on) onChoose(item) }).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                Text(label(item), color = colors.ink, style = MaterialTheme.typography.labelLarge, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+                Text(label(item), color = if (on) Color.White else colors.ink, style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
             }
         }
-    }
-}
-
-@Composable
-private fun BreatheSwitchRow(title: String, detail: String, checked: Boolean, colors: BreatheColors, onChange: (Boolean) -> Unit) {
-    val haptics = LocalHapticFeedback.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface)
-        .toggleable(checked, role = Role.Switch, onValueChange = {
-            haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-            onChange(it)
-        }).padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = colors.ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(detail, color = colors.secondary, style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = colors.ink, checkedThumbColor = colors.surface))
     }
 }
 
@@ -541,7 +577,7 @@ private fun BreathRhythmCard(
                 .getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault())
         }
     }
-    Surface(color = colors.surface, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = colors.surface, shape = BreatheCardShape, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Your rhythm", color = colors.ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -565,8 +601,8 @@ private fun BreathRhythmCard(
                         val barHeight = if (count <= 0) 5.dp else (36f * fraction).dp.coerceAtLeast(8.dp)
                         val barColor = when {
                             count <= 0 -> colors.line
-                            isToday -> colors.ink
-                            else -> colors.ink.copy(alpha = 0.42f)
+                            isToday -> colors.accent
+                            else -> colors.accent.copy(alpha = 0.45f)
                         }
                         Box(
                             Modifier

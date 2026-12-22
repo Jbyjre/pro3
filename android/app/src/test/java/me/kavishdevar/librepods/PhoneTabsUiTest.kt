@@ -231,12 +231,12 @@ class PhoneTabsUiTest {
         tab("Flow").performClick()
         rule.waitForIdle()
         tab("Flow").assertIsSelected()
-        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertExists()
+        rule.onNode(hasText("Talk, and it types in any app.")).assertExists()
         rule.onNode(hasText("Key Vault")).assertExists()
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         tab("AirPods").assertIsSelected()
-        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertDoesNotExist()
+        rule.onNode(hasText("Talk, and it types in any app.")).assertDoesNotExist()
     }
 
     @Test fun deepLinkToFlowTabOpensFlowPageDirectly() {
@@ -245,7 +245,7 @@ class PhoneTabsUiTest {
         rule.setContent { LibrePodsTheme(m3eEnabled = false) { NavigationRoot(airPodsViewModel = AirPodsViewModel()) } }
         rule.waitForIdle()
         tab("Flow").assertIsSelected()
-        rule.onNode(hasText("Zero-loss voice to text across every app.")).assertExists()
+        rule.onNode(hasText("Talk, and it types in any app.")).assertExists()
     }
 
 }

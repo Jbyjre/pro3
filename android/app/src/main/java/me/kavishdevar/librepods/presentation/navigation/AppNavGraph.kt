@@ -136,11 +136,16 @@ fun AppNavGraph(
                                     AppTab.Flow -> {
                                         val topSpace = if (m3eEnabled) 12.dp
                                             else androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
-                                        me.kavishdevar.librepods.flow.dictation.ui.FlowScreen(
-                                            topBarSpace = topSpace,
-                                            bottomBarSpace = LocalTabBarSpace.current,
-                                            reduceMotion = reduce,
-                                        )
+                                        androidx.compose.runtime.CompositionLocalProvider(
+                                            me.kavishdevar.librepods.flow.dictation.ui.LocalFlowAppParts provides
+                                                me.kavishdevar.librepods.presentation.screens.appFlowParts
+                                        ) {
+                                            me.kavishdevar.librepods.flow.dictation.ui.FlowScreen(
+                                                topBarSpace = topSpace,
+                                                bottomBarSpace = LocalTabBarSpace.current,
+                                                reduceMotion = reduce,
+                                            )
+                                        }
                                     }
                                     AppTab.Headphones -> {
                                         // Don't cover the page with a full-screen spinner while the

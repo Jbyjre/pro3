@@ -38,13 +38,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
 import me.kavishdevar.librepods.flow.asr.local.LocalAsrProcessClient
 import me.kavishdevar.librepods.flow.asr.local.LocalModelManager
 import me.kavishdevar.librepods.flow.asr.local.LocalRuntimeRegistry
@@ -80,7 +81,6 @@ import me.kavishdevar.librepods.flow.asr.model.WritingStyle
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity
-import kotlin.math.roundToInt
 
 /**
  * Engines, 1-Tap Quick Recipes, 2-Second Chunked Queue, Small LLM Polish Brain,
@@ -125,7 +125,7 @@ fun FlowEngineSettingsSheet(
             SheetHeader("Models, Speed & Vocabulary", "Pick simple recipes or tune every layer", palette, onDismiss)
 
             // The one choice that changes what gets typed, first and in plain words.
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("How your words come out", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     WritingStyle.entries.forEach { style ->
@@ -147,7 +147,7 @@ fun FlowEngineSettingsSheet(
             }
 
             // 1-Tap Quick Setup Recipes
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Quick recipes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     Row(
@@ -231,7 +231,7 @@ fun FlowEngineSettingsSheet(
             }
 
             // Primary speech engine selector
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Speech engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     SpeechProviderChoice.entries.forEach { choice ->
@@ -255,7 +255,7 @@ fun FlowEngineSettingsSheet(
             }
             if (showAdvanced) {
                 // Rolling 2-second chunked queue + language
-                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Speed & chunk queue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         ToggleRow(
@@ -305,7 +305,7 @@ fun FlowEngineSettingsSheet(
                 }
 
                 // Speech cleanup selector (default: offline Local Clean, never rewrites or reorders)
-                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Punctuation and tidy-up", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         Text(
@@ -332,7 +332,7 @@ fun FlowEngineSettingsSheet(
                 }
 
                 // Execution mode + Dual-Engine Racing
-                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Execution profile", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         ExecutionMode.entries.forEach { mode ->
@@ -369,7 +369,7 @@ fun FlowEngineSettingsSheet(
             }
 
             // Audio Capture Source & Delivery
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Microphone & delivery", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     AudioSourceKind.entries.forEach { src ->
@@ -410,7 +410,7 @@ fun FlowEngineSettingsSheet(
             }
 
             // Full searchable Custom Vocabulary with 1-tap curated packs
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -447,7 +447,9 @@ fun FlowEngineSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
+                        TextField(
+                            shape = FlowFieldShape,
+                            colors = flowFieldColors(),
                             value = vocabInput,
                             onValueChange = { vocabInput = it },
                             label = { Text("Add custom terms (comma-separated)") },
@@ -467,7 +469,9 @@ fun FlowEngineSettingsSheet(
                             Icon(Icons.Filled.Add, contentDescription = "Add vocabulary terms", tint = palette.accent)
                         }
                     }
-                    OutlinedTextField(
+                    TextField(
+                        shape = FlowFieldShape,
+                        colors = flowFieldColors(),
                         value = vocabSearch,
                         onValueChange = { vocabSearch = it },
                         label = { Text("Search ${settings.customVocabulary.size} terms...") },
@@ -538,7 +542,7 @@ fun FlowModelManagerSheet(
         ) {
             SheetHeader("On-Device Cohere Nano", "Runs 100% offline inside pro's isolated :asr process", palette, onDismiss)
 
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -574,11 +578,11 @@ fun FlowModelManagerSheet(
                 val isSelected = settings.activeLocalModel == kind
                 Surface(
                     color = palette.surface,
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.border(
                         width = 1.dp,
                         color = if (isSelected) palette.accent else palette.line,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                     ),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -676,7 +680,7 @@ fun FlowModelManagerSheet(
                 }
             }
 
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("CPU threads (Exynos 2500 / Tensor)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -749,7 +753,7 @@ fun FlowTriggersSheet(
             SheetHeader("Shortcuts & Permissions", "Auto-appears above your keyboard when typing, with zero volume-key interference", palette, onDismiss)
 
             // Primary Wispr-style trigger: auto-appear on typing / keyboard open
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToggleRow(
                         title = "Auto-appear when typing (Recommended)",
@@ -771,7 +775,7 @@ fun FlowTriggersSheet(
             }
 
             // Hardware Volume Key Shortcut Picker (off by default)
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -812,7 +816,7 @@ fun FlowTriggersSheet(
             }
 
             // Live 5-point permissions readiness checklist
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Permissions checklist", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     PermissionRow("Microphone", "Records your voice when you trigger Flow", micOk, palette) {
@@ -859,7 +863,7 @@ fun FlowTriggersSheet(
             }
 
             // AirPods stem + test button
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToggleRow(
                         title = "AirPods Pro 3 stem hold starts Flow",
@@ -883,7 +887,7 @@ fun FlowTriggersSheet(
             }
 
             // Samsung One UI 9 shortcuts guide
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = palette.surface, shape = RoundedCornerShape(28.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Galaxy S26 FE · One UI 9 shortcuts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
                     TriggerStep("1. Quick Settings Tile", "Swipe down twice -> Edit -> drag the Flow tile into your Quick Panel.", palette)
@@ -999,6 +1003,6 @@ private fun ToggleRow(
             Text(title, color = palette.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.secondary, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        LocalFlowAppParts.current.switch(checked, onCheckedChange)
     }
 }
