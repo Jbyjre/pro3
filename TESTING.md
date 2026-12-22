@@ -34,13 +34,13 @@ Cloud checks verified all **605 tests across 66 classes** (0 failures: 17 in `:c
 5. **Expanded vocabulary packs.** In **Models, Speed & Vocabulary → Custom Vocabulary**, search the 124 pre-loaded AI/Email/Device terms and try toggling/adding your own terms.
 6. **Volume-button shortcut.** Tap **Shortcuts & Permissions**, confirm all 5 permission checks show green (including **Accessibility**), and choose a volume shortcut (e.g., **Press Vol Up + Down together**, **Hold Volume Down 0.5 s**, or **Double-press Volume Down**). Confirm a quick tap still adjusts phone volume normally, your chosen shortcut triggers Flow with a crisp haptic click, and volume keys behave normally during phone calls, screen off, and Breathe pauses.
 7. **Smart floating popup styles, live 1–3 spoken words & faint preview.** In **Appearance & Floating UI**, try **Dynamic Pill**, **Magnetic Edge Orb**, and **Whisper Bar**. Drag the popup across the screen and let go to confirm it springs smoothly to the nearest edge and remembers its spot; flick upward or off the edge to dismiss. While speaking, confirm the last **1–3 words** appear in the popup (and tap **Hide** to dismiss them immediately). Optionally toggle **Faint live text near input box** to test the non-blocking ghost preview next to a text field.
-8. **Saved recordings: replay, delete, clear all & 6-engine re-transcribe.** Under **Recent Dictations**, search your recordings, replay audio, tap **Re-transcribe** to test all 6 targets (**Cohere Power**, **Cohere Light**, **OpenRouter**, **Gemini**, **Groq**, **On-Device Nano**), delete a single item, or test **Clear all** confirmation. Confirm **Breathe** still pauses chosen apps on the 15-minute cooldown with `PSALM 51:10` unchanged.
+8. **Saved recordings: replay, delete, clear all & 5-engine re-transcribe.** Under **Recent Dictations**, search your recordings, replay audio, tap **Re-transcribe** to test all 5 targets (**Cohere Power**, **Cohere Light**, **OpenRouter**, **Gemini**, **On-Device Nano**), delete a single item, or test **Clear all** confirmation. Confirm **Breathe** still pauses chosen apps on the 15-minute cooldown with `PSALM 51:10` unchanged.
 
 # Check the new Flow voice dictation tab on the phone — 16 December
 
-Cloud checks verified all **594 tests across 66 classes** (0 failures: 9 in `:core-asr`, 3 in `:feature-dictation`, 582 in `:app`), 0 lint errors across all three modules, the freshly rendered Flow light/dark and 4-tab bar screenshots, and the minified 10.9 MB release APK (`io.github.jbyjre.glint`, all 4 CMake ABIs + `release-metadata.py`), but cannot check your Galaxy S26 FE's live microphone pickup, Android 17 background microphone rules, One UI 9 floating pill layering, live Gemini/Groq API calls, AirPods Pro 3 A2DP audio during dictation, or Samsung Good Lock triggers. Check these on your S26 FE:
+Cloud checks verified all **594 tests across 66 classes** (0 failures: 9 in `:core-asr`, 3 in `:feature-dictation`, 582 in `:app`), 0 lint errors across all three modules, the freshly rendered Flow light/dark and 4-tab bar screenshots, and the minified 10.9 MB release APK (`io.github.jbyjre.glint`, all 4 CMake ABIs + `release-metadata.py`), but cannot check your Galaxy S26 FE's live microphone pickup, Android 17 background microphone rules, One UI 9 floating pill layering, live Gemini or Cohere calls, AirPods Pro 3 A2DP audio during dictation, or Samsung Good Lock triggers. Check these on your S26 FE:
 
-1. **Flow tab & first-time setup.** Open `pro`: confirm the bottom bar now has **AirPods**, **Phone**, **Breathe**, and **Flow** cleanly spaced (with **AirPods** still opening first, and Back from **Flow** returning to **AirPods**). Open **Flow**, tap the readiness strip to allow **Microphone**, then open **Key Vault** and paste a free Google AI Studio key (for live streaming) and optionally a Groq key (for fast sharpening). Confirm the key saves masked (`AIza••••xxxx`) and shows `Active`.
+1. **Flow tab & first-time setup.** Open `pro`: confirm the bottom bar now has **AirPods**, **Phone**, **Breathe**, and **Flow** cleanly spaced (with **AirPods** still opening first, and Back from **Flow** returning to **AirPods**). Open **Flow**, tap the readiness strip to allow **Microphone**, then open **Key Vault** and paste a free Google AI Studio key (for live streaming). Confirm the key saves masked (`AIza••••xxxx`) and shows `Active`.
 2. **Whisper pickup & AirPods A2DP coexistence.** Play music on your **AirPods Pro 3**, tap **Speak** on the **Flow** tab, and speak softly / whisper for 15–30 seconds: confirm your AirPods music does not drop into tinny call quality (built-in phone mic stays active by default), the 14 waveform bars visibly react to whispers, live interim words appear as you speak, and tapping the stop square delivers clean sharpened text.
 3. **Cross-app persistence, Claude Artifacts & cursor-safe paste.** Make sure **pro · Breathe** is connected in Android Accessibility (and **pro** is set to **Unrestricted** battery in One UI App info). Open **Claude**, tap into a prompt box, and launch **Flow** from the **Flow** Quick Settings tile (or your Samsung One Hand Operation+ edge swipe / Side button double-press shortcut). Start talking, dismiss the keyboard, scroll through a Claude Artifact or switch to another app mid-thought, then tap **Done** on the draggable floating pill:
    - When the cursor is inside a text box, confirm your words paste right at the cursor without erasing text already in the box.
@@ -138,6 +138,20 @@ Everything below is the earlier checklist, kept for reference.
 8. Recheck AirPods/Beats listening controls, music, heart readings and temporary pop-ups. Routine headphone events should not cover or extend the breath. Keep original app identity/signature and existing update flow. Follow the updater and headphone checks in [the previous checklist](docs/BREATHING_AND_UPDATES.md).
 
 Cloud unit/integration/render tests are recorded in [the delivery notes](docs/APP_OPEN_BREATHING.md). They do not measure a physical Galaxy's event delivery, compositor timing, gesture behavior, background retention or Bluetooth.
+
+## Dictation accuracy and tab look (22 December 2026): check on the S26 FE
+
+1. **Long sentence.** Open Flow, tap **Speak**, wait for "Listening", talk naturally for 30 seconds, then stop. The result should read as you said it, with punctuation.
+2. **Words that used to disappear.** Say "There is actually no problem, so don't scratch that paint." Every word should survive.
+3. **Self-correction.** Say "Meet me at five, no wait, six." You should get "six".
+4. **Three styles.** In **Models, Speed & Vocabulary**, try **Clean**, **Every word** and **Smart rewrite**.
+5. **Music.** Play something, dictate, and confirm it pauses and comes back.
+6. **Offline.** Turn on airplane mode with the offline model installed and dictate once.
+7. **Look.** Compare Breathe and Flow with the AirPods tab in light and dark.
+8. **Two in a row.** Dictate, tap Stop, and tap the microphone again at once. Both should come through complete.
+9. **Web text boxes.** Dictate into a box in Chrome that already has a few words. There should be one space between the old and new words.
+
+Cloud checks for these: **651 tests** (44 in `:core-asr`, 16 in `:feature-dictation`, 591 in `:app`), lint and the release APK build. No phone and no real speech service was used.
 
 ## Retained headphone and updater checks
 
