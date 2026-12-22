@@ -9,8 +9,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The setup leaves extra options (offline mode, tool versions) in GRADLE_FLAGS.
-run() { ./gradlew ${GRADLE_FLAGS:-} --no-configuration-cache "$@"; }
+# The setup leaves extra options (tool versions, offline mode) in GRADLE_FLAGS. Offline mode is
+# dropped here: the saved library cache lacks a file that lint needs, so it has to be allowed to
+# download what is missing (seen 2026-12-22: org.ow2.asm:asm:9.9).
+FLAGS="${GRADLE_FLAGS:-}"
+FLAGS="${FLAGS//--offline/}"
+run() { ./gradlew $FLAGS --no-configuration-cache "$@"; }
 
 echo "== 1/3 Unit tests"
 run :core-asr:testDebugUnitTest :feature-dictation:testDebugUnitTest :app:testFossDebugUnitTest

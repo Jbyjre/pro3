@@ -11,7 +11,7 @@
 # Usage:   android/tools/cloud-setup.sh [WORKDIR]        (default: $HOME/pro-build)
 # Then:    source WORKDIR/env.sh
 #          cd android && ./gradlew $GRADLE_FLAGS :app:testFossDebugUnitTest
-#          ./gradlew $GRADLE_FLAGS lintFossRelease assembleFossRelease     (what CI runs)
+#          tools/preflight.sh     (tests, lint and release APK, as CI runs them)
 #
 # Safe to run again: anything already in WORKDIR is skipped. Needs: curl, tar, python3.
 # Untrusted downloads are unpacked only into WORKDIR subfolders, never into the repository.
