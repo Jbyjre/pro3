@@ -76,6 +76,7 @@ import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
 import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
+import me.kavishdevar.librepods.flow.asr.model.WritingStyle
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
 import me.kavishdevar.librepods.flow.dictation.service.FlowTriggerActivity
@@ -97,6 +98,7 @@ fun FlowEngineSettingsSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    var showAdvanced by remember { mutableStateOf(false) }
     var vocabInput by remember { mutableStateOf("") }
     var vocabSearch by remember { mutableStateOf("") }
 
@@ -122,6 +124,28 @@ fun FlowEngineSettingsSheet(
         ) {
             SheetHeader("Models, Speed & Vocabulary", "Pick simple recipes or tune every layer", palette, onDismiss)
 
+            // The one choice that changes what gets typed, first and in plain words.
+            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("How your words come out", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                    WritingStyle.entries.forEach { style ->
+                        SelectableOptionRow(
+                            title = style.label,
+                            subtitle = style.summary,
+                            selected = settings.writingStyle == style,
+                            palette = palette,
+                            onClick = { settingsStore.update { it.copy(writingStyle = style) } },
+                        )
+                    }
+                    ToggleRow("Best accuracy", "When you stop, the whole recording is transcribed again in one piece and that text is used", settings.finalAccuracyPassEnabled, palette) { v ->
+                        settingsStore.update { it.copy(finalAccuracyPassEnabled = v) }
+                    }
+                    ToggleRow("Pause music while you talk", "Stops music and videos being picked up by the microphone", settings.pauseMediaWhileDictating, palette) { v ->
+                        settingsStore.update { it.copy(pauseMediaWhileDictating = v) }
+                    }
+                }
+            }
+
             // 1-Tap Quick Setup Recipes
             Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -139,10 +163,9 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.AUTO,
-                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
+                                    polishBrain = PolishBrainChoice.AUTO,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
-                                    smartModeEnabled = true,
                                 )
                             }
                         }
@@ -155,11 +178,10 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_POWER,
-                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
+                                    polishBrain = PolishBrainChoice.AUTO,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
                                     speechLanguage = "en",
-                                    smartModeEnabled = true,
                                 )
                             }
                         }
@@ -172,11 +194,10 @@ fun FlowEngineSettingsSheet(
                                 it.copy(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_LIGHT,
-                                    polishBrain = PolishBrainChoice.LOCAL_CLEAN,
+                                    polishBrain = PolishBrainChoice.AUTO,
                                     chunkedQueueEnabled = true,
                                     chunkCadenceMs = 2_000,
                                     speechLanguage = "en",
-                                    smartModeEnabled = true,
                                 )
                             }
                         }
@@ -225,119 +246,123 @@ fun FlowEngineSettingsSheet(
                 }
             }
 
-            // Rolling 2-second chunked queue + language
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Speed & chunk queue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                    ToggleRow(
-                        title = "Rolling chunk pre-transcription",
-                        subtitle = "Splits live speech into quick overlapping chunks so text is queued and ready while you're still talking.",
-                        checked = settings.chunkedQueueEnabled,
-                        palette = palette,
-                        onCheckedChange = { v -> settingsStore.update { it.copy(chunkedQueueEnabled = v) } },
-                    )
-                    if (settings.chunkedQueueEnabled) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterPill("2 s (Fastest)", settings.chunkCadenceMs <= 2_000, palette) {
-                                settingsStore.update { it.copy(chunkCadenceMs = 2_000) }
-                            }
-                            FilterPill("3 s (Balanced)", settings.chunkCadenceMs in 2_001..3_000, palette) {
-                                settingsStore.update { it.copy(chunkCadenceMs = 3_000) }
-                            }
-                            FilterPill("4 s (Context)", settings.chunkCadenceMs > 3_000, palette) {
-                                settingsStore.update { it.copy(chunkCadenceMs = 4_000) }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = palette.line)
-                    Text("Speech language", style = MaterialTheme.typography.labelLarge, color = palette.ink)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterPill("English (Recommended)", settings.speechLanguage == "en", palette) {
-                            settingsStore.update { it.copy(speechLanguage = "en") }
-                        }
-                        FilterPill("Auto detect", settings.speechLanguage == "auto", palette) {
-                            settingsStore.update { it.copy(speechLanguage = "auto") }
-                        }
-                    }
-                    Text(
-                        "Setting English explicitly avoids Cohere's accuracy drop on short (<4 s) clips.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary,
-                    )
-                    HorizontalDivider(color = palette.line)
-                    ToggleRow(
-                        title = "Cohere Trial Quota-Saver (1 call/dictation)",
-                        subtitle = "Protects Cohere's 1,000/month free trial limit by sending one clean recording on stop instead of slicing every 2-3 seconds.",
-                        checked = settings.cohereQuotaSaverSinglePass,
-                        palette = palette,
-                        onCheckedChange = { v -> settingsStore.update { it.copy(cohereQuotaSaverSinglePass = v) } },
-                    )
-                }
+            TextButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    if (showAdvanced) "Hide advanced options" else "Advanced options",
+                    color = palette.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
-
-            // Speech cleanup selector (default: offline Local Clean, never rewrites or reorders)
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Speech cleanup (never rewrites your words)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                    Text(
-                        "Removes ums, stutters, and fixes custom vocabulary without changing your meaning or sentence order. On-Device Clean runs offline in <2 ms.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary,
-                    )
-                    val orderedBrains = remember {
-                        listOf(PolishBrainChoice.LOCAL_CLEAN, PolishBrainChoice.OFF) +
-                            PolishBrainChoice.entries.filter { it != PolishBrainChoice.LOCAL_CLEAN && it != PolishBrainChoice.OFF }
-                    }
-                    orderedBrains.forEach { brain ->
-                        SelectableOptionRow(
-                            title = brain.label,
-                            subtitle = brain.summary,
-                            selected = settings.polishBrain == brain,
+            if (showAdvanced) {
+                // Rolling 2-second chunked queue + language
+                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Speed & chunk queue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        ToggleRow(
+                            title = "Rolling chunk pre-transcription",
+                            subtitle = "Splits live speech into quick overlapping chunks so text is queued and ready while you're still talking.",
+                            checked = settings.chunkedQueueEnabled,
                             palette = palette,
-                            onClick = {
-                                settingsStore.update {
-                                    it.copy(
-                                        polishBrain = brain,
-                                        postPolishEnabled = brain != PolishBrainChoice.OFF,
-                                    )
+                            onCheckedChange = { v -> settingsStore.update { it.copy(chunkedQueueEnabled = v) } },
+                        )
+                        if (settings.chunkedQueueEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterPill("2 s (Fastest)", settings.chunkCadenceMs <= 2_000, palette) {
+                                    settingsStore.update { it.copy(chunkCadenceMs = 2_000) }
                                 }
-                            },
+                                FilterPill("3 s (Balanced)", settings.chunkCadenceMs in 2_001..3_000, palette) {
+                                    settingsStore.update { it.copy(chunkCadenceMs = 3_000) }
+                                }
+                                FilterPill("4 s (Context)", settings.chunkCadenceMs > 3_000, palette) {
+                                    settingsStore.update { it.copy(chunkCadenceMs = 4_000) }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = palette.line)
+                        Text("Speech language", style = MaterialTheme.typography.labelLarge, color = palette.ink)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterPill("English (Recommended)", settings.speechLanguage == "en", palette) {
+                                settingsStore.update { it.copy(speechLanguage = "en") }
+                            }
+                            FilterPill("Auto detect", settings.speechLanguage == "auto", palette) {
+                                settingsStore.update { it.copy(speechLanguage = "auto") }
+                            }
+                        }
+                        Text(
+                            "Setting English explicitly avoids Cohere's accuracy drop on short (<4 s) clips.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
+                        )
+                        HorizontalDivider(color = palette.line)
+                        ToggleRow(
+                            title = "Cohere Trial Quota-Saver (1 call/dictation)",
+                            subtitle = "Protects Cohere's 1,000/month free trial limit by sending one clean recording on stop instead of slicing every 2-3 seconds.",
+                            checked = settings.cohereQuotaSaverSinglePass,
+                            palette = palette,
+                            onCheckedChange = { v -> settingsStore.update { it.copy(cohereQuotaSaverSinglePass = v) } },
                         )
                     }
                 }
-            }
 
-            // Execution mode + Dual-Engine Racing
-            Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Execution profile", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                    ExecutionMode.entries.forEach { mode ->
-                        SelectableOptionRow(
-                            title = mode.label,
-                            subtitle = mode.summary,
-                            selected = settings.executionMode == mode,
-                            palette = palette,
-                            onClick = { settingsStore.update { it.copy(executionMode = mode) } },
+                // Speech cleanup selector (default: offline Local Clean, never rewrites or reorders)
+                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Punctuation and tidy-up", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        Text(
+                            "Who does the finishing touches. None of these may change your words, except the Email and Notes styles, which you pick on purpose.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
                         )
-                    }
-                    if (settings.executionMode == ExecutionMode.DUAL_RACE) {
-                        HorizontalDivider(color = palette.line)
-                        RacingStrategy.entries.forEach { strategy ->
+                        val orderedBrains = remember {
+                            listOf(PolishBrainChoice.LOCAL_CLEAN, PolishBrainChoice.OFF) +
+                                PolishBrainChoice.entries.filter { it != PolishBrainChoice.LOCAL_CLEAN && it != PolishBrainChoice.OFF }
+                        }
+                        orderedBrains.forEach { brain ->
                             SelectableOptionRow(
-                                title = strategy.label,
-                                subtitle = strategy.summary,
-                                selected = settings.racingStrategy == strategy,
+                                title = brain.label,
+                                subtitle = brain.summary,
+                                selected = settings.polishBrain == brain,
                                 palette = palette,
-                                onClick = { settingsStore.update { it.copy(racingStrategy = strategy) } },
+                                onClick = {
+                                    settingsStore.update { it.copy(polishBrain = brain) }
+                                },
                             )
                         }
-                        if (settings.racingStrategy != RacingStrategy.FASTEST_VALID) {
-                            Text("Cloud SMART grace window: ${settings.graceWindowMs} ms", style = MaterialTheme.typography.labelMedium, color = palette.ink)
-                            Slider(
-                                value = settings.graceWindowMs.toFloat(),
-                                onValueChange = { v -> settingsStore.update { it.copy(graceWindowMs = (v / 50f).roundToInt() * 50L) } },
-                                valueRange = FlowSettings.MIN_GRACE_WINDOW_MS.toFloat()..FlowSettings.MAX_GRACE_WINDOW_MS.toFloat(),
+                    }
+                }
+
+                // Execution mode + Dual-Engine Racing
+                Surface(color = palette.surface, shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Execution profile", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        ExecutionMode.entries.forEach { mode ->
+                            SelectableOptionRow(
+                                title = mode.label,
+                                subtitle = mode.summary,
+                                selected = settings.executionMode == mode,
+                                palette = palette,
+                                onClick = { settingsStore.update { it.copy(executionMode = mode) } },
                             )
+                        }
+                        if (settings.executionMode == ExecutionMode.DUAL_RACE) {
+                            HorizontalDivider(color = palette.line)
+                            RacingStrategy.entries.forEach { strategy ->
+                                SelectableOptionRow(
+                                    title = strategy.label,
+                                    subtitle = strategy.summary,
+                                    selected = settings.racingStrategy == strategy,
+                                    palette = palette,
+                                    onClick = { settingsStore.update { it.copy(racingStrategy = strategy) } },
+                                )
+                            }
+                            if (settings.racingStrategy != RacingStrategy.FASTEST_VALID) {
+                                Text("Cloud SMART grace window: ${settings.graceWindowMs} ms", style = MaterialTheme.typography.labelMedium, color = palette.ink)
+                                Slider(
+                                    value = settings.graceWindowMs.toFloat(),
+                                    onValueChange = { v -> settingsStore.update { it.copy(graceWindowMs = (v / 50f).roundToInt() * 50L) } },
+                                    valueRange = FlowSettings.MIN_GRACE_WINDOW_MS.toFloat()..FlowSettings.MAX_GRACE_WINDOW_MS.toFloat(),
+                                )
+                            }
                         }
                     }
                 }
@@ -374,12 +399,6 @@ fun FlowEngineSettingsSheet(
                     }
                     ToggleRow("Gentle quiet-mic lift (optional)", "Off by default so cloud speech engines get raw undistorted audio", settings.whisperBoostEnabled, palette) { v ->
                         settingsStore.update { it.copy(whisperBoostEnabled = v) }
-                    }
-                    ToggleRow("Final accuracy pass", "After stopping, re-checks recordings over 1.5 s with Gemini Transcribe 1 verbatim", settings.finalAccuracyPassEnabled, palette) { v ->
-                        settingsStore.update { it.copy(finalAccuracyPassEnabled = v) }
-                    }
-                    ToggleRow("Light cleanup on stop", "Removes ums, stutters, and false starts locally after verbatim transcription", settings.smartModeEnabled, palette) { v ->
-                        settingsStore.update { it.copy(smartModeEnabled = v) }
                     }
                     ToggleRow("Auto-paste at cursor", "Inserts directly into the focused text box without spamming your clipboard", settings.autoPasteEnabled, palette) { v ->
                         settingsStore.update { it.copy(autoPasteEnabled = v) }

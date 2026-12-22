@@ -533,7 +533,7 @@ fun FlowScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Every dictation saves locally before it hits the network, so you can replay, swipe to delete, or re-transcribe with Cohere, Gemini, Groq, or on-device Nano anytime.",
+                            text = "Every dictation saves locally before it hits the network, so you can replay, swipe to delete, or re-transcribe with Cohere, Gemini, or on-device Nano anytime.",
                             color = palette.secondary,
                             style = MaterialTheme.typography.bodySmall,
                         )

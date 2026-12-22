@@ -120,12 +120,6 @@ enum class ApiVendor(
         keyPrefixHint = "sk-or-...",
         dashboardUrl = "https://openrouter.ai/settings/keys",
     ),
-    GROQ(
-        displayName = "Groq",
-        defaultBaseUrl = "https://api.groq.com/openai/v1",
-        keyPrefixHint = "gsk_...",
-        dashboardUrl = "https://console.groq.com/keys",
-    ),
     OPENAI_COMPATIBLE(
         displayName = "OpenAI-Compatible",
         defaultBaseUrl = "https://api.openai.com/v1",
@@ -193,7 +187,7 @@ enum class SpeechProviderChoice(
     AUTO(
         label = "Smart Auto",
         shortLabel = "Auto",
-        summary = "Uses Gemini Live when a Google key is ready, else Cohere, OpenRouter, Groq, or on-device Nano.",
+        summary = "Uses Gemini Live when a Google key is ready, else Cohere, OpenRouter, or on-device Nano.",
     ),
     GEMINI_LIVE(
         label = "Gemini Live 1 (Streaming)",
@@ -225,11 +219,6 @@ enum class SpeechProviderChoice(
         shortLabel = "Local Nano",
         summary = "100% free & private on your phone via ONNX Runtime ARM64.",
     ),
-    GROQ_WHISPER(
-        label = "Groq Whisper v3 Turbo",
-        shortLabel = "Groq Whisper",
-        summary = "Fast cloud batch transcription in rolling chunks.",
-    ),
 }
 
 /**
@@ -243,18 +232,18 @@ enum class PolishBrainChoice(
     val summary: String,
 ) {
     AUTO(
-        label = "Cloud Light Clean (Optional)",
-        shortLabel = "Cloud Clean",
+        label = "Automatic (Recommended)",
+        shortLabel = "Auto",
         modelId = null,
         preferredVendor = null,
-        summary = "Optional light AI cleanup across your keys. Strictly guarded to never rewrite or reorder your sentences.",
+        summary = "Adds punctuation with your Google or Cohere key, then tidies on the phone. A check throws the answer away if any word changed.",
     ),
     LOCAL_CLEAN(
-        label = "On-Device Clean (Default · Instant)",
-        shortLabel = "Local Clean",
+        label = "On this phone only",
+        shortLabel = "Phone only",
         modelId = null,
         preferredVendor = null,
-        summary = "100% offline, <2 ms. Removes ums/stutters and fixes spelling without ever changing your meaning or sentence order.",
+        summary = "No text is sent anywhere for tidying. Removes ums and stutters. Adds no punctuation.",
     ),
     GEMINI_35_FLASH_LITE(
         label = "Gemini 3.5 Flash Lite",
@@ -305,25 +294,34 @@ enum class PolishBrainChoice(
         preferredVendor = ApiVendor.COHERE,
         summary = "Fast, lightweight Cohere light cleanup model.",
     ),
-    GROQ_QWEN(
-        label = "Groq Qwen 3.8 27B",
-        shortLabel = "Qwen 27B",
-        modelId = "qwen/qwen3.8-27b",
-        preferredVendor = ApiVendor.GROQ,
-        summary = "Fast light cleanup via Groq.",
-    ),
     OFF(
-        label = "Off · Raw clean ASR",
+        label = "Off",
         shortLabel = "Off",
         modelId = null,
         preferredVendor = null,
-        summary = "Skip the LLM pass and keep the speech engine's direct transcript.",
+        summary = "Keeps exactly what the speech engine returned.",
     ),
 }
 
 /**
  * Selectable Flow tab UI layout styles matching `pro`'s design quality.
  */
+/** How dictated speech is written out. */
+enum class WritingStyle(val label: String, val summary: String) {
+    CLEAN(
+        label = "Clean (Recommended)",
+        summary = "Your words with punctuation. Ums, stutters and false starts are taken out.",
+    ),
+    EXACT(
+        label = "Every word",
+        summary = "Everything you said, including um and repeats, with punctuation.",
+    ),
+    SMART(
+        label = "Smart rewrite",
+        summary = "The speech service tidies and formats for you. It can change your wording, and Google also follows spoken commands like \"scratch that\".",
+    ),
+}
+
 enum class FlowStudioStyle(val label: String, val summary: String) {
     APPLE_GLASS(
         label = "Apple Glass",
@@ -499,8 +497,6 @@ enum class EngineTag(val label: String) {
     COHERE_TRANSCRIBE_NANO("Cohere Transcribe 2 Nano"),
     COHERE_POLISH("Cohere Command"),
     OPENROUTER_COHERE("OpenRouter Cohere"),
-    GROQ_WHISPER("Groq Whisper v3 Turbo"),
-    GROQ_POLISH("Groq Qwen 3.8 27B"),
     LOCAL_COHERE_NANO("Local Cohere Nano"),
     LOCAL_CLEAN_POLISH("Local Clean"),
     LOCAL_PARAKEET_TDT("Local Parakeet TDT"),
@@ -549,10 +545,12 @@ data class FlowSettings(
     val audioSource: AudioSourceKind = AudioSourceKind.BUILT_IN_MIC,
     val whisperBoostEnabled: Boolean = false,
     val useUnprocessedAudio: Boolean = false,
-    /** Controls light cleanup and polish only; Live and batch ASR always run in verbatim mode. */
-    val smartModeEnabled: Boolean = true,
+    /** How the final text reads. Live preview is always word for word. */
+    val writingStyle: WritingStyle = WritingStyle.CLEAN,
+    /** After Stop, transcribe the whole recording again in one piece and use that text. */
     val finalAccuracyPassEnabled: Boolean = true,
-    val postPolishEnabled: Boolean = true,
+    /** Pause music and videos while the microphone is listening so they are not picked up. */
+    val pauseMediaWhileDictating: Boolean = true,
     val defaultPersona: DictationPersona = DictationPersona.AUTO,
     val autoPasteEnabled: Boolean = true,
     val keepOnClipboardAfterPaste: Boolean = false,
@@ -566,7 +564,7 @@ data class FlowSettings(
     val personaOverrides: Map<String, DictationPersona> = emptyMap(),
     // Flow v2/v3 additions
     val speechProvider: SpeechProviderChoice = SpeechProviderChoice.AUTO,
-    val polishBrain: PolishBrainChoice = PolishBrainChoice.LOCAL_CLEAN,
+    val polishBrain: PolishBrainChoice = PolishBrainChoice.AUTO,
     val cohereSpeechModel: CohereSpeechModel = CohereSpeechModel.POWER_2B,
     val cohereTextModel: CohereTextModel = CohereTextModel.COMMAND_R7B_LIGHT,
     val speechLanguage: String = "en",

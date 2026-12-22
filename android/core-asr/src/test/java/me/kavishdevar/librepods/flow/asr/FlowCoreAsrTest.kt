@@ -19,12 +19,13 @@ import me.kavishdevar.librepods.flow.asr.engine.CursorTextSplicer
 import me.kavishdevar.librepods.flow.asr.engine.GeminiBatchTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveConfig
 import me.kavishdevar.librepods.flow.asr.engine.GeminiLiveTranscribeClient
-import me.kavishdevar.librepods.flow.asr.engine.GroqAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.LiveWordTicker
 import me.kavishdevar.librepods.flow.asr.engine.LocalTranscriptCleaner
 import me.kavishdevar.librepods.flow.asr.engine.OpenRouterTranscribeClient
 import me.kavishdevar.librepods.flow.asr.engine.OverlapTranscriptStitcher
+import me.kavishdevar.librepods.flow.asr.engine.PolishAndOpenAiClient
 import me.kavishdevar.librepods.flow.asr.engine.PolishFidelityGuard
+import me.kavishdevar.librepods.flow.asr.engine.PunctuationGuard
 import me.kavishdevar.librepods.flow.asr.engine.RollingChunkSlicer
 import me.kavishdevar.librepods.flow.asr.local.BsgzUnpacker
 import me.kavishdevar.librepods.flow.asr.local.CohereMelFrontend
@@ -43,6 +44,8 @@ import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
 import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
+import me.kavishdevar.librepods.flow.asr.model.WritingStyle
+import me.kavishdevar.librepods.flow.asr.model.PolishBrainChoice
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocket
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketFactory
 import me.kavishdevar.librepods.flow.asr.network.FlowWebSocketListener
@@ -244,14 +247,14 @@ class FlowCoreAsrTest {
     }
 
     @Test
-    fun batchParsersExtractGeminiAndGroqPayloadsCleanly() {
+    fun batchParsersExtractGeminiAndChatPayloadsCleanly() {
         assertEquals(
             "Hello from Gemini Transcribe 1",
             GeminiBatchTranscribeClient.parseInteractionText("""{"output_text":"Hello from Gemini Transcribe 1"}"""),
         )
         assertEquals(
             "Polished by Qwen 3.8",
-            GroqAndOpenAiClient.parseOpenAiChoiceText("""{"choices":[{"message":{"content":"Polished by Qwen 3.8"}}]}"""),
+            PolishAndOpenAiClient.parseOpenAiChoiceText("""{"choices":[{"message":{"content":"Polished by Qwen 3.8"}}]}"""),
         )
     }
 
@@ -266,7 +269,7 @@ class FlowCoreAsrTest {
 
         val g1 = vault.upsertKey(ApiKeyEntry(vendor = ApiVendor.GOOGLE_AI_STUDIO, label = "Personal Free", secret = "AIzaPrimary123456"), makeActive = true)
         val g2 = vault.upsertKey(ApiKeyEntry(vendor = ApiVendor.GOOGLE_AI_STUDIO, label = "AI Pro Paid ZDR", secret = "AIzaBackup987654", paidTier = true, zdrEnabled = true))
-        val groq = vault.upsertKey(ApiKeyEntry(vendor = ApiVendor.GROQ, label = "Groq Polish", secret = "gsk_1234567890"))
+        val chat = vault.upsertKey(ApiKeyEntry(vendor = ApiVendor.OPENAI_COMPATIBLE, label = "Chat Polish", secret = "sk-1234567890"))
 
         // Plaintext secret must never appear raw in persisted storage bytes.
         val rawPersisted = memStorage.bytes!!.toString(Charsets.UTF_8)
@@ -281,10 +284,10 @@ class FlowCoreAsrTest {
         vault.setPolicy(KeyPolicy.PER_CAPABILITY)
         vault.bindCapability(KeyCapability.LIVE_STREAMING, g1.id)
         vault.bindCapability(KeyCapability.BATCH_RECOVERY, g2.id)
-        vault.bindCapability(KeyCapability.AI_POLISH, groq.id)
+        vault.bindCapability(KeyCapability.AI_POLISH, chat.id)
         assertEquals(g1.id, vault.resolveKey(KeyCapability.LIVE_STREAMING, ApiVendor.GOOGLE_AI_STUDIO)?.entry?.id)
         assertEquals(g2.id, vault.resolveKey(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)?.entry?.id)
-        assertEquals(groq.id, vault.resolveKey(KeyCapability.AI_POLISH, ApiVendor.GROQ)?.entry?.id)
+        assertEquals(chat.id, vault.resolveKey(KeyCapability.AI_POLISH, ApiVendor.OPENAI_COMPATIBLE)?.entry?.id)
 
         // 3. EXPLICIT_FAILOVER with HTTP 429 cooldown
         vault.setPolicy(KeyPolicy.EXPLICIT_FAILOVER)
@@ -422,17 +425,17 @@ class FlowCoreAsrTest {
             CohereChatPolishClient.parseChatResponseText("""{"choices":[{"message":{"content":"Fallback text."}}]}"""),
         )
 
-        val gem35 = JSONObject(GroqAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemini-3.5-flash-lite"))
+        val gem35 = JSONObject(PolishAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemini-3.5-flash-lite"))
         assertEquals("MINIMAL", gem35.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
         assertTrue(gem35.has("systemInstruction"))
         assertEquals(
             "Test.",
-            GroqAndOpenAiClient.parseGenerateContentText(
+            PolishAndOpenAiClient.parseGenerateContentText(
                 """{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"},{"text":"Test."}]}}]}"""
             ),
         )
 
-        val gemma = JSONObject(GroqAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemma-4-26b-a4b-it"))
+        val gemma = JSONObject(PolishAndOpenAiClient.buildGeminiGenerateContentJson("um test", "Polish cleanly.", "gemma-4-26b-a4b-it"))
         assertFalse("Gemma must omit systemInstruction", gemma.has("systemInstruction"))
         assertFalse("Gemma must omit thinkingConfig", gemma.getJSONObject("generationConfig").has("thinkingConfig"))
         val gemmaUser = gemma.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
@@ -1247,6 +1250,93 @@ class FlowCoreAsrTest {
         vault.recordFailure(key1.id, httpStatus = 429, reason = "Quota exceeded", retryAfterMs = 60_000L)
         val after429Seq = vault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
         assertEquals(listOf(key2.id), after429Seq.map { it.entry.id })
+    }
+
+    // ---- Flow v6: dictation accuracy ----
+
+    @Test
+    fun localTranscriptCleanerNeverDeletesOrChangesOrdinaryWords() {
+        // Each of these lost or changed real words before v6.
+        val untouched = listOf(
+            "There is actually no problem.",
+            "Please don't scratch that paint.",
+            "We can't wait no longer.",
+            "I need to whisper so the flow of the call is not broken.",
+            "To err is human.",
+            "Uh-oh, the build failed.",
+            "My code is five five two.",
+            "It was so so good.",
+            "Open google.com and check version 2.1.2 firmware.",
+            "My iPhone is here.",
+        )
+        for (sentence in untouched) {
+            assertEquals(sentence, LocalTranscriptCleaner.clean(sentence, VocabularyPacks.DEFAULT_TERMS))
+        }
+        assertEquals("Hmm.", LocalTranscriptCleaner.clean("Hmm."))
+        assertEquals("Hello. Yes.", LocalTranscriptCleaner.clean("Hello. Um. Yes."))
+        assertEquals("Bring fruit, e.g. apples.", LocalTranscriptCleaner.clean("bring fruit, e.g. apples."))
+        assertEquals("I think it is done.", LocalTranscriptCleaner.clean("I I think it it is done."))
+    }
+
+    @Test
+    fun punctuationGuardAcceptsOnlyPunctuationAndCapitalChanges() {
+        val raw = "hey um can you send me the report by friday its urgent"
+        val good = "Hey, um, can you send me the report by Friday? It's urgent."
+        assertEquals(good, PunctuationGuard.accept(raw, good))
+        assertEquals(good, PunctuationGuard.accept(raw, "\"$good\""))
+        assertNull(PunctuationGuard.accept(raw, "Hey, can you send me the report by Friday? It's urgent."))
+        assertNull(PunctuationGuard.accept(raw, "Hey, um, can you email me the report by Friday? It's urgent."))
+        assertNull(PunctuationGuard.accept(raw, "Here is the text: $good"))
+        assertNull(PunctuationGuard.accept(raw, ""))
+        assertNull(PunctuationGuard.accept("meet me at five", "Meet me at 5."))
+        assertNull(PunctuationGuard.accept("we are now here", "We are nowhere."))
+
+        assertTrue(PunctuationGuard.needsPunctuation(raw))
+        assertTrue(PunctuationGuard.needsPunctuation("Um so for the meeting I think we should uh invite Alice and wait no Bob and Carol."))
+        assertFalse(PunctuationGuard.needsPunctuation("I'll be there in five."))
+        assertFalse(PunctuationGuard.needsPunctuation("Yes"))
+    }
+
+    @Test
+    fun batchRequestNamesTheLanguageAndFollowsTheWritingStyle() {
+        fun config(smart: Boolean, languages: List<String>) = GeminiBatchTranscribeClient.buildInteractionRequestJson(
+            inputPart = JSONObject().put("type", "audio").put("data", "AAA").put("mime_type", "audio/wav"),
+            languageCodes = languages,
+            smartMode = smart,
+        ).getJSONObject("generation_config").getJSONObject("transcription_config")
+
+        val exact = config(smart = false, languages = listOf("en-US"))
+        assertEquals("verbatim", exact.getString("mode"))
+        assertEquals("en-US", exact.getJSONArray("language_codes").getString(0))
+        val smart = config(smart = true, languages = emptyList())
+        assertEquals("smart", smart.getString("mode"))
+        assertFalse(smart.has("language_codes"))
+    }
+
+    @Test
+    fun settingsUpgradeToV6MovesToAutomaticTidyUpAndDropsRemovedService() {
+        val file = tempFolder.newFile("settings_v5.json")
+        file.writeText(
+            JSONObject()
+                .put("settingsVersion", 5)
+                .put("vocabPackVersion", 2)
+                .put("polishBrain", "LOCAL_CLEAN")
+                .put("speechProvider", "GROQ_WHISPER")
+                .put("smartModeEnabled", false)
+                .put("whisperBoostEnabled", true)
+                .put("finalAccuracyPassEnabled", false)
+                .put("customVocabulary", org.json.JSONArray(listOf("Groq", "Jake")))
+                .toString()
+        )
+        val migrated = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(file).current
+        assertEquals(PolishBrainChoice.AUTO, migrated.polishBrain)
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice.AUTO, migrated.speechProvider)
+        assertEquals(WritingStyle.EXACT, migrated.writingStyle)
+        assertEquals(listOf("Jake"), migrated.customVocabulary)
+        assertTrue(migrated.pauseMediaWhileDictating)
+        // Choices made under v5 are kept.
+        assertTrue(migrated.whisperBoostEnabled)
+        assertFalse(migrated.finalAccuracyPassEnabled)
     }
 
     private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {

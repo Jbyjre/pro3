@@ -52,7 +52,6 @@ object VocabularyPacks {
             "Command A",
             "Command R7B",
             "OpenRouter",
-            "Groq",
             "Qwen",
             "Parakeet",
             "Whisper",
@@ -272,6 +271,15 @@ object VocabularyPacks {
         "discord",
         "notion",
         "jira",
+    )
+
+    /**
+     * Words in the starter list that are also ordinary English. The on-phone tidy-up never changes
+     * their capitals, so "the flow of the call" or "I need to whisper" stay as spoken.
+     */
+    val EVERYDAY_WORDS: Set<String> = COMMON_WORDS_EXCLUDED_FROM_API_HINTS + setOf(
+        "whisper", "outlook", "rag", "rpm", "wer", "eta", "cc", "good lock", "one hand operation",
+        "dynamic island", "parakeet", "gemma", "cohere",
     )
 
     /**

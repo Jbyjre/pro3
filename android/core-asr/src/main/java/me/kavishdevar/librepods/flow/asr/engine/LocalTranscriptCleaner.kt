@@ -1,6 +1,7 @@
 package me.kavishdevar.librepods.flow.asr.engine
 
 import me.kavishdevar.librepods.flow.asr.model.DictationPersona
+import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import kotlin.math.min
 
 /**
@@ -18,17 +19,17 @@ import kotlin.math.min
  */
 object LocalTranscriptCleaner {
 
-    private val LEADING_FILLER_REGEX = Regex(
-        """^(?:(?:um+|uh+|ah+|ahh+|hmm+|hm+|mm-hmm|uh-huh)\b[\s,]*)+""",
-        RegexOption.IGNORE_CASE,
-    )
+    // Sounds that carry no meaning. Matched only as whole words, so "uh-oh", "uh-huh" (a yes),
+    // "ah-ha" and the verb "err" ("to err is human") are never touched.
+    private const val FILLER = """(?<![\w'-])(?:um+|uh+m*|uhm+|erm|ah+|hmm+|hm+)(?![\w'-])"""
 
-    private val LEADING_ER_REGEX = Regex(
-        """^(?:Er,\s*|(?:er+|err+)\b[\s,]*)""",
-    )
+    private val LEADING_FILLER_REGEX = Regex("""^(?:$FILLER[\s,.]*)+""", RegexOption.IGNORE_CASE)
+
+    // "er" is removed in lowercase only so all-caps names like "Gemini Robotics ER 2" survive.
+    private val LEADING_ER_REGEX = Regex("""^(?:Er,\s*|er(?![\w'-])[\s,]*)""")
 
     private val COMMA_WRAPPED_TIC_REGEX = Regex(
-        """,\s*(?:like|you know|um+|uh+|(?-i:er+)|hmm+|hm+)\s*,""",
+        """,\s*(?:like|you know|um+|uh+|(?-i:er)|erm|hmm+|hm+)\s*,""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -38,27 +39,31 @@ object LocalTranscriptCleaner {
         RegexOption.IGNORE_CASE,
     )
 
-    private val STANDALONE_FILLER_REGEX = Regex(
-        """\b(?:um+|uh+|ah+|ahh+|hmm+|hm+|mm-hmm|uh-huh)\b[,\s]*""",
-        RegexOption.IGNORE_CASE,
-    )
+    private val STANDALONE_FILLER_REGEX = Regex("""$FILLER[,\s]*""", RegexOption.IGNORE_CASE)
 
-    // Lowercase only so all-caps technical acronyms like "Gemini Robotics ER 2" are preserved.
-    private val STANDALONE_LOWER_ER_REGEX = Regex(
-        """\b(?:er+|err+)\b[,\s]*""",
-    )
+    private val STANDALONE_LOWER_ER_REGEX = Regex("""(?<![\w'-])er(?![\w'-])[,\s]*""")
 
     private val IMMEDIATE_STUTTER_REGEX = Regex(
-        """\b([A-Za-z']+)\s+\1\b""",
+        """\b([A-Za-z']+)\s+\1(?![\w'-])""",
         RegexOption.IGNORE_CASE,
     )
 
-    private val ALLOWED_REPEATED_WORDS = setOf("had", "that", "very", "really", "bye", "no", "wait", "far", "ha")
+    /**
+     * Only these small words are treated as a stutter when said twice. Everything else said twice
+     * ("five five", "very very", "bye bye", "had had", names) is kept exactly.
+     */
+    private val STUTTER_WORDS = setOf(
+        "i", "i'm", "i'll", "i've", "i'd", "the", "a", "an", "to", "and", "but", "of", "in", "on", "it", "it's",
+        "is", "we", "you", "he", "she", "they", "this", "my", "your", "if", "or", "for", "with", "can", "was",
+        "what", "when", "how", "at", "be", "are",
+    )
 
     private val SENTENCE_SPLIT_REGEX = Regex("""([.!?\n]+\s*)""")
 
+    // A correction is only recognised after a comma or dash. Without that, ordinary sentences such as
+    // "there is actually no problem" or "don't scratch that paint" must be left exactly as spoken.
     private val PIVOT_REGEX = Regex(
-        """(?:[,—\-:]\s*|\s+)(?:wait\s+no|no\s+wait|actually\s+no|scratch\s+that)(?:\s*[,—\-:]\s*|\s+)""",
+        """\s*[,—–;:]\s*(?:wait,?\s+no|no,?\s+wait|actually,?\s+no|scratch\s+that)(\s*[,—–;:.]\s*|\s+)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -101,13 +106,15 @@ object LocalTranscriptCleaner {
             previous = text
             text = IMMEDIATE_STUTTER_REGEX.replace(text) { m ->
                 val word = m.groupValues[1]
-                if (word.lowercase() in ALLOWED_REPEATED_WORDS) m.value else word
+                if (word.lowercase() in STUTTER_WORDS) word else m.value
             }
             guard++
         } while (text != previous && guard < 3)
 
         // 5. Clean punctuation spacing & collapse whitespace.
         text = text
+            // A sentence that was only a filler ("Um.") leaves its period behind.
+            .replace(Regex("""([.!?])(\s+\.)+(?=\s|$)"""), "$1")
             .replace(Regex("""\s+([,.!?;:])"""), "$1")
             .replace(Regex(""",\s*,+"""), ",")
             .replace(Regex("""^[,;\s]+"""), "")
@@ -116,13 +123,14 @@ object LocalTranscriptCleaner {
             .trim()
 
         // 6. Capitalize standalone "i" and sentence starts without altering other user casing.
-        text = text.replace(Regex("""\bi\b"""), "I")
+        text = text.replace(Regex("""(?<![\w.'-])i(?![\w-])(?!\.[A-Za-z])"""), "I")
         text = capitalizeSentenceStarts(text)
 
         // 7. Apply preferred spelling/casing from custom vocabulary (longest-first exact whole-word match).
         text = applyCustomVocabularyCasing(text, customVocabulary)
 
-        return text.trim()
+        // A message made only of sounds ("Hmm.") is kept rather than turned into nothing.
+        return text.trim().takeIf { out -> out.any { it.isLetterOrDigit() } } ?: raw.trim()
     }
 
     /**
@@ -153,6 +161,9 @@ object LocalTranscriptCleaner {
         while (attempts < 3) {
             attempts++
             val match = PIVOT_REGEX.find(current) ?: break
+            // With punctuation on both sides the correction is unmistakable; without it only the
+            // "speaker repeats the same word" rule below is safe enough to use.
+            val closedPivot = match.groupValues[1].isNotBlank()
             val beforeRaw = current.substring(0, match.range.first).trimEnd(',', ' ', '-', '—')
             val afterRaw = current.substring(match.range.last + 1).trimStart(',', ' ', '-', '—')
             if (beforeRaw.isEmpty() || afterRaw.isEmpty()) break
@@ -178,6 +189,8 @@ object LocalTranscriptCleaner {
                 current = keptBefore + afterRaw
                 continue
             }
+
+            if (!closedPivot) break
 
             // Strategy 2: Shared trailing noun ("5 minutes, scratch that, 10 minutes").
             if (afterTokens.size >= 2 && beforeTokens.size >= 2) {
@@ -217,21 +230,36 @@ object LocalTranscriptCleaner {
     private fun normToken(token: String): String =
         token.lowercase().replace(Regex("""[^a-z0-9']"""), "")
 
+    /** Words ending in a period that do not end a sentence. */
+    private val ABBREVIATIONS = setOf("e.g.", "i.e.", "vs.", "a.m.", "p.m.", "mr.", "mrs.", "ms.", "dr.")
+
     private fun capitalizeSentenceStarts(input: String): String {
         if (input.isEmpty()) return input
-        val sb = StringBuilder(input.length)
+        val sb = StringBuilder(input)
         var capNext = true
-        for (ch in input) {
-            if (capNext && ch.isLetter()) {
-                sb.append(ch.uppercaseChar())
+        var terminated = false
+        var wordStart = 0
+        for (index in input.indices) {
+            val ch = input[index]
+            if (ch.isWhitespace()) {
+                // A period only ends a sentence when a space follows ("google.com" stays lowercase).
+                if (terminated) capNext = true
+                if (ch == '\n') capNext = true
+                terminated = false
+                wordStart = index + 1
+                continue
+            }
+            if (capNext && ch.isLetterOrDigit()) {
+                // Leave names like "iPhone" and "eBay" alone.
+                val word = input.substring(index).takeWhile { !it.isWhitespace() }
+                if (ch.isLetter() && word.drop(1).none { it.isUpperCase() }) sb.setCharAt(index, ch.uppercaseChar())
                 capNext = false
-            } else {
-                sb.append(ch)
-                if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') {
-                    capNext = true
-                } else if (!ch.isWhitespace() && ch != '"' && ch != '\'') {
-                    capNext = false
-                }
+            }
+            if (ch == '.' || ch == '!' || ch == '?') {
+                val soFar = input.substring(wordStart, index + 1).lowercase()
+                terminated = soFar !in ABBREVIATIONS
+            } else if (ch != '"' && ch != '\'' && ch != ')') {
+                terminated = false
             }
         }
         return sb.toString()
@@ -242,12 +270,11 @@ object LocalTranscriptCleaner {
         var text = input
         val ordered = vocab
             .map { it.trim() }
-            .filter { it.length >= 2 }
+            .filter { it.length >= 2 && it.lowercase() !in VocabularyPacks.EVERYDAY_WORDS }
             .distinct()
             .sortedByDescending { it.length }
-            .take(120)
         for (term in ordered) {
-            val pattern = Regex("""(?<![A-Za-z0-9])${Regex.escape(term)}(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+            val pattern = Regex("""(?<![A-Za-z0-9.])${Regex.escape(term)}(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
             text = pattern.replace(text, Regex.escapeReplacement(term))
         }
         return text
