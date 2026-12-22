@@ -3,6 +3,7 @@ package me.kavishdevar.librepods.flow.asr
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector
 import me.kavishdevar.librepods.flow.asr.arbiter.SingleEmissionArbiter
 import me.kavishdevar.librepods.flow.asr.arbiter.TranscriptCandidate
 import me.kavishdevar.librepods.flow.asr.arbiter.TranscriptSanityGuard
@@ -199,10 +200,17 @@ class FlowCoreAsrTest {
 
         val setup = JSONObject(sentFrames[0]).getJSONObject("setup")
         assertEquals("models/gemini-transcribe-live-1", setup.getString("model"))
+        val txCfg = setup.getJSONObject("inputAudioTranscription")
+        assertEquals("VERBATIM", txCfg.getString("mode"))
+        assertEquals("en-US", txCfg.getJSONArray("languageCodes").getString(0))
         assertFalse("ZDR sessions must omit sessionResumption", setup.has("sessionResumption"))
         assertEquals(
             "START_SENSITIVITY_HIGH",
             setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection").getString("startOfSpeechSensitivity")
+        )
+        assertEquals(
+            "END_SENSITIVITY_LOW",
+            setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection").getString("endOfSpeechSensitivity")
         )
 
         // Queue 2 PCM chunks BEFORE setupComplete — neither may hit the wire yet!
@@ -216,19 +224,22 @@ class FlowCoreAsrTest {
         assertEquals(3, sentFrames.size)
         assertTrue(JSONObject(sentFrames[1]).has("realtimeInput"))
 
-        // Verify SMART mode replaces cumulative text instead of duplicating turns.
+        // Verify VERBATIM mode replaces interim previews in place and appends finalized segments.
         listener.onText(fakeWs, """{"serverContent":{"interimInputTranscription":{"text":"build a"}}}""")
         assertEquals("build a", client.updates.value.interimText)
-        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"Build a Flow tab."}}}""")
-        assertEquals("Build a Flow tab.", client.updates.value.finalizedText)
-        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"Build a Flow tab for voice dictation."}}}""")
+        listener.onText(fakeWs, """{"serverContent":{"interimInputTranscription":{"text":"build a Flow"}}}""")
+        assertEquals("build a Flow", client.updates.value.interimText)
+        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"Build a Flow tab"}}}""")
+        assertEquals("Build a Flow tab", client.updates.value.finalizedText)
+        assertEquals("", client.updates.value.interimText)
+        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"for voice dictation."}}}""")
         assertEquals("Build a Flow tab for voice dictation.", client.updates.value.finalizedText)
 
         val finalJob = async { client.finishAndAwaitFinal(finalizeTimeoutMs = 400L) }
         delay(40L)
-        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"Build a Flow tab for voice dictation."}}}""")
+        listener.onText(fakeWs, """{"serverContent":{"inputTranscription":{"text":"Thank you."}}}""")
         val finalText = finalJob.await()
-        assertEquals("Build a Flow tab for voice dictation.", finalText)
+        assertEquals("Build a Flow tab for voice dictation. Thank you.", finalText)
         assertTrue(sentFrames.any { it.contains("audioStreamEnd") })
     }
 
@@ -945,27 +956,41 @@ class FlowCoreAsrTest {
     // ---- Flow v4: migration, pre-AGC metering, soft speech, meaning preservation, quota ----
 
     @Test
-    fun flowSettingsStoreMigratesV3DefaultsToV4Cleanly() {
-        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
-        val prefs = ctx.getSharedPreferences("flow_settings", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().putString(
-            "settings_json",
+    fun flowSettingsStoreMigratesV4DefaultsToV5Cleanly() {
+        val settingsFile = tempFolder.newFile("settings_v4.json")
+        settingsFile.writeText(
             JSONObject()
-                .put("settingsVersion", 3)
-                .put("floatingUiStyle", "DYNAMIC_PILL")
-                .put("volumeShortcutMode", "VOLUME_DOWN_HOLD")
+                .put("settingsVersion", 4)
+                .put("floatingUiStyle", "FLOATING_ORB")
+                .put("volumeShortcutMode", "BOTH_VOLUME_KEYS")
                 .put("showQuickBubbleOnTextFocus", false)
-                .put("bubbleSnoozeMinutes", 15)
+                .put("whisperBoostEnabled", true)
+                .put("bubbleSnoozeMinutes", 20)
                 .toString()
-        ).commit()
+        )
 
-        val store = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx)
+        val store = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(settingsFile)
         val migrated = store.current
-        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.WISPR_FLOW, migrated.floatingUiStyle)
-        assertEquals(VolumeShortcutMode.OFF, migrated.volumeShortcutMode)
-        assertTrue(migrated.showQuickBubbleOnTextFocus)
-        assertEquals(15, migrated.bubbleSnoozeMinutes)
+        // v4 choices must be preserved untouched on upgrade to v5.
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.FLOATING_ORB, migrated.floatingUiStyle)
+        assertEquals(VolumeShortcutMode.BOTH_VOLUME_KEYS, migrated.volumeShortcutMode)
+        assertFalse(migrated.showQuickBubbleOnTextFocus)
+        assertEquals(20, migrated.bubbleSnoozeMinutes)
         assertTrue(migrated.cohereQuotaSaverSinglePass)
+        // v5 defaults: raw audio (whisperBoost off) and final accuracy pass enabled.
+        assertFalse(migrated.whisperBoostEnabled)
+        assertTrue(migrated.finalAccuracyPassEnabled)
+
+        // Ensure v5 save/reload persists explicit toggles cleanly.
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val ctxStore = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx)
+        ctxStore.update { it.copy(whisperBoostEnabled = true, finalAccuracyPassEnabled = false) }
+        val ctxReloaded = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx).current
+        assertTrue(ctxReloaded.whisperBoostEnabled)
+        assertFalse(ctxReloaded.finalAccuracyPassEnabled)
+        assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.WISPR_FLOW, ctxReloaded.floatingUiStyle)
+        assertEquals(VolumeShortcutMode.OFF, ctxReloaded.volumeShortcutMode)
+        assertTrue(ctxReloaded.showQuickBubbleOnTextFocus)
 
         // Verify exact custom fractions & size persist across reload without re-migrating.
         store.update {
@@ -981,7 +1006,7 @@ class FlowCoreAsrTest {
                 hasCustomQuickBubblePosition = true,
             )
         }
-        val reloaded = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(ctx).current
+        val reloaded = me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore(settingsFile).current
         assertEquals(me.kavishdevar.librepods.flow.asr.model.FloatingUiStyle.FLOATING_ORB, reloaded.floatingUiStyle)
         assertEquals(VolumeShortcutMode.HOLD_VOLUME_UP, reloaded.volumeShortcutMode)
         assertEquals(me.kavishdevar.librepods.flow.asr.model.BubbleSize.LARGE, reloaded.bubbleSize)
@@ -1097,6 +1122,111 @@ class FlowCoreAsrTest {
         // Verify Dec 2026 quota reference entries exist
         assertTrue(me.kavishdevar.librepods.flow.asr.vault.QuotaLimits.ALL.any { it.id == "cohere_trial" && it.monthlyCap == 1_000 })
         assertTrue(me.kavishdevar.librepods.flow.asr.vault.QuotaLimits.ALL.any { it.id == "gemini_live" })
+    }
+
+    @Test
+    fun batchInteractionBuilderSendsVerbatimModeAndCapsVocabularyAt100() {
+        val manyTerms = (1..150).map { "CustomTerm$it" }
+        val req = GeminiBatchTranscribeClient.buildInteractionRequestJson(
+            inputPart = JSONObject().put("type", "audio").put("data", "AAA").put("mime_type", "audio/wav"),
+            customVocabulary = manyTerms,
+        )
+        val txCfg = req.getJSONObject("generation_config").getJSONObject("transcription_config")
+        assertEquals("verbatim", txCfg.getString("mode"))
+        assertEquals(100, txCfg.getJSONArray("custom_vocabulary").length())
+        assertEquals(
+            "en-US",
+            GeminiLiveTranscribeClient.resolveLanguageCodes("en").single(),
+        )
+        assertTrue(GeminiLiveTranscribeClient.resolveLanguageCodes("auto").isEmpty())
+    }
+
+    @Test
+    fun spokenHintTermsExcludeCommonWordsAndStayWithin100WhileKeepingFullDefaultList() {
+        assertTrue(VocabularyPacks.SPOKEN_HINT_TERMS.size <= VocabularyPacks.MAX_API_HINT_TERMS)
+        val hintsLower = VocabularyPacks.SPOKEN_HINT_TERMS.map { it.lowercase() }.toSet()
+        for (common in listOf("commit", "branch", "deploy", "prompt", "token", "feedback", "flow", "breathe", "linear", "agenda")) {
+            assertFalse("Common word '$common' should not be sent as API hint", common in hintsLower)
+            assertTrue(
+                "Full DEFAULT_TERMS should still keep '$common' for local casing",
+                VocabularyPacks.DEFAULT_TERMS.any { it.equals(common, ignoreCase = true) },
+            )
+        }
+        val filtered = VocabularyPacks.filterApiHintTerms(listOf("commit", "MyExactBrandName", "deploy"))
+        assertEquals(listOf("MyExactBrandName"), filtered)
+    }
+
+    @Test
+    fun finalAccuracySelectorPrefersValidLongEnoughTranscriptAndRejectsShortOrHallucinated() {
+        assertTrue(
+            FinalAccuracySelector.shouldPrefer(
+                candidateText = "Please update the settings screen before Friday.",
+                liveText = "Please update settings screen Friday.",
+                elapsedMs = 4_000L,
+            )
+        )
+        assertFalse(
+            FinalAccuracySelector.shouldPrefer(
+                candidateText = "Please update",
+                liveText = "Please update the settings screen before Friday evening.",
+                elapsedMs = 5_000L,
+            )
+        )
+        assertFalse(
+            FinalAccuracySelector.shouldPrefer(
+                candidateText = "Thank you for watching.",
+                liveText = "Check the logs carefully.",
+                elapsedMs = 4_000L,
+            )
+        )
+    }
+
+    @Test
+    fun localTranscriptCleanerHandlesFalseStartsAndCommaWrappedFillersOnly() {
+        assertEquals(
+            "I think we should test this.",
+            LocalTranscriptCleaner.clean("I- I think we should test this."),
+        )
+        assertEquals(
+            "Check the app now.",
+            LocalTranscriptCleaner.clean("Check th- the app now."),
+        )
+        assertEquals(
+            "She is a well- known co-worker.",
+            LocalTranscriptCleaner.clean("She is a well- known co-worker."),
+        )
+        assertEquals(
+            "It was pretty fast today.",
+            LocalTranscriptCleaner.clean("It was, like, pretty fast today."),
+        )
+        assertEquals(
+            "It was pretty fast today.",
+            LocalTranscriptCleaner.clean("It was, you know, pretty fast today."),
+        )
+        assertEquals(
+            "I like apples and you know that.",
+            LocalTranscriptCleaner.clean("I like apples and you know that."),
+        )
+    }
+
+    @Test
+    fun whisperNormalizerUsesFixedLinearGainOnlyOnQuietSpeechAndBusDefaultsRaw() {
+        val quiet = generateTonePcm(16_000, 1_600, amplitude = 360)
+        val normal = generateTonePcm(16_000, 1_600, amplitude = 10_000)
+        val norm = WhisperNormalizer(enabled = true)
+        val lifted = norm.process(quiet)
+        assertTrue(
+            "Expected ~2x linear gain on quiet speech (got ${peakSample(lifted)} vs ${peakSample(quiet) * 2})",
+            kotlin.math.abs(peakSample(lifted) - peakSample(quiet) * 2) <= 2,
+        )
+        assertTrue("Normal speech should pass through untouched", norm.process(normal) === normal)
+
+        val defaultBus = PcmFanOutBus()
+        val sub = defaultBus.subscribe()
+        defaultBus.publish(quiet)
+        val emitted = sub.tryReceive().getOrNull()!!.pcm16Le
+        assertTrue("Default PcmFanOutBus must emit raw PCM untouched", quiet.contentEquals(emitted))
+        defaultBus.closeAll()
     }
 
     private fun shuffleBlock(input: ByteArray, blockBytes: Int = 512): ByteArray {

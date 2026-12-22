@@ -547,9 +547,11 @@ data class FlowSettings(
     val racingStrategy: RacingStrategy = RacingStrategy.GRACE_WINDOW,
     val graceWindowMs: Long = DEFAULT_GRACE_WINDOW_MS,
     val audioSource: AudioSourceKind = AudioSourceKind.BUILT_IN_MIC,
-    val whisperBoostEnabled: Boolean = true,
+    val whisperBoostEnabled: Boolean = false,
     val useUnprocessedAudio: Boolean = false,
+    /** Controls light cleanup and polish only; Live and batch ASR always run in verbatim mode. */
     val smartModeEnabled: Boolean = true,
+    val finalAccuracyPassEnabled: Boolean = true,
     val postPolishEnabled: Boolean = true,
     val defaultPersona: DictationPersona = DictationPersona.AUTO,
     val autoPasteEnabled: Boolean = true,

@@ -190,6 +190,108 @@ object VocabularyPacks {
             DEVICES_AND_APPS.terms
         ).distinct()
 
+    /** Cap for cloud speech-recognition vocabulary hint lists per Google's ~100-term guidance. */
+    const val MAX_API_HINT_TERMS = 100
+
+    private val COMMON_WORDS_EXCLUDED_FROM_API_HINTS: Set<String> = setOf(
+        "pull request",
+        "commit",
+        "branch",
+        "deploy",
+        "prompt",
+        "system prompt",
+        "context window",
+        "token",
+        "rate limit",
+        "webhook",
+        "sub-agent",
+        "orchestrator",
+        "follow-up",
+        "action items",
+        "takeaways",
+        "recap",
+        "deliverable",
+        "timeline",
+        "deadline",
+        "bandwidth",
+        "sync up",
+        "touch base",
+        "circle back",
+        "loop in",
+        "agenda",
+        "onboarding",
+        "walkthrough",
+        "milestone",
+        "stakeholder",
+        "feedback",
+        "proposal",
+        "invoice",
+        "calendar invite",
+        "flow",
+        "breathe",
+        "linear",
+        "dynamic island",
+        "command a",
+        "command r7b",
+        "artifact",
+        "opus",
+        "sonnet",
+        "haiku",
+        "cc",
+        "bcc",
+        "fyi",
+        "eod",
+        "eow",
+        "asap",
+        "eta",
+        "tbd",
+        "q1",
+        "q2",
+        "q3",
+        "q4",
+        "cli",
+        "ide",
+        "rpm",
+        "tpm",
+        "rpd",
+        "rag",
+        "wer",
+        "vad",
+        "api",
+        "sdk",
+        "llm",
+        "mcp",
+        "apk",
+        "json",
+        "yaml",
+        "markdown",
+        "zoom",
+        "loom",
+        "figma",
+        "slack",
+        "discord",
+        "notion",
+        "jira",
+    )
+
+    /**
+     * Proper-noun-only vocabulary hints (<= 100 terms) safe to pass to ASR APIs without biasing
+     * ordinary English words. The full [DEFAULT_TERMS] list stays available for local casing.
+     */
+    val SPOKEN_HINT_TERMS: List<String> = DEFAULT_TERMS
+        .filterNot { it.lowercase() in COMMON_WORDS_EXCLUDED_FROM_API_HINTS }
+        .take(MAX_API_HINT_TERMS)
+
+    /**
+     * Filters a user's vocabulary down to <= [MAX_API_HINT_TERMS] high-signal proper nouns for ASR APIs,
+     * keeping custom user-added terms while stripping common starter words that cause misrecognition.
+     */
+    fun filterApiHintTerms(terms: List<String>): List<String> = terms
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it.lowercase() !in COMMON_WORDS_EXCLUDED_FROM_API_HINTS }
+        .distinct()
+        .take(MAX_API_HINT_TERMS)
+
     /**
      * Merges the expanded starter vocabulary when upgrading from the original 15-term list,
      * while preserving every term a user added manually.

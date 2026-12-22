@@ -368,10 +368,13 @@ fun FlowEngineSettingsSheet(
                             }
                         }
                     }
-                    ToggleRow("Whisper soft-gain boost", "Lifts quiet voices without harsh gating", settings.whisperBoostEnabled, palette) { v ->
+                    ToggleRow("Gentle quiet-mic lift (optional)", "Off by default so cloud speech engines get raw undistorted audio", settings.whisperBoostEnabled, palette) { v ->
                         settingsStore.update { it.copy(whisperBoostEnabled = v) }
                     }
-                    ToggleRow("Native Clean mode", "Strips ums, uhs, and stutters directly in Cohere & Gemini", settings.smartModeEnabled, palette) { v ->
+                    ToggleRow("Final accuracy pass", "After stopping, re-checks recordings over 1.5 s with Gemini Transcribe 1 verbatim", settings.finalAccuracyPassEnabled, palette) { v ->
+                        settingsStore.update { it.copy(finalAccuracyPassEnabled = v) }
+                    }
+                    ToggleRow("Light cleanup on stop", "Removes ums, stutters, and false starts locally after verbatim transcription", settings.smartModeEnabled, palette) { v ->
                         settingsStore.update { it.copy(smartModeEnabled = v) }
                     }
                     ToggleRow("Auto-paste at cursor", "Inserts directly into the focused text box without spamming your clipboard", settings.autoPasteEnabled, palette) { v ->
@@ -402,7 +405,7 @@ fun FlowEngineSettingsSheet(
                         }
                     }
                     Text(
-                        "Tap a pack to merge terms for AI prompts, emails, and devices — sent on every cloud session and LLM polish pass.",
+                        "Tap a pack to merge terms. Only up to 100 proper nouns are sent to cloud speech engines; the full list fixes local casing.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                     )

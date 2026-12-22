@@ -112,6 +112,26 @@ object TranscriptSanityGuard {
 }
 
 /**
+ * Decides whether the post-stop full-WAV verbatim accuracy pass should replace the live transcript.
+ */
+object FinalAccuracySelector {
+    const val MIN_AUDIO_MS = 1_500L
+    const val MIN_WORD_RATIO = 0.60
+
+    fun countWords(text: String): Int =
+        text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+
+    fun shouldPrefer(candidateText: String, liveText: String, elapsedMs: Long): Boolean {
+        val candidate = candidateText.trim()
+        if (!TranscriptSanityGuard.isValid(candidate, elapsedMs)) return false
+        val liveWords = countWords(liveText)
+        if (liveWords == 0) return true
+        val candidateWords = countWords(candidate)
+        return candidateWords >= liveWords * MIN_WORD_RATIO
+    }
+}
+
+/**
  * Checks device thermal and RAM pressure on 8 GB Galaxy S26 FE class hardware so
  * [RacingStrategy.ADAPTIVE_HYBRID] can auto-downgrade parallel racing before Android LMK evicts Claude.
  */

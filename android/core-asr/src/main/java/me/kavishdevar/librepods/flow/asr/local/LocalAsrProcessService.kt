@@ -86,7 +86,7 @@ class LocalAsrProcessService : Service() {
         val threads = data.getInt(KEY_THREADS, FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS).coerceIn(2, 6)
         val idleSec = data.getInt(KEY_IDLE_UNLOAD_SEC, FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC).coerceIn(15, 600)
         val language = data.getString(KEY_LANGUAGE) ?: "en"
-        val cleanMode = data.getBoolean(KEY_CLEAN_MODE, true)
+        val cleanMode = data.getBoolean(KEY_CLEAN_MODE, false)
         idleUnloadMs = idleSec * 1_000L
         val requestId = data.getLong(KEY_REQUEST_ID, 0L)
         val deleteTemp = data.getBoolean(KEY_DELETE_TEMP_FILE, false)

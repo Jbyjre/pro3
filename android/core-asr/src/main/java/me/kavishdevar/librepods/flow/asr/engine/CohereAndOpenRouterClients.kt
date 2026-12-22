@@ -35,7 +35,7 @@ class CohereTranscribeClient(
         key: ApiKeyEntry,
         model: CohereSpeechModel = CohereSpeechModel.POWER_2B,
         language: String = "en",
-        cleanMode: Boolean = true,
+        cleanMode: Boolean = false,
     ): CloudCallResult {
         if (!audioFile.exists() || audioFile.length() <= 44L) {
             return CloudCallResult.Failure("Audio recording file is empty or missing.")
@@ -51,7 +51,7 @@ class CohereTranscribeClient(
         key: ApiKeyEntry,
         model: CohereSpeechModel = CohereSpeechModel.POWER_2B,
         language: String = "en",
-        cleanMode: Boolean = true,
+        cleanMode: Boolean = false,
     ): CloudCallResult {
         if (pcm16Le.isEmpty()) return CloudCallResult.Failure("Empty audio chunk.")
         return transcribeWavBytes(WavEncoding.pcm16ToWavBytes(pcm16Le), key, model, language, cleanMode)
@@ -62,7 +62,7 @@ class CohereTranscribeClient(
         key: ApiKeyEntry,
         model: CohereSpeechModel = CohereSpeechModel.POWER_2B,
         language: String = "en",
-        cleanMode: Boolean = true,
+        cleanMode: Boolean = false,
     ): CloudCallResult {
         if (wavBytes.size <= 44) return CloudCallResult.Failure("Audio recording is empty.")
         val engineTag = if (model == CohereSpeechModel.LIGHT_NANO) {
@@ -96,7 +96,7 @@ class CohereTranscribeClient(
 
         // Quiet-clip empty retry guard: short quiet commands (<4.5 s) occasionally return "" from Cohere.
         if (first is CloudCallResult.Failure && first.httpStatus in 200..299 && durationMs in 200L..4_500L && pcm.isNotEmpty()) {
-            val liftedPcm = WhisperNormalizer(enabled = true, targetRms = 0.18f, maxGain = 6.5f, minSignalFloor = 0.001f).process(pcm)
+            val liftedPcm = WhisperNormalizer(enabled = true, fixedQuietGain = 2.0f, minSignalFloor = 0.001f).process(pcm)
             val retryWav = WavEncoding.pcm16ToWavBytes(liftedPcm)
             return sendSingleUpload(retryWav, key, model, language, cleanMode, engineTag)
         }
@@ -165,7 +165,7 @@ class CohereTranscribeClient(
             wavBytes: ByteArray,
             modelId: String = CohereSpeechModel.POWER_2B.modelId,
             language: String = "en",
-            cleanMode: Boolean = true,
+            cleanMode: Boolean = false,
             temperature: String = "0.0",
         ): ByteArray = MultipartFormBuilder(boundary).apply {
             addField("model", modelId)

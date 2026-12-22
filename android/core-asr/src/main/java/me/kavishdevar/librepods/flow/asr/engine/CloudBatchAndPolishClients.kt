@@ -78,8 +78,8 @@ class GeminiBatchTranscribeClient(
     fun transcribePcm16(
         pcm16Le: ByteArray,
         key: ApiKeyEntry,
-        smartMode: Boolean,
-        customVocabulary: List<String>,
+        smartMode: Boolean = false,
+        customVocabulary: List<String> = emptyList(),
     ): CloudCallResult {
         if (pcm16Le.isEmpty()) return CloudCallResult.Failure("Audio chunk is empty.")
         return transcribeWavBytes(WavEncoding.pcm16ToWavBytes(pcm16Le), key, smartMode, customVocabulary)
@@ -88,8 +88,8 @@ class GeminiBatchTranscribeClient(
     fun transcribeWavBytes(
         wavBytes: ByteArray,
         key: ApiKeyEntry,
-        smartMode: Boolean,
-        customVocabulary: List<String>,
+        smartMode: Boolean = false,
+        customVocabulary: List<String> = emptyList(),
     ): CloudCallResult {
         if (wavBytes.size <= 44) return CloudCallResult.Failure("Audio chunk is empty.")
         val baseUrl = key.resolvedBaseUrl().trimEnd('/')
@@ -99,7 +99,7 @@ class GeminiBatchTranscribeClient(
                 .put("type", "audio")
                 .put("data", b64)
                 .put("mime_type", "audio/wav")
-            val primary = submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            val primary = submitInteraction(baseUrl, inputPart, key, customVocabulary)
             if (primary is CloudCallResult.Success) return primary
             transcribeWithGenerateContent(baseUrl, wavBytes, key, smartMode, customVocabulary)
                 .takeIf { it is CloudCallResult.Success } ?: primary
@@ -111,8 +111,8 @@ class GeminiBatchTranscribeClient(
     fun transcribeFile(
         audioFile: File,
         key: ApiKeyEntry,
-        smartMode: Boolean,
-        customVocabulary: List<String>,
+        smartMode: Boolean = false,
+        customVocabulary: List<String> = emptyList(),
     ): CloudCallResult {
         if (!audioFile.exists() || audioFile.length() <= 44L) {
             return CloudCallResult.Failure("Audio recording file is empty or missing.")
@@ -134,7 +134,7 @@ class GeminiBatchTranscribeClient(
                     .put("uri", uploadedUri)
                     .put("mime_type", "audio/wav")
             }
-            val primary = submitInteraction(baseUrl, inputPart, key, smartMode, customVocabulary)
+            val primary = submitInteraction(baseUrl, inputPart, key, customVocabulary)
             if (primary is CloudCallResult.Success || inlineBytes == null) return primary
             transcribeWithGenerateContent(baseUrl, inlineBytes, key, smartMode, customVocabulary)
                 .takeIf { it is CloudCallResult.Success } ?: primary
@@ -183,30 +183,10 @@ class GeminiBatchTranscribeClient(
         baseUrl: String,
         inputPart: JSONObject,
         key: ApiKeyEntry,
-        smartMode: Boolean,
         customVocabulary: List<String>,
     ): CloudCallResult {
         return try {
-            val vocab = customVocabulary
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(FlowSettings.MAX_CUSTOM_VOCABULARY)
-
-            val transcriptionConfig = JSONObject().apply {
-                put("mode", if (smartMode) "smart" else "verbatim")
-                if (vocab.isNotEmpty()) {
-                    put("custom_vocabulary", JSONArray(vocab))
-                }
-            }
-
-            val body = JSONObject()
-                .put("model", MODEL_ID)
-                .put("input", JSONArray().put(inputPart))
-                .put(
-                    "generation_config",
-                    JSONObject().put("transcription_config", transcriptionConfig)
-                )
+            val body = buildInteractionRequestJson(inputPart, customVocabulary)
 
             val resp = postJson(
                 url = "$baseUrl/v1beta/interactions",
@@ -276,6 +256,32 @@ class GeminiBatchTranscribeClient(
     companion object {
         const val MODEL_ID = "gemini-transcribe-1"
         private const val INLINE_LIMIT_BYTES = 15L * 1024L * 1024L
+
+        fun buildInteractionRequestJson(
+            inputPart: JSONObject,
+            customVocabulary: List<String> = emptyList(),
+        ): JSONObject {
+            val vocab = customVocabulary
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(me.kavishdevar.librepods.flow.asr.model.VocabularyPacks.MAX_API_HINT_TERMS)
+
+            val transcriptionConfig = JSONObject().apply {
+                put("mode", "verbatim")
+                if (vocab.isNotEmpty()) {
+                    put("custom_vocabulary", JSONArray(vocab))
+                }
+            }
+
+            return JSONObject()
+                .put("model", MODEL_ID)
+                .put("input", JSONArray().put(inputPart))
+                .put(
+                    "generation_config",
+                    JSONObject().put("transcription_config", transcriptionConfig)
+                )
+        }
 
         fun parseInteractionText(rawJson: String): String {
             val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""

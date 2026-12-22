@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.flow.asr.arbiter.AndroidDevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.DevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.arbiter.SingleEmissionArbiter
@@ -71,6 +72,7 @@ import me.kavishdevar.librepods.flow.asr.model.PolishBrainChoice
 import me.kavishdevar.librepods.flow.asr.model.RacingStrategy
 import me.kavishdevar.librepods.flow.asr.model.SessionStatus
 import me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice
+import me.kavishdevar.librepods.flow.asr.model.VocabularyPacks
 import me.kavishdevar.librepods.flow.asr.model.VolumeShortcutMode
 import me.kavishdevar.librepods.flow.asr.storage.AppendOnlyWavWriter
 import me.kavishdevar.librepods.flow.asr.storage.FlowSettingsStore
@@ -102,10 +104,10 @@ enum class FlowPhase {
 
 /** Explicit re-transcription target offered inside the Recovery & History dialog. */
 enum class ReTranscribeTarget(val label: String, val subtitle: String) {
-    COHERE_POWER("Cohere Transcribe 2 (Power · 2B)", "Highest accuracy, native Clean mode"),
-    COHERE_LIGHT("Cohere Transcribe 2 Nano (Light)", "Fast lightweight API, native Clean mode"),
+    COHERE_POWER("Cohere Transcribe 2 (Power · 2B)", "Highest accuracy, verbatim mode"),
+    COHERE_LIGHT("Cohere Transcribe 2 Nano (Light)", "Fast lightweight API, verbatim mode"),
     OPENROUTER_COHERE("OpenRouter · Cohere Transcribe 2", "Pay-as-you-go fallback"),
-    GEMINI_BATCH("Google Gemini Transcribe 1", "Up to 8 hr, SMART mode, 1,000 vocab"),
+    GEMINI_BATCH("Google Gemini Transcribe 1", "Up to 8 hr, verbatim mode, <=100 proper nouns"),
     GROQ_WHISPER("Groq Whisper v3 Turbo", "Fast batch transcription"),
     LOCAL_NANO("On-Device Cohere Nano (Offline)", "100% private in :asr process"),
 }
@@ -413,6 +415,10 @@ class FlowDictationController(
     private val localAsrClient: LocalAsrProcessClient,
     private val pressureProbe: DevicePressureProbe,
     private val geminiBatchClient: GeminiBatchTranscribeClient = GeminiBatchTranscribeClient(),
+    private val finalAccuracyBatchClient: GeminiBatchTranscribeClient = GeminiBatchTranscribeClient(
+        connectTimeoutMs = 6_000,
+        readTimeoutMs = 12_000,
+    ),
     private val cohereClient: CohereTranscribeClient = CohereTranscribeClient(),
     private val cohereChatClient: CohereChatPolishClient = CohereChatPolishClient(),
     private val openRouterClient: OpenRouterTranscribeClient = OpenRouterTranscribeClient(),
@@ -831,7 +837,7 @@ class FlowDictationController(
             }
 
             var winningCandidate: TranscriptCandidate? = decision?.winner
-            val alternateCandidate: TranscriptCandidate? = decision?.alternate
+            var alternateCandidate: TranscriptCandidate? = decision?.alternate
 
             // Recovery Cascade 1: Full-WAV cloud batch (bypasses stale completed arbiter deferreds).
             if (winningCandidate == null &&
@@ -865,7 +871,7 @@ class FlowDictationController(
                     threads = settings.localThreadCount,
                     idleUnloadSeconds = settings.localIdleUnloadSeconds,
                     language = settings.speechLanguage,
-                    cleanMode = settings.smartModeEnabled,
+                    cleanMode = false,
                 )
                 val localText = localRes.text?.trim()
                 if (!localText.isNullOrBlank()) {
@@ -933,6 +939,65 @@ class FlowDictationController(
                 return@launch
             }
 
+            // Final accuracy pass: re-transcribe the full raw WAV with gemini-transcribe-1 verbatim.
+            if (settings.finalAccuracyPassEnabled &&
+                session.executionMode != ExecutionMode.LOCAL_ONLY &&
+                inspected.valid &&
+                elapsedMs > me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector.MIN_AUDIO_MS &&
+                winningCandidate.engine != EngineTag.GEMINI_BATCH_1 &&
+                isOnline()
+            ) {
+                val googleKeys = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
+                if (googleKeys.isNotEmpty()) {
+                    _uiState.update { it.copy(statusMessage = "Checking final accuracy...") }
+                    val key = googleKeys.first().entry
+                    quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
+                    val apiVocab = VocabularyPacks.filterApiHintTerms(settings.customVocabulary)
+                    val accuracyResult = withTimeoutOrNull(12_000L) {
+                        withContext(Dispatchers.IO) {
+                            finalAccuracyBatchClient.transcribeFile(
+                                audioFile = audioFile,
+                                key = key,
+                                smartMode = false,
+                                customVocabulary = apiVocab,
+                            )
+                        }
+                    }
+                    when (accuracyResult) {
+                        is CloudCallResult.Success -> {
+                            keyVault.recordSuccess(key.id)
+                            val candidateText = accuracyResult.text.trim()
+                            if (me.kavishdevar.librepods.flow.asr.arbiter.FinalAccuracySelector.shouldPrefer(
+                                    candidateText = candidateText,
+                                    liveText = winningCandidate.text,
+                                    elapsedMs = elapsedMs,
+                                )
+                            ) {
+                                alternateCandidate = winningCandidate
+                                winningCandidate = TranscriptCandidate(
+                                    sessionId = session.id,
+                                    engine = accuracyResult.engine,
+                                    isCloud = true,
+                                    text = candidateText,
+                                    keyLabel = accuracyResult.keyLabel,
+                                )
+                            }
+                        }
+                        is CloudCallResult.Failure -> {
+                            if (accuracyResult.httpStatus > 0) {
+                                keyVault.recordFailure(
+                                    key.id,
+                                    accuracyResult.httpStatus,
+                                    accuracyResult.message,
+                                    accuracyResult.retryAfterMs,
+                                )
+                            }
+                        }
+                        null -> Log.w(TAG, "Final accuracy pass timed out after 12 s; keeping live transcript")
+                    }
+                }
+            }
+
             val rawWinner = winningCandidate.text.trim()
             // Durably persist COMPLETED BEFORE running cleanup so a network hiccup can never lose the transcript.
             val baseCompleted = session.copy(
@@ -951,7 +1016,8 @@ class FlowDictationController(
             )
             sessionStore.update(baseCompleted)
 
-            val finalPolished = if (!settings.postPolishEnabled ||
+            val finalPolished = if (!settings.smartModeEnabled ||
+                !settings.postPolishEnabled ||
                 settings.polishBrain == PolishBrainChoice.OFF ||
                 session.persona == DictationPersona.VERBATIM
             ) {
@@ -1118,7 +1184,7 @@ class FlowDictationController(
                         threads = settings.localThreadCount,
                         idleUnloadSeconds = settings.localIdleUnloadSeconds,
                         language = settings.speechLanguage,
-                        cleanMode = settings.smartModeEnabled,
+                        cleanMode = false,
                     )
                     if (!res.text.isNullOrBlank()) {
                         CloudCallResult.Success(res.text!!, EngineTag.LOCAL_COHERE_NANO, "On-device")
@@ -1356,8 +1422,9 @@ class FlowDictationController(
             val client = GeminiLiveTranscribeClient(
                 config = GeminiLiveConfig(
                     apiKey = key.secret,
-                    smartMode = settings.smartModeEnabled,
-                    customVocabulary = settings.customVocabulary,
+                    smartMode = false,
+                    languageCodes = GeminiLiveTranscribeClient.resolveLanguageCodes(settings.speechLanguage),
+                    customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
                     silenceDurationMs = settings.silenceDurationMs,
                     allowSessionResumption = !key.zdrEnabled,
                 )
@@ -1472,7 +1539,7 @@ class FlowDictationController(
                             key = key,
                             model = cohereModel,
                             language = settings.speechLanguage,
-                            cleanMode = settings.smartModeEnabled,
+                            cleanMode = false,
                         )
                         ApiVendor.OPENROUTER -> openRouterClient.transcribePcm16(
                             pcm16Le = pcmSlice,
@@ -1482,7 +1549,7 @@ class FlowDictationController(
                         ApiVendor.GROQ -> groqClient.transcribePcm16(
                             pcm16Le = pcmSlice,
                             key = key,
-                            customVocabulary = settings.customVocabulary,
+                            customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
                         )
                         else -> CloudCallResult.Failure("Unsupported chunked vendor")
                     }
@@ -1538,7 +1605,7 @@ class FlowDictationController(
                         threads = settings.localThreadCount,
                         idleUnloadSeconds = settings.localIdleUnloadSeconds,
                         language = settings.speechLanguage,
-                        cleanMode = settings.smartModeEnabled,
+                        cleanMode = false,
                     ).text
                 },
                 onLiveTextUpdate = { stitched, ticker ->
@@ -1582,7 +1649,7 @@ class FlowDictationController(
             threads = settings.localThreadCount,
             idleUnloadSeconds = settings.localIdleUnloadSeconds,
             language = settings.speechLanguage,
-            cleanMode = settings.smartModeEnabled,
+            cleanMode = false,
         )
         val localText = res.text
         if (!localText.isNullOrBlank()) {
@@ -1639,7 +1706,7 @@ class FlowDictationController(
                         key = key,
                         model = cohereModel,
                         language = settings.speechLanguage,
-                        cleanMode = settings.smartModeEnabled,
+                        cleanMode = false,
                     )
                     ApiVendor.OPENROUTER -> openRouterClient.transcribeFile(
                         audioFile = audioFile,
@@ -1649,13 +1716,13 @@ class FlowDictationController(
                     ApiVendor.GOOGLE_AI_STUDIO -> geminiBatchClient.transcribeFile(
                         audioFile = audioFile,
                         key = key,
-                        smartMode = settings.smartModeEnabled,
-                        customVocabulary = settings.customVocabulary,
+                        smartMode = false,
+                        customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
                     )
                     ApiVendor.GROQ, ApiVendor.OPENAI_COMPATIBLE -> groqClient.transcribeWav(
                         audioFile = audioFile,
                         key = key,
-                        customVocabulary = settings.customVocabulary,
+                        customVocabulary = VocabularyPacks.filterApiHintTerms(settings.customVocabulary),
                     )
                 }
                 when (res) {

@@ -83,7 +83,7 @@ class LocalAsrProcessClient(private val context: Context) {
         threads: Int = FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS,
         idleUnloadSeconds: Int = FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
         language: String = "en",
-        cleanMode: Boolean = true,
+        cleanMode: Boolean = false,
         timeoutMs: Long = 20_000L,
     ): LocalChunkResult {
         val messenger = ensureBound() ?: return LocalChunkResult(error = "Could not bind :asr worker service")
@@ -139,7 +139,7 @@ class LocalAsrProcessClient(private val context: Context) {
         threads: Int = FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS,
         idleUnloadSeconds: Int = FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
         language: String = "en",
-        cleanMode: Boolean = true,
+        cleanMode: Boolean = false,
         timeoutMs: Long = 120_000L,
     ): LocalChunkResult {
         if (!wavFile.isFile || wavFile.length() <= 44L) {

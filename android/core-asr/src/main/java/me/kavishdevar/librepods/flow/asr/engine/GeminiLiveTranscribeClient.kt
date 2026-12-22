@@ -47,7 +47,8 @@ data class LiveTranscriptUpdate(
  */
 data class GeminiLiveConfig(
     val apiKey: String,
-    val smartMode: Boolean = true,
+    val smartMode: Boolean = false,
+    val languageCodes: List<String> = listOf("en-US"),
     val customVocabulary: List<String> = emptyList(),
     val silenceDurationMs: Int = FlowSettings.DEFAULT_SILENCE_MS,
     val prefixPaddingMs: Int = 350,
@@ -66,10 +67,10 @@ data class GeminiLiveConfig(
 /**
  * Bidirectional streaming client for `gemini-transcribe-live-1`.
  *
- * Enforces all verified December 2026 protocol invariants:
+ * Always streams in `VERBATIM` mode so later speech never triggers Voice Editing rewrites of earlier text:
  * - Waits strictly for `setupComplete` before transmitting any PCM frame (buffers early speech in FIFO order).
  * - Uses `START_SENSITIVITY_HIGH` + `END_SENSITIVITY_LOW` for quiet whispers and patient long rambles.
- * - Replaces the active turn buffer in `SMART` mode while archiving prior distinct turns so long pauses never overwrite earlier speech.
+ * - Appends each finalized `inputTranscription` segment and replaces `interimInputTranscription` previews in place.
  * - Tracks `sessionResumptionUpdate.newHandle` and handles `goAway` for >10 minute sessions (disabled under ZDR).
  */
 class GeminiLiveTranscribeClient(
@@ -92,8 +93,6 @@ class GeminiLiveTranscribeClient(
     val updates: StateFlow<LiveTranscriptUpdate> = _updates.asStateFlow()
 
     private val verbatimSegments = mutableListOf<String>()
-    private val committedSmartTurns = mutableListOf<String>()
-    private var cumulativeSmartText = ""
 
     /** Opens the WebSocket and transmits the setup frame; audio queued before `setupComplete` is buffered safely. */
     fun start() {
@@ -121,10 +120,10 @@ class GeminiLiveTranscribeClient(
     }
 
     /**
-     * Signals `audioStreamEnd` (preceded by 250 ms of quiet padding so the last syllable flushes cleanly)
+     * Signals `audioStreamEnd` (preceded by 600 ms of quiet padding so the last syllable flushes cleanly)
      * and awaits the server's finalized commit up to [finalizeTimeoutMs].
      */
-    suspend fun finishAndAwaitFinal(finalizeTimeoutMs: Long = 4_500L): String {
+    suspend fun finishAndAwaitFinal(finalizeTimeoutMs: Long = DEFAULT_FINALIZE_TIMEOUT_MS): String {
         if (!stopping.compareAndSet(false, true)) {
             return currentBestTranscript()
         }
@@ -134,7 +133,7 @@ class GeminiLiveTranscribeClient(
         }
         flushPendingAudioLocked()
         if (setupReady) {
-            val quietTail = ByteArray(AudioFormatSpec.CHUNK_BYTES * 2 + AudioFormatSpec.CHUNK_BYTES / 2)
+            val quietTail = ByteArray(AudioFormatSpec.CHUNK_BYTES * 6)
             ws?.sendText(buildRealtimeAudioJson(quietTail))
         }
         ws?.sendText(buildAudioStreamEndJson())
@@ -157,14 +156,9 @@ class GeminiLiveTranscribeClient(
         scope.cancel()
     }
 
-    private fun buildSmartAccumulatedLocked(): String =
-        (committedSmartTurns + listOfNotNull(cumulativeSmartText.takeIf { it.isNotBlank() }))
-            .joinToString(" ")
-            .trim()
-
     private fun currentBestTranscript(): String = synchronized(lock) {
         val current = _updates.value
-        val base = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
+        val base = verbatimSegments.joinToString(" ").trim()
         val interim = current.interimText.trim()
         when {
             base.isNotBlank() && interim.isNotBlank() && !base.lowercase().endsWith(interim.lowercase()) ->
@@ -280,15 +274,7 @@ class GeminiLiveTranscribeClient(
                         .takeIf { it.isNotBlank() }
                     if (lang != null) nextLang = lang
                     if (text.isNotEmpty()) {
-                        if (config.smartMode) {
-                            val (isNewTurn, merged) = mergeSmartTurn(cumulativeSmartText, text)
-                            if (isNewTurn && cumulativeSmartText.isNotBlank()) {
-                                committedSmartTurns.add(cumulativeSmartText)
-                            }
-                            cumulativeSmartText = merged
-                        } else {
-                            verbatimSegments.add(text)
-                        }
+                        verbatimSegments.add(text)
                         nextInterim = ""
                     }
                 }
@@ -296,7 +282,7 @@ class GeminiLiveTranscribeClient(
                 val turnDone = serverContent.optBoolean("turnComplete", false) ||
                     serverContent.optBoolean("turn_complete", false)
                 if (stopping.get() && !finalCommitDeferred.isCompleted && (turnDone || finalObj != null)) {
-                    val finalized = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
+                    val finalized = verbatimSegments.joinToString(" ").trim()
                     val best = when {
                         finalized.isNotBlank() && nextInterim.isNotBlank() && !finalized.lowercase().endsWith(nextInterim.lowercase()) ->
                             OverlapTranscriptStitcher.stitch(listOf(finalized, nextInterim))
@@ -306,7 +292,7 @@ class GeminiLiveTranscribeClient(
                     finalCommitDeferred.complete(best)
                 }
 
-                val finalized = if (config.smartMode) buildSmartAccumulatedLocked() else verbatimSegments.joinToString(" ").trim()
+                val finalized = verbatimSegments.joinToString(" ").trim()
                 _updates.value = _updates.value.copy(
                     interimText = nextInterim,
                     finalizedText = finalized,
@@ -335,25 +321,28 @@ class GeminiLiveTranscribeClient(
 
     companion object {
         private const val MAX_PRE_SETUP_CHUNKS = 60
+        const val DEFAULT_FINALIZE_TIMEOUT_MS = 6_000L
+
+        /** Resolves BCP-47 language hint list for Live sessions (sends `["en-US"]` when `en`). */
+        fun resolveLanguageCodes(speechLanguage: String): List<String> = when (speechLanguage.trim().lowercase()) {
+            "en", "en-us" -> listOf("en-US")
+            "auto", "" -> emptyList()
+            else -> listOf(speechLanguage.trim())
+        }
 
         fun buildSetupJson(config: GeminiLiveConfig, resumeHandle: String? = null): String {
             val vocab = config.customVocabulary
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-                .take(FlowSettings.MAX_CUSTOM_VOCABULARY)
+                .take(me.kavishdevar.librepods.flow.asr.model.VocabularyPacks.MAX_API_HINT_TERMS)
 
+            val langCodes = config.languageCodes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val transcriptionObj = JSONObject().apply {
-                put("mode", if (config.smartMode) "SMART" else "VERBATIM")
-                put("languageCodes", JSONArray())
+                put("mode", "VERBATIM")
+                put("languageCodes", JSONArray(langCodes))
                 if (vocab.isNotEmpty()) {
                     put("customVocabulary", JSONArray(vocab))
-                }
-                if (config.smartMode && !config.initialSourceText.isNullOrBlank()) {
-                    val trimmed = config.initialSourceText.toByteArray(Charsets.UTF_8)
-                    if (trimmed.size <= 65_536) {
-                        put("sourceText", config.initialSourceText)
-                    }
                 }
             }
 

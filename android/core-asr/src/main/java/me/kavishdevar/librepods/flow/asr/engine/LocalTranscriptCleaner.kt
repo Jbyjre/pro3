@@ -28,7 +28,13 @@ object LocalTranscriptCleaner {
     )
 
     private val COMMA_WRAPPED_TIC_REGEX = Regex(
-        """,\s*(?:you know|um+|uh+|(?-i:er+)|hmm+|hm+)\s*,""",
+        """,\s*(?:like|you know|um+|uh+|(?-i:er+)|hmm+|hm+)\s*,""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches aborted prefix false starts like "I- I think", "th- the", "we- we're" without touching real hyphens.
+    private val FALSE_START_REGEX = Regex(
+        """\b([A-Za-z']+)-\s+(?=\1[A-Za-z']*\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -87,7 +93,8 @@ object LocalTranscriptCleaner {
         text = STANDALONE_FILLER_REGEX.replace(text, " ")
         text = STANDALONE_LOWER_ER_REGEX.replace(text, " ")
 
-        // 4. Collapse immediate repeated-word stutters (excluding legitimate English repeats).
+        // 4. Remove hyphenated false starts ("I- I think" -> "I think") and collapse immediate stutters.
+        text = FALSE_START_REGEX.replace(text, "")
         var previous: String
         var guard = 0
         do {

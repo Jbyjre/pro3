@@ -26,7 +26,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * Canonical Flow audio wire format: 16 kHz, 16-bit signed little-endian mono PCM, 100 ms frames.
@@ -87,17 +86,15 @@ interface AudioCaptureSource {
 }
 
 /**
- * Soft-knee software RMS normalizer tuned for quiet whispers and relaxed speech without a harsh noise gate.
- * Keeps quiet syllables intelligible while soft-limiting sudden plosives smoothly via tanh().
+ * Optional fixed gentle linear lift for very quiet input with no dynamic pumping or tanh distortion.
+ * Disabled by default for cloud ASR engines because Gemini and Cohere perform their own level handling.
  */
 class WhisperNormalizer(
-    private val enabled: Boolean = true,
-    private val targetRms: Float = 0.15f,
-    private val maxGain: Float = 6.0f,
+    private val enabled: Boolean = false,
+    private val fixedQuietGain: Float = 2.0f,
+    private val quietThresholdRms: Float = 0.04f,
     private val minSignalFloor: Float = 0.0018f,
 ) {
-    private var smoothedGain = 1.0f
-
     fun process(pcm16Le: ByteArray): ByteArray {
         if (!enabled || pcm16Le.size < 2) return pcm16Le
         val sampleCount = pcm16Le.size / 2
@@ -105,35 +102,27 @@ class WhisperNormalizer(
         ByteBuffer.wrap(pcm16Le).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
 
         var sumSq = 0.0
+        var peakAbs = 0f
         for (s in shorts) {
-            val f = s / 32768.0
+            val f = s / 32768.0f
             sumSq += f * f
+            val a = abs(f)
+            if (a > peakAbs) peakAbs = a
         }
         val rms = sqrt(sumSq / sampleCount).toFloat()
 
-        // Never boost pure silence (thermal noise floor), and gently lift whispers above minSignalFloor.
-        val desiredGain = if (rms < minSignalFloor) {
-            1.0f
-        } else {
-            (targetRms / rms).coerceIn(1.0f, maxGain)
+        // Leave silence and normal speech untouched; only apply fixed linear lift to quiet input.
+        if (rms < minSignalFloor || rms >= quietThresholdRms || peakAbs <= 0f) {
+            return pcm16Le
         }
-        // Fast attack for whisper onset, calm release to avoid breathing/pumping artifacts.
-        val alpha = if (desiredGain > smoothedGain) 0.35f else 0.12f
-        smoothedGain += (desiredGain - smoothedGain) * alpha
-
-        if (smoothedGain <= 1.02f) return pcm16Le
+        val safeGain = min(fixedQuietGain, 0.95f / peakAbs)
+        if (safeGain <= 1.02f) return pcm16Le
 
         val out = ByteArray(pcm16Le.size)
         val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until sampleCount) {
-            val boosted = (shorts[i] / 32768.0f) * smoothedGain
-            // Soft limiter above 0.80 so loud sounds never hard-clip.
-            val limited = if (abs(boosted) > 0.80f) {
-                (tanh(boosted.toDouble()) * 0.96).toFloat()
-            } else {
-                boosted
-            }
-            val sample = (limited * 32767.0f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val lifted = (shorts[i] / 32768.0f) * safeGain
+            val sample = (lifted * 32767.0f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             outBuf.putShort(sample)
         }
         return out
@@ -479,7 +468,7 @@ class ExternalPcmCaptureSource(
  * and one or more concurrent ASR engines without opening multiple `AudioRecord` instances.
  */
 class PcmFanOutBus(
-    whisperBoostEnabled: Boolean = true,
+    whisperBoostEnabled: Boolean = false,
 ) {
     private val normalizer = WhisperNormalizer(enabled = whisperBoostEnabled)
     private val sequence = AtomicLong(0L)

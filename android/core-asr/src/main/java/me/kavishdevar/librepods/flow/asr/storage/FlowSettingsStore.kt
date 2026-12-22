@@ -106,23 +106,34 @@ class FlowSettingsStore(private val file: File) {
                 json.optBoolean("ghostPreviewEnabled", false)
             }
             // Flow v4: auto-appear above the keyboard on text input and leave volume keys untouched.
-            val quickBubble = if (settingsVersion < SETTINGS_VERSION) {
+            val quickBubble = if (settingsVersion < 4) {
                 true
             } else {
                 json.optBoolean("showQuickBubbleOnTextFocus", true)
             }
-            val volumeShortcut = if (settingsVersion < SETTINGS_VERSION) {
+            val volumeShortcut = if (settingsVersion < 4) {
                 VolumeShortcutMode.OFF
             } else {
                 enumOrDefault(json.optString("volumeShortcutMode"), VolumeShortcutMode.OFF)
             }
             val rawFloatingStyle = json.optString("floatingUiStyle")
-            val floatingStyle = if (settingsVersion < SETTINGS_VERSION &&
+            val floatingStyle = if (settingsVersion < 4 &&
                 (rawFloatingStyle.isBlank() || rawFloatingStyle == FloatingUiStyle.DYNAMIC_PILL.name)
             ) {
                 FloatingUiStyle.WISPR_FLOW
             } else {
                 enumOrDefault(rawFloatingStyle, FloatingUiStyle.WISPR_FLOW)
+            }
+            // Flow v5: send raw un-normalized audio to ASR engines and enable final verbatim accuracy pass.
+            val whisperBoost = if (settingsVersion < SETTINGS_VERSION) {
+                false
+            } else {
+                json.optBoolean("whisperBoostEnabled", false)
+            }
+            val finalAccuracyPass = if (settingsVersion < SETTINGS_VERSION) {
+                true
+            } else {
+                json.optBoolean("finalAccuracyPassEnabled", true)
             }
             val rawPolishBrain = json.optString("polishBrain")
             val migratedPolishBrain = if (settingsVersion < 3 &&
@@ -138,9 +149,10 @@ class FlowSettingsStore(private val file: File) {
                     racingStrategy = enumOrDefault(json.optString("racingStrategy"), RacingStrategy.GRACE_WINDOW),
                     graceWindowMs = json.optLong("graceWindowMs", FlowSettings.DEFAULT_GRACE_WINDOW_MS),
                     audioSource = enumOrDefault(json.optString("audioSource"), AudioSourceKind.BUILT_IN_MIC),
-                    whisperBoostEnabled = json.optBoolean("whisperBoostEnabled", true),
+                    whisperBoostEnabled = whisperBoost,
                     useUnprocessedAudio = json.optBoolean("useUnprocessedAudio", false),
                     smartModeEnabled = json.optBoolean("smartModeEnabled", true),
+                    finalAccuracyPassEnabled = finalAccuracyPass,
                     postPolishEnabled = json.optBoolean("postPolishEnabled", true),
                     defaultPersona = enumOrDefault(json.optString("defaultPersona"), DictationPersona.AUTO),
                     autoPasteEnabled = json.optBoolean("autoPasteEnabled", true),
@@ -194,6 +206,7 @@ class FlowSettingsStore(private val file: File) {
             put("whisperBoostEnabled", s.whisperBoostEnabled)
             put("useUnprocessedAudio", s.useUnprocessedAudio)
             put("smartModeEnabled", s.smartModeEnabled)
+            put("finalAccuracyPassEnabled", s.finalAccuracyPassEnabled)
             put("postPolishEnabled", s.postPolishEnabled)
             put("defaultPersona", s.defaultPersona.name)
             put("autoPasteEnabled", s.autoPasteEnabled)
@@ -249,6 +262,6 @@ class FlowSettingsStore(private val file: File) {
 
     companion object {
         private const val VOCAB_PACK_VERSION = 2
-        private const val SETTINGS_VERSION = 4
+        private const val SETTINGS_VERSION = 5
     }
 }

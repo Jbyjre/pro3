@@ -113,7 +113,7 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
     }
 
     override fun transcribePcm16(pcm16Le: ByteArray): String? =
-        transcribePcm16(pcm16Le, language = "en", cleanMode = true)
+        transcribePcm16(pcm16Le, language = "en", cleanMode = false)
 
     override fun transcribePcm16(pcm16Le: ByteArray, language: String, cleanMode: Boolean): String? {
         val sampleCount = pcm16Le.size / 2
