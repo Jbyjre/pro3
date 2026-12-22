@@ -1394,4 +1394,17 @@ class FlowCoreAsrTest {
         override fun encrypt(plaintext: ByteArray): ByteArray = ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
         override fun decrypt(ciphertext: ByteArray): ByteArray = ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
     }
+
+    @Test
+    fun pasteOnlyEditorsGetTheSpacesThatJoinNewWordsToOldOnes() {
+        val forPaste = me.kavishdevar.librepods.flow.asr.engine.CursorTextSplicer::forPaste
+        assertEquals(" world", forPaste("Hello", 5, 5, "world"))
+        assertEquals("big ", forPaste("Hello world", 6, 6, "big"))
+        assertEquals("world", forPaste("Hello ", 6, 6, "world"))
+        assertEquals("Hi", forPaste("", 0, 0, "Hi"))
+        // Unknown cursor: leave the words as they are rather than guess.
+        assertEquals("world", forPaste("Hello", -1, -1, "world"))
+        // Replacing a selected word needs no extra spaces.
+        assertEquals("there", forPaste("Hello world", 6, 11, "there"))
+    }
 }

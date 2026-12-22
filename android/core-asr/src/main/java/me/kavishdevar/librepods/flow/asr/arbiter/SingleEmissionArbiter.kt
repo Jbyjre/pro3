@@ -39,23 +39,24 @@ data class ArbitrationDecision(
  */
 object TranscriptSanityGuard {
     private val knownHallucinations = setOf(
-        "thank you",
-        "thank you.",
         "thank you for watching",
         "thank you for watching.",
         "thanks for watching",
         "thanks for watching.",
         "subtitles by",
         "please subscribe",
-        "you",
         "...",
     )
 
-    fun isValid(text: String, audioDurationMs: Long): Boolean {
+    /** Services also write these for silence, but people really say them. They count when a voice was heard. */
+    private val realReplies = setOf("thank you", "thank you.", "thanks", "thanks.", "you")
+
+    fun isValid(text: String, audioDurationMs: Long, heardSpeech: Boolean = false): Boolean {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return false
         val normalized = cleaned.lowercase().replace(Regex("\\s+"), " ")
         if (audioDurationMs >= 1_500L && normalized in knownHallucinations) return false
+        if (audioDurationMs >= 1_500L && !heardSpeech && normalized in realReplies) return false
         if (hasRepetitionLoop(normalized)) return false
         // Guard against extreme hallucinated output explosion on very short clips (<2 s producing >120 words).
         val wordCount = normalized.split(' ').count { it.isNotBlank() }
@@ -73,6 +74,10 @@ object TranscriptSanityGuard {
         return wordCount < 4
     }
 
+    /**
+     * True when a stuck engine repeated itself for most of the text. A real "no no no no no" inside a
+     * longer dictation is left alone: throwing the whole dictation away for it lost every other word.
+     */
     internal fun hasRepetitionLoop(normalizedLower: String): Boolean {
         val tokens = normalizedLower
             .replace(Regex("[^a-z0-9' ]"), " ")
@@ -80,12 +85,14 @@ object TranscriptSanityGuard {
             .filter { it.isNotBlank() }
         if (tokens.size < 6) return false
 
+        fun isMostOfText(looped: Int) = looped * 2 >= tokens.size
+
         // Detect single word repeated 5+ times consecutively ("you you you you you").
         var run = 1
         for (i in 1 until tokens.size) {
             if (tokens[i] == tokens[i - 1]) {
                 run++
-                if (run >= 5) return true
+                if (run >= 5 && isMostOfText(run)) return true
             } else {
                 run = 1
             }
@@ -103,7 +110,7 @@ object TranscriptSanityGuard {
                     repeats++
                     j += phraseLen
                 }
-                if (repeats >= 4) return true
+                if (repeats >= 4 && isMostOfText(repeats * phraseLen)) return true
                 i++
             }
         }
@@ -117,18 +124,39 @@ object TranscriptSanityGuard {
 object FinalAccuracySelector {
     const val MIN_AUDIO_MS = 1_500L
     const val MIN_WORD_RATIO = 0.60
+    private const val NEARLY_ALL_WORDS = 0.90
 
     fun countWords(text: String): Int =
         text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
 
-    fun shouldPrefer(candidateText: String, liveText: String, elapsedMs: Long): Boolean {
+    fun shouldPrefer(
+        candidateText: String,
+        liveText: String,
+        elapsedMs: Long,
+        heardSpeech: Boolean = false,
+    ): Boolean {
         val candidate = candidateText.trim()
-        if (!TranscriptSanityGuard.isValid(candidate, elapsedMs)) return false
+        if (!TranscriptSanityGuard.isValid(candidate, elapsedMs, heardSpeech)) return false
         val liveWords = countWords(liveText)
         if (liveWords == 0) return true
         val candidateWords = countWords(candidate)
-        return candidateWords >= liveWords * MIN_WORD_RATIO
+        if (candidateWords < liveWords * MIN_WORD_RATIO) return false
+        return candidateWords >= liveWords * NEARLY_ALL_WORDS || !stopsEarly(candidate, liveText)
     }
+
+    /** True when the live text carries on after [candidate] ends, so the candidate lost the last part. */
+    internal fun stopsEarly(candidate: String, liveText: String): Boolean {
+        val live = words(liveText)
+        val other = words(candidate)
+        if (live.size < 12) return false
+        val lastSaid = live.takeLast(8).filter { it.length > 3 }.toSet()
+        if (lastSaid.size < 3) return false
+        val ending = other.takeLast(24).toSet()
+        return lastSaid.count { it in ending } * 3 < lastSaid.size
+    }
+
+    private fun words(text: String): List<String> =
+        text.lowercase().split(Regex("[^\\p{L}\\p{N}']+")).filter { it.isNotBlank() }
 }
 
 /**
@@ -176,6 +204,7 @@ class SingleEmissionArbiter(
     private val strategy: RacingStrategy = RacingStrategy.GRACE_WINDOW,
     private val graceWindowMs: Long = 450L,
     private val audioDurationMsProvider: () -> Long = { 3_000L },
+    private val heardSpeechProvider: () -> Boolean = { false },
     private val onPrimaryEmit: (TranscriptCandidate) -> Unit = {},
     private val onAlternateCaptured: (TranscriptCandidate) -> Unit = {},
 ) {
@@ -197,7 +226,7 @@ class SingleEmissionArbiter(
     /** Submit a candidate from Cloud or Local. Returns true ONLY for the single winning emission. */
     fun submit(candidate: TranscriptCandidate): Boolean {
         if (candidate.sessionId != sessionId) return false
-        val valid = TranscriptSanityGuard.isValid(candidate.text, audioDurationMsProvider())
+        val valid = TranscriptSanityGuard.isValid(candidate.text, audioDurationMsProvider(), heardSpeechProvider())
         val resolved = if (valid) candidate else null
 
         if (candidate.isCloud) {

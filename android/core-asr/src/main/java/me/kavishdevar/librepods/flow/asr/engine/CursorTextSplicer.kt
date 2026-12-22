@@ -11,6 +11,17 @@ object CursorTextSplicer {
     )
 
     /**
+     * What to paste at the cursor of an editor that only accepts a paste: [insertText] with the same
+     * boundary spaces [splice] would add. Unknown cursor: the text as it is.
+     */
+    fun forPaste(existing: String, selStart: Int, selEnd: Int, insertText: String): String {
+        val result = splice(existing, selStart, selEnd, insertText) ?: return insertText
+        val start = minOf(selStart, selEnd).coerceIn(0, existing.length)
+        val keptAfter = existing.length - maxOf(selStart, selEnd).coerceIn(0, existing.length)
+        return result.text.substring(start, result.text.length - keptAfter)
+    }
+
+    /**
      * Splices [insertText] at `(selStart, selEnd)` inside [existing], adding clean boundary spaces
      * when inserting next to adjacent words.
      *

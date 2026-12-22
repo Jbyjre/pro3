@@ -95,6 +95,8 @@ class WhisperNormalizer(
     private val quietThresholdRms: Float = 0.04f,
     private val minSignalFloor: Float = 0.0018f,
 ) {
+    private var lastGain: Float? = null
+
     fun process(pcm16Le: ByteArray): ByteArray {
         if (!enabled || pcm16Le.size < 2) return pcm16Le
         val sampleCount = pcm16Le.size / 2
@@ -111,19 +113,23 @@ class WhisperNormalizer(
         }
         val rms = sqrt(sumSq / sampleCount).toFloat()
 
-        // Leave silence and normal speech untouched; only apply fixed linear lift to quiet input.
-        if (rms < minSignalFloor || rms >= quietThresholdRms || peakAbs <= 0f) {
-            return pcm16Le
+        // Leave silence and normal speech untouched; only lift quiet input, and never into clipping.
+        val wanted = if (rms < minSignalFloor || rms >= quietThresholdRms || peakAbs <= 0f) {
+            1f
+        } else {
+            min(fixedQuietGain, 0.95f / peakAbs).coerceAtLeast(1f)
         }
-        val safeGain = min(fixedQuietGain, 0.95f / peakAbs)
-        if (safeGain <= 1.02f) return pcm16Le
-
+        // A rise slides in, because a sudden jump every 100 ms sounds like a click. A drop is at once,
+        // so loud speech is never boosted or clipped.
+        val from = min(lastGain ?: wanted, wanted)
+        lastGain = wanted
+        if (wanted <= 1.02f) return pcm16Le
         val out = ByteArray(pcm16Le.size)
         val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until sampleCount) {
-            val lifted = (shorts[i] / 32768.0f) * safeGain
-            val sample = (lifted * 32767.0f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            outBuf.putShort(sample)
+            val gain = from + (wanted - from) * (i + 1f) / sampleCount
+            val lifted = (shorts[i] * gain).toInt()
+            outBuf.putShort(lifted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
         }
         return out
     }
@@ -180,53 +186,6 @@ object WaveformAnalyzer {
         val normalized = ((db - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
         // Perceptual loudness curve: keeps whispers subtly visible while letting loud speech surge clearly.
         return normalized.pow(1.25f)
-    }
-}
-
-/**
- * Linear resampler turning arbitrary PCM (e.g., AirPods 48 kHz mono/stereo AAC-ELD) into 16 kHz mono PCM.
- */
-object PcmResampler {
-    fun to16kMono(inputPcm16Le: ByteArray, inputSampleRate: Int, inputChannels: Int): ByteArray {
-        val channels = inputChannels.coerceIn(1, 2)
-        val srcRate = inputSampleRate.coerceIn(8_000, 192_000)
-        val totalSamples = inputPcm16Le.size / 2
-        val inputFrames = totalSamples / channels
-        if (inputFrames <= 0) return ByteArray(0)
-
-        val mono = FloatArray(inputFrames)
-        val inBuf = ByteBuffer.wrap(inputPcm16Le).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until inputFrames) {
-            mono[i] = if (channels == 1) {
-                inBuf.short.toFloat()
-            } else {
-                val left = inBuf.short.toInt()
-                val right = inBuf.short.toInt()
-                (left + right) * 0.5f
-            }
-        }
-        if (srcRate == AudioFormatSpec.SAMPLE_RATE) {
-            val out = ByteArray(inputFrames * 2)
-            val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-            for (s in mono) {
-                outBuf.putShort(s.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-            }
-            return out
-        }
-
-        val ratio = srcRate.toDouble() / AudioFormatSpec.SAMPLE_RATE.toDouble()
-        val outFrames = max(1, (inputFrames / ratio).toInt())
-        val out = ByteArray(outFrames * 2)
-        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until outFrames) {
-            val srcPos = i * ratio
-            val idx0 = srcPos.toInt().coerceIn(0, inputFrames - 1)
-            val idx1 = min(idx0 + 1, inputFrames - 1)
-            val frac = (srcPos - idx0).toFloat()
-            val sample = mono[idx0] + (mono[idx1] - mono[idx0]) * frac
-            outBuf.putShort(sample.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-        }
-        return out
     }
 }
 
@@ -405,12 +364,14 @@ class ExternalPcmCaptureSource(
     private var chunkCallback: ((ByteArray) -> Unit)? = null
     private var accumulator = ByteArray(AudioFormatSpec.CHUNK_BYTES * 2)
     private var accSize = 0
+    private val resampler = StreamingResampler()
 
     override fun start(onChunk: (ByteArray) -> Unit): Boolean {
         if (!running.compareAndSet(false, true)) return true
         synchronized(lock) {
             chunkCallback = onChunk
             accSize = 0
+            resampler.reset()
         }
         if (!onStartStream()) {
             running.set(false)
@@ -423,11 +384,11 @@ class ExternalPcmCaptureSource(
     /** Push raw decoded PCM from AirPods AAC-ELD or a test harness. */
     fun pushPcm(pcm16Le: ByteArray, sampleRate: Int, channels: Int) {
         if (!running.get() || pcm16Le.isEmpty()) return
-        val resampled = PcmResampler.to16kMono(pcm16Le, sampleRate, channels)
-        if (resampled.isEmpty()) return
         val toEmit = mutableListOf<ByteArray>()
         val cb: ((ByteArray) -> Unit)?
         synchronized(lock) {
+            val resampled = resampler.process(pcm16Le, sampleRate, channels)
+            if (resampled.isEmpty()) return
             cb = chunkCallback
             if (accSize + resampled.size > accumulator.size) {
                 accumulator = accumulator.copyOf(max(accumulator.size * 2, accSize + resampled.size))
@@ -479,19 +440,33 @@ class PcmFanOutBus(
         private set
     @Volatile var lastNonZeroFrameAtMs: Long = 0L
         private set
+    /** True once about a third of a second of clear sound has been picked up. */
+    val heardSpeech: Boolean get() = loudFrames >= HEARD_SPEECH_FRAMES
+    @Volatile private var loudFrames = 0
     @Volatile private var hasExternalMeter = false
     private val subscribers = CopyOnWriteArrayList<Channel<PcmFrame>>()
+    private val subscriberLock = Any()
+    private var opening: MutableList<PcmFrame>? = ArrayList()
     private val _waveform = MutableStateFlow(WaveformSnapshot())
     val waveform: StateFlow<WaveformSnapshot> = _waveform.asStateFlow()
 
-    /** Register a consumer receiving bounded PCM frames (never blocks the audio capture thread). */
+    /**
+     * Register a consumer receiving bounded PCM frames (never blocks the audio capture thread).
+     * One that joins in the first seconds is first given everything it missed, so connecting to a
+     * speech service while the microphone already runs never costs the opening words.
+     */
     fun subscribe(capacity: Int = 256, dropOldest: Boolean = false): ReceiveChannel<PcmFrame> {
-        val channel = Channel<PcmFrame>(
-            capacity = capacity,
-            onBufferOverflow = if (dropOldest) BufferOverflow.DROP_OLDEST else BufferOverflow.SUSPEND,
-        )
-        subscribers.add(channel)
-        return channel
+        synchronized(subscriberLock) {
+            val missed = opening.orEmpty()
+            val room = if (capacity == Channel.UNLIMITED) capacity else capacity + missed.size
+            val channel = Channel<PcmFrame>(
+                capacity = room,
+                onBufferOverflow = if (dropOldest) BufferOverflow.DROP_OLDEST else BufferOverflow.SUSPEND,
+            )
+            for (frame in missed) channel.trySend(frame)
+            subscribers.add(channel)
+            return channel
+        }
     }
 
     fun unsubscribe(channel: ReceiveChannel<PcmFrame>) {
@@ -526,8 +501,12 @@ class PcmFanOutBus(
             peak = rawPeak,
             bars = rawBars,
         )
-        for (subscriber in subscribers) {
-            subscriber.trySend(frame)
+        if (rawPeak >= SPEECH_PEAK) loudFrames++
+        synchronized(subscriberLock) {
+            opening?.let { if (it.size < OPENING_FRAMES) it.add(frame) else opening = null }
+            for (subscriber in subscribers) {
+                subscriber.trySend(frame)
+            }
         }
         return frame
     }
@@ -561,15 +540,25 @@ class PcmFanOutBus(
 
     /** Signal end-of-stream cleanly to all registered consumers and reset live meters. */
     fun closeAll() {
-        for (subscriber in subscribers) {
-            subscriber.close()
+        synchronized(subscriberLock) {
+            for (subscriber in subscribers) {
+                subscriber.close()
+            }
+            subscribers.clear()
+            opening = null
         }
-        subscribers.clear()
         synchronized(meterLock) {
             smoothedRms = 0f
             smoothedBars.fill(0f)
         }
         hasExternalMeter = false
         _waveform.value = WaveformSnapshot()
+    }
+
+    private companion object {
+        /** 5 seconds of 100 ms frames. */
+        const val OPENING_FRAMES = 50
+        const val HEARD_SPEECH_FRAMES = 3
+        const val SPEECH_PEAK = 0.02f
     }
 }
