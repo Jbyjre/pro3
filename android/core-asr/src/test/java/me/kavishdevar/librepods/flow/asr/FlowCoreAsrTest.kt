@@ -1135,7 +1135,7 @@ class FlowCoreAsrTest {
             customVocabulary = manyTerms,
         )
         val txCfg = req.getJSONObject("generation_config").getJSONObject("transcription_config")
-        assertEquals("verbatim", txCfg.getString("mode"))
+        assertEquals("verbatim", txCfg.getJSONObject("mode").getString("type"))
         assertEquals(100, txCfg.getJSONArray("custom_vocabulary").length())
         assertEquals(
             "en-US",
@@ -1306,7 +1306,7 @@ class FlowCoreAsrTest {
         ).getJSONObject("generation_config").getJSONObject("transcription_config")
 
         val exact = config(smart = false, languages = listOf("en-US"))
-        assertEquals("verbatim", exact.getString("mode"))
+        assertEquals("verbatim", exact.getJSONObject("mode").getString("type"))
         assertEquals("en-US", exact.getJSONArray("language_codes").getString(0))
         val smart = config(smart = true, languages = emptyList())
         assertEquals("smart", smart.getString("mode"))
@@ -1406,5 +1406,202 @@ class FlowCoreAsrTest {
         assertEquals("world", forPaste("Hello", -1, -1, "world"))
         // Replacing a selected word needs no extra spaces.
         assertEquals("there", forPaste("Hello world", 6, 11, "there"))
+    }
+
+    @Test
+    fun geminiBatchReturnsErrorInsteadOfSilentlyFallingBackToFlashLite() {
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var statusToReturn = 400
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            requestedPaths.add(ex.requestURI.path)
+            val body = """{"error":{"message":"bad request or quota"}}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(statusToReturn, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val key = ApiKeyEntry(
+                vendor = ApiVendor.GOOGLE_AI_STUDIO,
+                label = "Key 1",
+                secret = "test-secret-1",
+                customBaseUrl = baseUrl,
+            )
+            val client = GeminiBatchTranscribeClient(connectTimeoutMs = 2_000, readTimeoutMs = 2_000)
+            val wav = me.kavishdevar.librepods.flow.asr.engine.WavEncoding.pcm16ToWavBytes(generateTonePcm(16_000, 1_600, 4_000))
+
+            statusToReturn = 400
+            val r400 = client.transcribeWavBytes(wav, key)
+            assertTrue(r400 is me.kavishdevar.librepods.flow.asr.engine.CloudCallResult.Failure)
+            assertEquals(400, (r400 as me.kavishdevar.librepods.flow.asr.engine.CloudCallResult.Failure).httpStatus)
+
+            statusToReturn = 429
+            val r429 = client.transcribeWavBytes(wav, key)
+            assertTrue(r429 is me.kavishdevar.librepods.flow.asr.engine.CloudCallResult.Failure)
+            assertEquals(429, (r429 as me.kavishdevar.librepods.flow.asr.engine.CloudCallResult.Failure).httpStatus)
+
+            assertTrue(
+                "transcribeWavBytes must only call /v1beta/interactions, got $requestedPaths",
+                requestedPaths.all { it == "/v1beta/interactions" },
+            )
+            assertEquals(2, requestedPaths.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun geminiLiveMapsAbnormalClose1008ToHttpStatusAndAcceptsGenerationComplete() = kotlinx.coroutines.runBlocking {
+        var listenerRef: me.kavishdevar.librepods.flow.asr.network.FlowWebSocketListener? = null
+        val sentFrames = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val fakeSocket = object : me.kavishdevar.librepods.flow.asr.network.FlowWebSocket {
+            override fun sendText(text: String): Boolean {
+                sentFrames.add(text)
+                return true
+            }
+            override fun close(code: Int, reason: String) = Unit
+        }
+        val factory = object : me.kavishdevar.librepods.flow.asr.network.FlowWebSocketFactory {
+            override fun connect(
+                url: String,
+                headers: Map<String, String>,
+                listener: me.kavishdevar.librepods.flow.asr.network.FlowWebSocketListener,
+            ): me.kavishdevar.librepods.flow.asr.network.FlowWebSocket {
+                listenerRef = listener
+                listener.onOpen(fakeSocket)
+                return fakeSocket
+            }
+        }
+
+        // 1008 quota close -> 429
+        val quotaClient = GeminiLiveTranscribeClient(GeminiLiveConfig(apiKey = "k1"), wsFactory = factory)
+        quotaClient.start()
+        listenerRef!!.onClosed(fakeSocket, 1008, "Quota exceeded for project")
+        assertEquals(429, quotaClient.updates.value.httpStatus)
+        assertTrue(quotaClient.updates.value.error?.contains("Quota") == true)
+        quotaClient.close()
+
+        // 1008 auth close -> 403
+        val authClient = GeminiLiveTranscribeClient(GeminiLiveConfig(apiKey = "k2"), wsFactory = factory)
+        authClient.start()
+        listenerRef.onClosed(fakeSocket, 1008, "API key not valid")
+        assertEquals(403, authClient.updates.value.httpStatus)
+        authClient.close()
+
+        // generationComplete completes turn and deduplicates consecutive identical finalized segments
+        sentFrames.clear()
+        val liveClient = GeminiLiveTranscribeClient(GeminiLiveConfig(apiKey = "k3"), wsFactory = factory)
+        liveClient.start()
+        listenerRef.onText(fakeSocket, """{"setupComplete":{}}""")
+        listenerRef.onText(fakeSocket, """{"serverContent":{"inputTranscription":{"text":"Hello there."}}}""")
+        listenerRef.onText(fakeSocket, """{"serverContent":{"inputTranscription":{"text":"Hello there."}}}""")
+        assertEquals("Hello there.", liveClient.updates.value.finalizedText)
+        val finishDeferred = async(kotlinx.coroutines.Dispatchers.Default) {
+            liveClient.finishAndAwaitFinal(finalizeTimeoutMs = 2_000L)
+        }
+        kotlinx.coroutines.delay(120L)
+        listenerRef.onText(fakeSocket, """{"serverContent":{"generationComplete":true}}""")
+        assertEquals("Hello there.", finishDeferred.await())
+        // 1 setup + 3x100ms quiet tail + 1 audioStreamEnd
+        val audioEndIdx = sentFrames.indexOfFirst { it.contains("audioStreamEnd") }
+        assertTrue("Expected audioStreamEnd frame", audioEndIdx >= 3)
+    }
+
+    @Test
+    fun cohereNanoSilenceTrimOverlapSplitAndRepetitionLoopGuardWork() {
+        val sr = 16_000
+        // 1.0 s dead silence + 0.5 s speech + 1.0 s dead silence
+        val padded = FloatArray((2.5 * sr).toInt())
+        for (i in sr until (sr + sr / 2)) {
+            padded[i] = (sin(2.0 * Math.PI * 440.0 * i / sr) * 0.25).toFloat()
+        }
+        val trimmed = me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.trimOuterSilence(padded)
+        // Expected: ~0.2 s lead + 0.5 s speech + ~0.2 s trail = ~0.9 s (well under 2.5 s)
+        assertTrue("Expected trimmed length near 0.9 s, got ${trimmed.size}", trimmed.size in (0.8 * sr).toInt()..(1.1 * sr).toInt())
+
+        // Soft whisper below active threshold is preserved untouched
+        val whisper = FloatArray(sr) { i -> (sin(2.0 * Math.PI * 300.0 * i / sr) * 0.002).toFloat() }
+        assertEquals(whisper.size, me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.trimOuterSilence(whisper).size)
+
+        // >30 s splits at quiet midpoint with 250 ms overlap
+        val longAudio = FloatArray(34 * sr) { 0.2f }
+        // Carve a quiet valley around 28.0 s inside trailing search window
+        for (i in (28 * sr) until (28 * sr + 3_200)) longAudio[i] = 0f
+        val chunks = me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.splitAtLowEnergy(longAudio)
+        assertEquals(2, chunks.size)
+        val expectedCut = 28 * sr + 800 // midpoint of first 1,600-sample quiet window
+        assertEquals(expectedCut, chunks[0].size)
+        val expectedSecondSize = longAudio.size - (expectedCut - me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.OVERLAP_SAMPLES)
+        assertEquals(expectedSecondSize, chunks[1].size)
+
+        // Single-token 8x stall trims trailing 7 copies
+        val stall = mutableListOf(10, 11, 12, 42, 42, 42, 42, 42, 42, 42, 42)
+        assertTrue(me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.trimRepetitionLoop(stall))
+        assertEquals(listOf(10, 11, 12, 42), stall)
+
+        // 2-token n-gram 5x loop trims trailing 4 repeats
+        val ngram = mutableListOf(9, 20, 21, 20, 21, 20, 21, 20, 21, 20, 21)
+        assertTrue(me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.trimRepetitionLoop(ngram))
+        assertEquals(listOf(9, 20, 21), ngram)
+
+        // Normal non-repeating tokens untouched
+        val clean = mutableListOf(1, 2, 3, 2, 3, 4, 5)
+        assertFalse(me.kavishdevar.librepods.flow.asr.local.CohereNanoOnnxRuntime.trimRepetitionLoop(clean))
+    }
+
+    @Test
+    fun cohereMelFrontendQuietLiftNeverClipsAndAppliesPastFourSeconds() {
+        val fe = me.kavishdevar.librepods.flow.asr.local.CohereMelFrontend(
+            window = FloatArray(400) { 1f },
+            melFilterbank = FloatArray(128 * 257) { 0f },
+        )
+        // 5-second quiet sine with peak 0.03f, rms ~0.021f -> 2.0x safe lift to 0.06f
+        val quietLong = FloatArray(5 * 16_000) { i -> (sin(2.0 * Math.PI * 440.0 * i / 16_000.0) * 0.03).toFloat() }
+        val lifted = fe.liftFloatIfQuiet(quietLong)
+        val peak = lifted.maxOf { kotlin.math.abs(it) }
+        assertTrue("Expected gentle lift near 0.06f without clipping, got $peak", peak in 0.055f..0.065f)
+
+        // Spiky quiet clip (rms 0.01f, peak 0.60f) must NOT be boosted into clipping
+        val spiky = FloatArray(16_000) { 0.008f }
+        spiky[500] = 0.60f
+        assertTrue(fe.liftFloatIfQuiet(spiky) === spiky)
+    }
+
+    @Test
+    fun sentencePieceDecoderStripsBracketedControlTokensEvenWhenUnflagged() {
+        val json = """
+            {
+              "model": { "vocab": { "▁hello": 10, "▁world": 11 } },
+              "added_tokens": [
+                { "id": 221, "content": "<|verbatim|>", "special": false },
+                { "id": 222, "content": "<|clean|>", "special": false }
+              ]
+            }
+        """.trimIndent()
+        val dec = me.kavishdevar.librepods.flow.asr.local.SentencePieceBpeDecoder.fromJson(json)
+        assertEquals("hello world", dec.decode(intArrayOf(221, 10, 222, 11), skipSpecialTokens = true))
+    }
+
+    @Test
+    fun unclosedPivotGuardPreventsCommonStopwordClauseDeletionAndBusHearsWhispers() {
+        // Unclosed pivot whose next word is a common pronoun ("I") must NOT erase the earlier clause.
+        assertEquals(
+            "I finished the report, wait no I need to check it.",
+            LocalTranscriptCleaner.clean("I finished the report, wait no I need to check it."),
+        )
+        // Comma-closed pivot still resolves cleanly.
+        assertEquals(
+            "Send it Friday.",
+            LocalTranscriptCleaner.clean("Send it Monday, wait no, Friday."),
+        )
+
+        // Whisper at ~0.012f peak (~amplitude 393) triggers heardSpeech on PcmFanOutBus.
+        val bus = PcmFanOutBus()
+        val whisperPcm = generateTonePcm(16_000, 1_600, amplitude = 400)
+        repeat(4) { bus.publish(whisperPcm) }
+        assertTrue("Expected heardSpeech=true for soft whisper >= 0.008f", bus.heardSpeech)
+        bus.closeAll()
     }
 }

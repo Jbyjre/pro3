@@ -170,7 +170,7 @@ fun FlowEngineSettingsSheet(
                             }
                         }
                         FilterPill(
-                            text = "Cohere Power",
+                            text = "Cohere 2B + Live",
                             selected = settings.speechProvider == SpeechProviderChoice.COHERE_POWER,
                             palette = palette,
                         ) {
@@ -179,14 +179,29 @@ fun FlowEngineSettingsSheet(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_POWER,
                                     polishBrain = PolishBrainChoice.AUTO,
-                                    chunkedQueueEnabled = true,
-                                    chunkCadenceMs = 2_000,
+                                    finalAccuracyPassEnabled = true,
+                                    cohereQuotaSaverSinglePass = true,
                                     speechLanguage = "en",
                                 )
                             }
                         }
                         FilterPill(
-                            text = "Cohere Light (2s Fast)",
+                            text = "Google AI Studio",
+                            selected = settings.executionMode == ExecutionMode.CLOUD_PRIMARY && settings.speechProvider == SpeechProviderChoice.GEMINI_LIVE,
+                            palette = palette,
+                        ) {
+                            settingsStore.update {
+                                it.copy(
+                                    executionMode = ExecutionMode.CLOUD_PRIMARY,
+                                    speechProvider = SpeechProviderChoice.GEMINI_LIVE,
+                                    polishBrain = PolishBrainChoice.AUTO,
+                                    finalAccuracyPassEnabled = true,
+                                    speechLanguage = "en",
+                                )
+                            }
+                        }
+                        FilterPill(
+                            text = "Cohere Light",
                             selected = settings.speechProvider == SpeechProviderChoice.COHERE_LIGHT,
                             palette = palette,
                         ) {
@@ -195,8 +210,8 @@ fun FlowEngineSettingsSheet(
                                     executionMode = ExecutionMode.CLOUD_PRIMARY,
                                     speechProvider = SpeechProviderChoice.COHERE_LIGHT,
                                     polishBrain = PolishBrainChoice.AUTO,
-                                    chunkedQueueEnabled = true,
-                                    chunkCadenceMs = 2_000,
+                                    finalAccuracyPassEnabled = true,
+                                    cohereQuotaSaverSinglePass = true,
                                     speechLanguage = "en",
                                 )
                             }
@@ -212,7 +227,7 @@ fun FlowEngineSettingsSheet(
                                     speechProvider = SpeechProviderChoice.LOCAL_COHERE_NANO,
                                     activeLocalModel = LocalModelKind.COHERE_TRANSCRIBE_NANO,
                                     polishBrain = PolishBrainChoice.LOCAL_CLEAN,
-                                    chunkedQueueEnabled = true,
+                                    finalAccuracyPassEnabled = true,
                                     speechLanguage = "en",
                                 )
                             }
@@ -563,6 +578,11 @@ fun FlowModelManagerSheet(
                     )
                     Text(
                         "One-tap install fetches the verified Apache 2.0 Cohere Transcribe 2.0 Nano bundle (284 MB download, unpacked & SHA-256 verified to ~490 MB) — completely free and private forever.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                    )
+                    Text(
+                        "Why Nano instead of 2B on the phone? Nano uses ~490 MB of storage and ~1.1 GB of memory, so it fits comfortably offline on an 8 GB phone. Full Cohere 2B is ~3.5 GB unpacked and needs ~4.5 GB of memory, which can cause Android to close other apps. For 2B accuracy, pick Cohere 2B + Live under Quick recipes.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                     )

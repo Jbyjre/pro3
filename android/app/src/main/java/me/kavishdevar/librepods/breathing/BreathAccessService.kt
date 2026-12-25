@@ -728,7 +728,21 @@ class BreathAccessService : AccessibilityService() {
                 ?.let { win -> runCatching { win.root?.packageName?.toString() }.getOrNull() }
                 ?.takeIf { it.isNotBlank() }
 
-        if (activePkg == packageName || focusedNode?.isPassword == true) {
+        if (focusedNode?.isPassword == true) {
+            lastFlowEditableBounds = null
+            me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
+                focused = false,
+                packageName = activePkg,
+                bounds = null,
+                keyboardBounds = imeBounds,
+                keyboardVisible = false,
+            )
+            return
+        }
+        if (activePkg == packageName) {
+            if (me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.isInTriggerTransition()) {
+                return
+            }
             lastFlowEditableBounds = null
             me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge.onEditableFieldFocusChanged(
                 focused = false,

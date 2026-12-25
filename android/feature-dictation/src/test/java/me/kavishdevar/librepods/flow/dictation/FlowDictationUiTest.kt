@@ -381,11 +381,12 @@ class FlowDictationUiTest {
         assertTrue(kotlin.math.abs(cy - ry) <= 2)
 
         // Dismiss dock target hit-testing: left X = HIDE_NOW, right = SNOOZE, upper screen = NONE
-        val dockY = 2400f - 120f - (72f * 3f)
+        val dockY = 2400f - 120f - (OverlaySnapMath.DOCK_CIRCLE_CENTER_ABOVE_INSET_DP * 3f)
+        val dockOffX = OverlaySnapMath.DOCK_CIRCLE_OFFSET_X_DP * 3f
         assertEquals(
             OverlaySnapMath.DismissTarget.HIDE_NOW,
             OverlaySnapMath.hitTestDismissTarget(
-                bubbleCenterX = 540f - 54f * 3f,
+                bubbleCenterX = 540f - dockOffX,
                 bubbleCenterY = dockY,
                 screenW = 1080,
                 screenH = 2400,
@@ -396,7 +397,7 @@ class FlowDictationUiTest {
         assertEquals(
             OverlaySnapMath.DismissTarget.SNOOZE,
             OverlaySnapMath.hitTestDismissTarget(
-                bubbleCenterX = 540f + 54f * 3f,
+                bubbleCenterX = 540f + dockOffX,
                 bubbleCenterY = dockY,
                 screenW = 1080,
                 screenH = 2400,
@@ -415,6 +416,55 @@ class FlowDictationUiTest {
                 density = 3f,
             ),
         )
+        // Wide popup dragged by finger hits HIDE_NOW even when center sits outside the circle.
+        assertEquals(
+            OverlaySnapMath.DismissTarget.HIDE_NOW,
+            OverlaySnapMath.hitTestDismissTargetWithPointer(
+                pointerX = 540f - dockOffX,
+                pointerY = dockY,
+                bubbleCenterX = 180f,
+                bubbleCenterY = dockY - 120f,
+                screenW = 1080,
+                screenH = 2400,
+                bottomInsetPx = 120,
+                density = 3f,
+            ),
+        )
+        // Anchor-preserving resize: expanding upward pins bottom edge and right edge when in right half.
+        val (rxPinned, ryPinned) = OverlaySnapMath.compensateAnchorOnResize(
+            currentX = 600,
+            currentY = 1200,
+            oldW = 400,
+            oldH = 120,
+            newW = 480,
+            newH = 220,
+            screenW = 1080,
+            screenH = 2400,
+            edgeMarginPx = 30,
+            topInsetPx = 90,
+            bottomInsetPx = 120,
+            pinBottom = true,
+        )
+        assertEquals(1000, rxPinned + 480) // right edge stayed at 600 + 400 = 1000
+        assertEquals(1320, ryPinned + 220) // bottom edge stayed at 1200 + 120 = 1320
+
+        // In left half, left edge stays pinned while bottom edge still stays pinned.
+        val (lxPinned, lyPinned) = OverlaySnapMath.compensateAnchorOnResize(
+            currentX = 60,
+            currentY = 1200,
+            oldW = 300,
+            oldH = 120,
+            newW = 380,
+            newH = 200,
+            screenW = 1080,
+            screenH = 2400,
+            edgeMarginPx = 30,
+            topInsetPx = 90,
+            bottomInsetPx = 120,
+            pinBottom = true,
+        )
+        assertEquals(60, lxPinned)
+        assertEquals(1320, lyPinned + 200)
     }
 
     @Test

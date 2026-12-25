@@ -149,10 +149,10 @@ class FlowDismissDockController(
         val wm = accessWm ?: context.getSystemService(WindowManager::class.java) ?: return
         if (!useAccess && !Settings.canDrawOverlays(context)) return
 
-        val density = context.resources.displayMetrics.density
+        val metrics = OverlayMetrics.read(context, wm)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            (176f * density).roundToInt(),
+            (176f * metrics.density).roundToInt(),
             if (useAccess) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -162,7 +162,7 @@ class FlowDismissDockController(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (28f * density).roundToInt()
+            y = metrics.bottomInsetPx
             title = "pro · Flow Dismiss Dock"
             windowAnimations = 0
         }
@@ -336,6 +336,10 @@ internal class DraggableOverlayContainer(
     var lpProvider: (() -> WindowManager.LayoutParams?)? = null
     var wmProvider: (() -> WindowManager?)? = null
     var boundsProvider: (() -> DragBounds)? = null
+    var pinBottomOnResize: Boolean = true
+    var reduceMotionProvider: () -> Boolean = { false }
+
+    val isDragging: Boolean get() = dragging
 
     data class DragBounds(
         val screenW: Int,
@@ -348,18 +352,146 @@ internal class DraggableOverlayContainer(
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.coerceAtLeast(10)
     private val holdHandler = Handler(Looper.getMainLooper())
+    private var moveAnimator: android.animation.ValueAnimator? = null
     private var downRawX = 0f
     private var downRawY = 0f
     private var startLpX = 0
     private var startLpY = 0
+    private var lastLayoutW = 0
+    private var lastLayoutH = 0
     private var dragging = false
     private var holdFired = false
     private var lastHovered = OverlaySnapMath.DismissTarget.NONE
+
+    private val anchorLayoutListener = OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+        val newW = right - left
+        val newH = bottom - top
+        val oldW = lastLayoutW
+        val oldH = lastLayoutH
+        lastLayoutW = newW
+        lastLayoutH = newH
+        if (dragging || !isAttachedToWindow || moveAnimator?.isRunning == true) return@OnLayoutChangeListener
+        if (newW <= 0 || newH <= 0) return@OnLayoutChangeListener
+        val lp = lpProvider?.invoke() ?: return@OnLayoutChangeListener
+        val wm = wmProvider?.invoke() ?: return@OnLayoutChangeListener
+        val b = boundsProvider?.invoke() ?: return@OnLayoutChangeListener
+        val (nx, ny) = if (oldW <= 0 || oldH <= 0) {
+            OverlaySnapMath.clampFreePosition(
+                x = lp.x,
+                y = lp.y,
+                viewW = newW,
+                viewH = newH,
+                screenW = b.screenW,
+                screenH = b.screenH,
+                edgeMarginPx = b.edgeMarginPx,
+                topInsetPx = b.topInsetPx,
+                bottomInsetPx = b.bottomInsetPx,
+            )
+        } else if (newW != oldW || newH != oldH) {
+            OverlaySnapMath.compensateAnchorOnResize(
+                currentX = lp.x,
+                currentY = lp.y,
+                oldW = oldW,
+                oldH = oldH,
+                newW = newW,
+                newH = newH,
+                screenW = b.screenW,
+                screenH = b.screenH,
+                edgeMarginPx = b.edgeMarginPx,
+                topInsetPx = b.topInsetPx,
+                bottomInsetPx = b.bottomInsetPx,
+                pinBottom = pinBottomOnResize,
+            )
+        } else {
+            return@OnLayoutChangeListener
+        }
+        if (nx != lp.x || ny != lp.y) {
+            lp.x = nx
+            lp.y = ny
+            post {
+                if (isAttachedToWindow && !dragging) {
+                    runCatching { wm.updateViewLayout(this, lp) }
+                }
+            }
+        }
+    }
+
+    init {
+        addOnLayoutChangeListener(anchorLayoutListener)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!reduceMotionProvider()) {
+            alpha = 0f
+            scaleX = 0.92f
+            scaleY = 0.92f
+            animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(140L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+                .start()
+        } else {
+            alpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+        }
+    }
+
+    /** Smoothly slides this overlay to `(targetX, targetY)` without fighting user drags or Reduce Motion. */
+    fun animateToPosition(targetX: Int, targetY: Int, durationMs: Long = 160L) {
+        val lp = lpProvider?.invoke() ?: return
+        val wm = wmProvider?.invoke() ?: return
+        moveAnimator?.cancel()
+        moveAnimator = null
+        val startX = lp.x
+        val startY = lp.y
+        if (reduceMotionProvider() || !isAttachedToWindow || (abs(targetX - startX) < 2 && abs(targetY - startY) < 2)) {
+            lp.x = targetX
+            lp.y = targetY
+            runCatching { wm.updateViewLayout(this, lp) }
+            return
+        }
+        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+            addUpdateListener { va ->
+                if (!isAttachedToWindow || dragging) {
+                    va.cancel()
+                    return@addUpdateListener
+                }
+                val t = va.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * t).roundToInt()
+                lp.y = (startY + (targetY - startY) * t).roundToInt()
+                runCatching { wm.updateViewLayout(this@DraggableOverlayContainer, lp) }
+            }
+        }
+        moveAnimator = anim
+        anim.start()
+    }
+
+    private fun applyHoverScale(hovered: OverlaySnapMath.DismissTarget) {
+        val targetScale = if (hovered != OverlaySnapMath.DismissTarget.NONE) 0.88f else 1f
+        val targetAlpha = if (hovered != OverlaySnapMath.DismissTarget.NONE) 0.86f else 1f
+        if (reduceMotionProvider()) {
+            scaleX = targetScale
+            scaleY = targetScale
+            alpha = targetAlpha
+        } else {
+            animate().scaleX(targetScale).scaleY(targetScale).alpha(targetAlpha).setDuration(120L).start()
+        }
+    }
 
     private val holdRunnable = Runnable {
         if (!dragging) {
             holdFired = true
             dragging = true
+            lpProvider?.invoke()?.let { lp ->
+                startLpX = lp.x
+                startLpY = lp.y
+            }
             lastHovered = OverlaySnapMath.DismissTarget.NONE
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -370,6 +502,8 @@ internal class DraggableOverlayContainer(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                moveAnimator?.cancel()
+                moveAnimator = null
                 val lp = lpProvider?.invoke() ?: return false
                 downRawX = ev.rawX
                 downRawY = ev.rawY
@@ -389,6 +523,13 @@ internal class DraggableOverlayContainer(
                     holdHandler.removeCallbacks(holdRunnable)
                     if (!dragging) {
                         dragging = true
+                        // Re-anchor at the exact moment dragging begins so layout shifts never teleport the popup.
+                        lpProvider?.invoke()?.let { lp ->
+                            startLpX = lp.x
+                            startLpY = lp.y
+                        }
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
                         onHoldOrDragStart?.invoke()
                     }
                     return true
@@ -399,6 +540,7 @@ internal class DraggableOverlayContainer(
                 if (holdFired) {
                     holdFired = false
                     dragging = false
+                    applyHoverScale(OverlaySnapMath.DismissTarget.NONE)
                     onDragCancelled?.invoke()
                     return true
                 }
@@ -427,7 +569,9 @@ internal class DraggableOverlayContainer(
                 lp.y = rawY.coerceIn(minY, maxY)
                 runCatching { wm.updateViewLayout(this, lp) }
 
-                val hovered = OverlaySnapMath.hitTestDismissTarget(
+                val hovered = OverlaySnapMath.hitTestDismissTargetWithPointer(
+                    pointerX = ev.rawX,
+                    pointerY = ev.rawY,
                     bubbleCenterX = lp.x + vw / 2f,
                     bubbleCenterY = lp.y + vh / 2f,
                     screenW = b.screenW,
@@ -437,6 +581,7 @@ internal class DraggableOverlayContainer(
                 )
                 if (hovered != lastHovered) {
                     lastHovered = hovered
+                    applyHoverScale(hovered)
                     if (hovered != OverlaySnapMath.DismissTarget.NONE) {
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
@@ -451,6 +596,7 @@ internal class DraggableOverlayContainer(
                 dragging = false
                 holdFired = false
                 lastHovered = OverlaySnapMath.DismissTarget.NONE
+                applyHoverScale(OverlaySnapMath.DismissTarget.NONE)
                 if (wasDragging) {
                     if (ev.actionMasked == MotionEvent.ACTION_UP && target != OverlaySnapMath.DismissTarget.NONE) {
                         onDropTarget?.invoke(target)
@@ -484,6 +630,12 @@ internal class DraggableOverlayContainer(
 
     override fun onDetachedFromWindow() {
         holdHandler.removeCallbacks(holdRunnable)
+        moveAnimator?.cancel()
+        moveAnimator = null
+        animate().cancel()
+        dragging = false
+        holdFired = false
+        lastHovered = OverlaySnapMath.DismissTarget.NONE
         super.onDetachedFromWindow()
     }
 

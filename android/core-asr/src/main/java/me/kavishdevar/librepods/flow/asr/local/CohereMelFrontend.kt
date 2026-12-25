@@ -99,7 +99,7 @@ class CohereMelFrontend(
         val validFrames = count / hopSize
         require(validFrames >= 2) { "Audio must contain at least 2 feature frames (20 ms)." }
 
-        val inputAudio = if (applyQuietClipLift && count < 4 * 16_000) {
+        val inputAudio = if (applyQuietClipLift) {
             liftFloatIfQuiet(audio)
         } else {
             audio
@@ -181,18 +181,24 @@ class CohereMelFrontend(
         return MelFeatureResult(features = features, attentionMask = mask, frameCount = frameCount)
     }
 
-    private fun liftFloatIfQuiet(audio: FloatArray): FloatArray {
+    internal fun liftFloatIfQuiet(audio: FloatArray): FloatArray {
         if (audio.isEmpty()) return audio
         var sumSq = 0.0
+        var peakAbs = 0f
         for (s in audio) {
-            if (s.isFinite()) sumSq += s.toDouble() * s.toDouble()
+            if (s.isFinite()) {
+                sumSq += s.toDouble() * s.toDouble()
+                val a = kotlin.math.abs(s)
+                if (a > peakAbs) peakAbs = a
+            }
         }
         val rms = sqrt(sumSq / audio.size).toFloat()
-        if (rms !in 0.002f..0.03f) return audio
-        val gain = (0.09f / rms).coerceIn(1f, 6f)
+        if (rms !in 0.0015f..0.025f || peakAbs !in 0.003f..0.08f) return audio
+        val gain = minOf(2.0f, 0.90f / peakAbs).coerceAtLeast(1f)
+        if (gain <= 1.01f) return audio
         return FloatArray(audio.size) { i ->
             val v = audio[i]
-            if (v.isFinite()) (v * gain).coerceIn(-0.98f, 0.98f) else 0f
+            if (v.isFinite()) (v * gain).coerceIn(-0.95f, 0.95f) else 0f
         }
     }
 

@@ -128,12 +128,16 @@ class GeminiLiveTranscribeClient(
         if (!setupReady) {
             withTimeoutOrNull(2_500L) { setupDeferred.await() }
         }
-        sendPendingInOrder()
-        if (setupReady) {
-            val quietTail = ByteArray(AudioFormatSpec.CHUNK_BYTES * 6)
-            ws?.sendText(buildRealtimeAudioJson(quietTail))
+        synchronized(sendLock) {
+            sendPendingInOrder()
+            val activeSocket = synchronized(lock) { if (setupReady) ws else null }
+            if (activeSocket != null) {
+                repeat(3) {
+                    activeSocket.sendText(buildRealtimeAudioJson(ByteArray(AudioFormatSpec.CHUNK_BYTES)))
+                }
+                activeSocket.sendText(buildAudioStreamEndJson())
+            }
         }
-        ws?.sendText(buildAudioStreamEndJson())
         awaitLastSentence(finalizeTimeoutMs)
         val result = currentBestTranscript()
         close()
@@ -154,7 +158,13 @@ class GeminiLiveTranscribeClient(
                 seen = finished
                 quiet = 0L
             }
-            if (finished > 0 && quiet >= SETTLE_MS && _updates.value.interimText.isBlank()) return
+            val current = _updates.value
+            if (finished > 0 && quiet >= SETTLE_MS && current.interimText.isBlank()) return
+            if (finished == 0 && quiet >= ALREADY_FINAL_SETTLE_MS &&
+                current.finalizedText.isNotBlank() && current.interimText.isBlank()
+            ) {
+                return
+            }
             delay(SETTLE_STEP_MS)
             waited += SETTLE_STEP_MS
             quiet += SETTLE_STEP_MS
@@ -210,6 +220,13 @@ class GeminiLiveTranscribeClient(
                         scheduleReconnect()
                         return
                     }
+                    if (!closed.get() && !stopping.get() && code != 1000) {
+                        val mappedStatus = mapCloseCodeToHttpStatus(code, reason)
+                        _updates.value = _updates.value.copy(
+                            error = reason.ifBlank { "Connection closed ($code)" },
+                            httpStatus = mappedStatus,
+                        )
+                    }
                     if (!setupDeferred.isCompleted) setupDeferred.complete(false)
                     if (!finalCommitDeferred.isCompleted) finalCommitDeferred.complete(currentBestTranscript())
                 }
@@ -226,6 +243,17 @@ class GeminiLiveTranscribeClient(
         )
         synchronized(lock) {
             ws = socket
+        }
+    }
+
+    private fun mapCloseCodeToHttpStatus(code: Int, reason: String): Int? {
+        val lower = reason.lowercase()
+        return when {
+            "quota" in lower || "rate" in lower || "exhausted" in lower || "limit" in lower -> 429
+            code == 1008 -> 403
+            code == 1007 -> 400
+            code == 1011 -> 503
+            else -> null
         }
     }
 
@@ -292,13 +320,17 @@ class GeminiLiveTranscribeClient(
                         .takeIf { it.isNotBlank() }
                     if (lang != null) nextLang = lang
                     if (text.isNotEmpty()) {
-                        verbatimSegments.add(text)
+                        if (verbatimSegments.lastOrNull()?.equals(text, ignoreCase = true) != true) {
+                            verbatimSegments.add(text)
+                        }
                         nextInterim = ""
                     }
                 }
 
                 val turnDone = serverContent.optBoolean("turnComplete", false) ||
-                    serverContent.optBoolean("turn_complete", false)
+                    serverContent.optBoolean("turn_complete", false) ||
+                    serverContent.optBoolean("generationComplete", false) ||
+                    serverContent.optBoolean("generation_complete", false)
                 if (stopping.get() && finalObj != null) sentencesAfterStop.incrementAndGet()
                 if (stopping.get() && !finalCommitDeferred.isCompleted && turnDone) {
                     val finalized = verbatimSegments.joinToString(" ").trim()
@@ -350,6 +382,8 @@ class GeminiLiveTranscribeClient(
 
         /** After Stop, this long without another finished sentence means the last one has arrived. */
         private const val SETTLE_MS = 720L
+        /** If speech was already finalized before Stop, don't stall the full 6 s waiting for another sentence. */
+        private const val ALREADY_FINAL_SETTLE_MS = 1_200L
         const val DEFAULT_FINALIZE_TIMEOUT_MS = 6_000L
 
         /** Resolves BCP-47 language hint list for Live sessions (sends `["en-US"]` when `en`). */

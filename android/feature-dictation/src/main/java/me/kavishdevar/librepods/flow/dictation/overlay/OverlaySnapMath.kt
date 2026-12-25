@@ -249,8 +249,14 @@ object OverlaySnapMath {
         return fx to fy
     }
 
+    const val DOCK_CIRCLE_DIAMETER_DP = 60f
+    const val DOCK_CIRCLE_GAP_DP = 28f
+    const val DOCK_CIRCLE_OFFSET_X_DP = (DOCK_CIRCLE_DIAMETER_DP + DOCK_CIRCLE_GAP_DP) / 2f // 44 dp
+    const val DOCK_CIRCLE_CENTER_ABOVE_INSET_DP = 68f // 16 dp pad + 16 dp label + 6 dp gap + 30 dp radius
+    const val DOCK_HIT_RADIUS_DP = 56f
+
     /**
-     * Hit-tests the center of a dragged floating bubble against the bottom-center dual dismiss dock:
+     * Hit-tests a screen point against the bottom-center dual dismiss dock:
      * left circle = [DismissTarget.HIDE_NOW] (`×`), right circle = [DismissTarget.SNOOZE] (`◷`).
      */
     fun hitTestDismissTarget(
@@ -261,9 +267,9 @@ object OverlaySnapMath {
         bottomInsetPx: Int,
         density: Float,
     ): DismissTarget {
-        val dockCenterY = screenH - bottomInsetPx - (72f * density)
-        val offsetX = 54f * density
-        val radius = 56f * density
+        val dockCenterY = screenH - bottomInsetPx - (DOCK_CIRCLE_CENTER_ABOVE_INSET_DP * density)
+        val offsetX = DOCK_CIRCLE_OFFSET_X_DP * density
+        val radius = DOCK_HIT_RADIUS_DP * density
         val hideX = screenW / 2f - offsetX
         val snoozeX = screenW / 2f + offsetX
 
@@ -278,5 +284,62 @@ object OverlaySnapMath {
             dSnoozeSq <= rSq -> DismissTarget.SNOOZE
             else -> DismissTarget.NONE
         }
+    }
+
+    /** Tests the user's finger position first, falling back to popup center so wide capsules drop easily. */
+    fun hitTestDismissTargetWithPointer(
+        pointerX: Float,
+        pointerY: Float,
+        bubbleCenterX: Float,
+        bubbleCenterY: Float,
+        screenW: Int,
+        screenH: Int,
+        bottomInsetPx: Int,
+        density: Float,
+    ): DismissTarget {
+        val byPointer = hitTestDismissTarget(pointerX, pointerY, screenW, screenH, bottomInsetPx, density)
+        if (byPointer != DismissTarget.NONE) return byPointer
+        return hitTestDismissTarget(bubbleCenterX, bubbleCenterY, screenW, screenH, bottomInsetPx, density)
+    }
+
+    /**
+     * Keeps the bottom edge pinned (so live words expand upward above the capsule) and pins the
+     * nearest horizontal edge (right edge in right half, left edge in left half) on WRAP_CONTENT resizes.
+     */
+    fun compensateAnchorOnResize(
+        currentX: Int,
+        currentY: Int,
+        oldW: Int,
+        oldH: Int,
+        newW: Int,
+        newH: Int,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+        pinBottom: Boolean = true,
+    ): Pair<Int, Int> {
+        val nextX = if (oldW > 0 && newW > 0 && (currentX + oldW / 2f) >= (screenW / 2f)) {
+            currentX - (newW - oldW)
+        } else {
+            currentX
+        }
+        val nextY = if (pinBottom && oldH > 0 && newH > 0) {
+            currentY - (newH - oldH)
+        } else {
+            currentY
+        }
+        return clampFreePosition(
+            x = nextX,
+            y = nextY,
+            viewW = newW.coerceAtLeast(1),
+            viewH = newH.coerceAtLeast(1),
+            screenW = screenW,
+            screenH = screenH,
+            edgeMarginPx = edgeMarginPx,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = bottomInsetPx,
+        )
     }
 }

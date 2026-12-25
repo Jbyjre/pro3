@@ -24,6 +24,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.flow.dictation.R
 import me.kavishdevar.librepods.flow.dictation.bridge.FlowHostBridge
@@ -58,33 +60,36 @@ class FlowDictationService : Service() {
             onSnoozeRequested = { hub.snoozeBubble() },
         )
         scope.launch {
-            hub.controller.uiState.collect { state ->
-                if (state.phase != FlowPhase.IDLE) {
-                    hasEnteredActivePhase = true
-                }
-                if (hub.settingsStore.current.floatingPillEnabled) {
-                    if (state.phase != FlowPhase.IDLE) {
-                        overlay?.show()
+            hub.controller.uiState
+                .map { Triple(it.phase, it.targetAppName, it.activeMode) }
+                .distinctUntilChanged()
+                .collect { (phase, targetAppName, activeMode) ->
+                    if (phase != FlowPhase.IDLE) {
+                        hasEnteredActivePhase = true
+                    }
+                    if (hub.settingsStore.current.floatingPillEnabled) {
+                        if (phase != FlowPhase.IDLE) {
+                            overlay?.show()
+                        } else {
+                            overlay?.dismiss()
+                        }
                     } else {
                         overlay?.dismiss()
                     }
-                } else {
-                    overlay?.dismiss()
-                }
-                if (state.isActiveRecording) {
-                    val notifKey = "${state.targetAppName.orEmpty()}|${state.activeMode.name}"
-                    if (notifKey != lastNotificationKey) {
-                        lastNotificationKey = notifKey
-                        updateNotification(state.targetAppName, state.activeMode.shortLabel)
+                    if (phase == FlowPhase.STARTING || phase == FlowPhase.LISTENING) {
+                        val notifKey = "${targetAppName.orEmpty()}|${activeMode.name}"
+                        if (notifKey != lastNotificationKey) {
+                            lastNotificationKey = notifKey
+                            updateNotification(targetAppName, activeMode.shortLabel)
+                        }
+                    }
+                    if (phase == FlowPhase.IDLE && hasEnteredActivePhase) {
+                        hasEnteredActivePhase = false
+                        lastNotificationKey = null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
                     }
                 }
-                if (state.phase == FlowPhase.IDLE && hasEnteredActivePhase) {
-                    hasEnteredActivePhase = false
-                    lastNotificationKey = null
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-            }
         }
     }
 
@@ -300,6 +305,7 @@ class FlowTriggerActivity : Activity() {
             return
         }
 
+        FlowHostBridge.markTriggerTransition()
         val serviceAction = when (intent?.getStringExtra(EXTRA_COMMAND)) {
             FlowDictationService.ACTION_START -> FlowDictationService.ACTION_START
             FlowDictationService.ACTION_STOP -> FlowDictationService.ACTION_STOP

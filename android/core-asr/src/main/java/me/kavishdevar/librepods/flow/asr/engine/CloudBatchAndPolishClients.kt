@@ -101,10 +101,7 @@ class GeminiBatchTranscribeClient(
                 .put("type", "audio")
                 .put("data", b64)
                 .put("mime_type", "audio/wav")
-            val primary = submitInteraction(baseUrl, inputPart, key, customVocabulary, languageCodes, smartMode)
-            if (primary is CloudCallResult.Success) return primary
-            transcribeWithGenerateContent(baseUrl, wavBytes, key, smartMode, customVocabulary)
-                .takeIf { it is CloudCallResult.Success } ?: primary
+            return submitInteraction(baseUrl, inputPart, key, customVocabulary, languageCodes, smartMode)
         } catch (t: Throwable) {
             CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
         }
@@ -137,12 +134,41 @@ class GeminiBatchTranscribeClient(
                     .put("uri", uploadedUri)
                     .put("mime_type", "audio/wav")
             }
-            val primary = submitInteraction(baseUrl, inputPart, key, customVocabulary, languageCodes, smartMode)
-            if (primary is CloudCallResult.Success || inlineBytes == null) return primary
-            transcribeWithGenerateContent(baseUrl, inlineBytes, key, smartMode, customVocabulary)
-                .takeIf { it is CloudCallResult.Success } ?: primary
+            submitInteraction(baseUrl, inputPart, key, customVocabulary, languageCodes, smartMode)
         } catch (t: Throwable) {
             CloudCallResult.Failure("Gemini Transcribe 1 error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * True last-resort audio transcription using a general Gemini Flash Lite model.
+     * Always runs with a strictly verbatim prompt and tags the key label as fallback so it never
+     * silently overrides or blocks dedicated `gemini-transcribe-1` key rotation.
+     */
+    fun transcribeAudioWithLlmFallback(
+        audioFile: File,
+        key: ApiKeyEntry,
+        customVocabulary: List<String> = emptyList(),
+    ): CloudCallResult {
+        if (!audioFile.exists() || audioFile.length() <= 44L || audioFile.length() > INLINE_LIMIT_BYTES) {
+            return CloudCallResult.Failure("Audio recording is unavailable for fallback transcription.")
+        }
+        val baseUrl = key.resolvedBaseUrl().trimEnd('/')
+        return try {
+            val res = transcribeWithGenerateContent(
+                baseUrl = baseUrl,
+                wavBytes = audioFile.readBytes(),
+                key = key,
+                smartMode = false,
+                customVocabulary = customVocabulary,
+            )
+            if (res is CloudCallResult.Success) {
+                res.copy(keyLabel = "${res.keyLabel} (fallback)")
+            } else {
+                res
+            }
+        } catch (t: Throwable) {
+            CloudCallResult.Failure("Gemini audio fallback error: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
@@ -275,7 +301,7 @@ class GeminiBatchTranscribeClient(
                 .take(me.kavishdevar.librepods.flow.asr.model.VocabularyPacks.MAX_API_HINT_TERMS)
 
             val transcriptionConfig = JSONObject().apply {
-                put("mode", if (smartMode) "smart" else "verbatim")
+                put("mode", if (smartMode) "smart" else JSONObject().put("type", "verbatim"))
                 // Naming the language helps accuracy; an empty list means "detect it".
                 if (languageCodes.isNotEmpty()) {
                     put("language_codes", JSONArray(languageCodes))

@@ -410,7 +410,7 @@ class FlowDictationController(
             ) {
                 scope.async {
                     if (onDevice) {
-                        transcriber.onDevice(audioFile, settings)
+                        transcriber.onDevice(audioFile, settings, style = style)
                     } else {
                         transcriber.cloud(audioFile, settings, style = style, preferred = provider)
                     }
@@ -520,6 +520,23 @@ class FlowDictationController(
                     text = wholeResult.text.trim(),
                     keyLabel = wholeResult.keyLabel,
                 )
+                if (livePreview.isNotBlank() && !livePreview.equals(wholeResult.text.trim(), ignoreCase = true)) {
+                    val liveEngine = when {
+                        geminiLive != null -> EngineTag.GEMINI_LIVE_1
+                        chunkedCloud != null -> run.chunkedCloudEngine ?: EngineTag.COHERE_TRANSCRIBE_2
+                        else -> if (settings.activeLocalModel == LocalModelKind.PARAKEET_TDT_06B) {
+                            EngineTag.LOCAL_PARAKEET_TDT
+                        } else {
+                            EngineTag.LOCAL_COHERE_NANO
+                        }
+                    }
+                    alternateCandidate = TranscriptCandidate(
+                        sessionId = session.id,
+                        engine = liveEngine,
+                        isCloud = geminiLive != null || chunkedCloud != null,
+                        text = livePreview,
+                    )
+                }
                 cloudFinalizeJob.cancel()
                 localFinalizeJob.cancel()
                 runCatching { geminiLive?.close() }
@@ -580,7 +597,7 @@ class FlowDictationController(
                     threads = settings.localThreadCount,
                     idleUnloadSeconds = settings.localIdleUnloadSeconds,
                     language = settings.speechLanguage,
-                    cleanMode = false,
+                    cleanMode = style != WritingStyle.EXACT,
                 )
                 val localText = localRes.text?.trim()
                 if (!localText.isNullOrBlank()) {
@@ -798,13 +815,14 @@ class FlowDictationController(
 
             val result: CloudCallResult = when (target) {
                 ReTranscribeTarget.LOCAL_NANO -> {
+                    val reStyle = finisher.writingStyleFor(session.persona, settings)
                     val res = localAsrClient.transcribeWavFile(
                         wavFile = file,
                         model = LocalModelKind.COHERE_TRANSCRIBE_NANO,
                         threads = settings.localThreadCount,
                         idleUnloadSeconds = settings.localIdleUnloadSeconds,
                         language = settings.speechLanguage,
-                        cleanMode = false,
+                        cleanMode = reStyle != WritingStyle.EXACT,
                     )
                     if (!res.text.isNullOrBlank()) {
                         CloudCallResult.Success(res.text!!, EngineTag.LOCAL_COHERE_NANO, "On-device")
@@ -1047,7 +1065,12 @@ class FlowDictationController(
             else -> SpeechProviderChoice.LOCAL_COHERE_NANO
         }
     }
-    private fun startGeminiLiveWithFailover(run: RecordingRun, settings: FlowSettings, keys: List<ApiKeyEntry>) {
+    private fun startGeminiLiveWithFailover(
+        run: RecordingRun,
+        settings: FlowSettings,
+        keys: List<ApiKeyEntry>,
+        liveStatusLabel: String? = null,
+    ) {
         // The sound so far, replayed to the next key if the first one is refused while connecting.
         val heard = ArrayList<ByteArray>()
         val swap = Any()
@@ -1056,7 +1079,12 @@ class FlowDictationController(
         fun connectKey(index: Int) {
             val key = keys[index]
             run.cloudKey = key
-            updateFor(run) { it.copy(activeKeyLabel = key.label) }
+            updateFor(run) {
+                it.copy(
+                    activeKeyLabel = key.label,
+                    statusMessage = liveStatusLabel ?: it.statusMessage,
+                )
+            }
             val client = GeminiLiveTranscribeClient(
                 config = GeminiLiveConfig(
                     apiKey = key.secret,
@@ -1098,7 +1126,7 @@ class FlowDictationController(
                             statusMessage = when {
                                 u.reconnecting -> "Reconnecting seamlessly..."
                                 u.error != null -> "Cloud paused (${u.error}) · Audio safe"
-                                else -> state.effectiveModeNote
+                                else -> liveStatusLabel ?: state.effectiveModeNote
                             },
                         )
                     }
@@ -1134,14 +1162,27 @@ class FlowDictationController(
             return
         }
         // Protect Cohere's 1,000 calls/month free trial by sending 1 full-WAV call on Stop instead of 5-15 chunk calls.
+        // If a Google AI Studio key is configured, stream free Gemini Live preview while speaking (0 Cohere calls spent).
         if (vendor == ApiVendor.COHERE && settings.cohereQuotaSaverSinglePass && !firstKey.paidTier) {
             run.cloudKey = firstKey
             run.chunkedCloudEngine = engineTag
-            updateFor(run) {
-                it.copy(
-                    activeKeyLabel = firstKey.label,
-                    statusMessage = "Cohere Quota-Saver · Listening",
+            val googleKeys = keyVault.resolveKeySequence(KeyCapability.LIVE_STREAMING, ApiVendor.GOOGLE_AI_STUDIO)
+            if (googleKeys.isNotEmpty()) {
+                val label = "${provider.shortLabel} + Live · Listening"
+                updateFor(run) { it.copy(activeKeyLabel = firstKey.label, statusMessage = label) }
+                startGeminiLiveWithFailover(
+                    run = run,
+                    settings = settings,
+                    keys = googleKeys.map { it.entry },
+                    liveStatusLabel = label,
                 )
+            } else {
+                updateFor(run) {
+                    it.copy(
+                        activeKeyLabel = firstKey.label,
+                        statusMessage = "Cohere Quota-Saver · Listening",
+                    )
+                }
             }
             return
         }
@@ -1222,11 +1263,40 @@ class FlowDictationController(
 
     private fun startLocalStreaming(run: RecordingRun, settings: FlowSettings) {
         val model = settings.activeLocalModel
+        val cleanMode = finisher.writingStyleFor(run.session.persona, settings) != WritingStyle.EXACT
+
+        // When final accuracy pass is enabled on Nano, avoid slicing audio into choppy 2s pieces
+        // that clog the single-threaded :asr worker. Pre-warm the model while speaking instead so
+        // the full recording runs immediately on Stop with zero queue backlog.
+        if (settings.finalAccuracyPassEnabled &&
+            run.session.executionMode != ExecutionMode.DUAL_RACE &&
+            model == LocalModelKind.COHERE_TRANSCRIBE_NANO
+        ) {
+            run.localJob = scope.launch {
+                if (!LocalRuntimeRegistry.currentRuntime().isAvailable || !modelManager.isInstalled(model)) {
+                    return@launch
+                }
+                val warmed = localAsrClient.prewarm(
+                    model = model,
+                    threads = settings.localThreadCount,
+                    idleUnloadSeconds = settings.localIdleUnloadSeconds,
+                )
+                val isLocalPrimary = run.session.executionMode == ExecutionMode.LOCAL_ONLY ||
+                    run.provider == SpeechProviderChoice.LOCAL_COHERE_NANO
+                if (warmed && isLocalPrimary) {
+                    updateFor(run) { state ->
+                        if (state.isActiveRecording) state.copy(statusMessage = "Local Nano ready · Listening") else state
+                    }
+                }
+            }
+            return
+        }
+
         if (settings.chunkedQueueEnabled) {
             run.usedChunkedStream = true
             val pipeline = ChunkedTranscriptionPipeline(
                 scope = scope,
-                targetChunkMs = settings.chunkCadenceMs.coerceAtLeast(2_000),
+                targetChunkMs = settings.chunkCadenceMs.coerceAtLeast(4_000),
                 maxConcurrency = 1,
                 transcribeChunk = { _, slice ->
                     if (!LocalRuntimeRegistry.currentRuntime().isAvailable || !modelManager.isInstalled(model)) {
@@ -1238,7 +1308,7 @@ class FlowDictationController(
                         threads = settings.localThreadCount,
                         idleUnloadSeconds = settings.localIdleUnloadSeconds,
                         language = settings.speechLanguage,
-                        cleanMode = false,
+                        cleanMode = cleanMode,
                     ).text
                 },
                 onLiveTextUpdate = { stitched, ticker ->
@@ -1277,13 +1347,14 @@ class FlowDictationController(
         if (!LocalRuntimeRegistry.currentRuntime().isAvailable || !modelManager.isInstalled(settings.activeLocalModel)) {
             return
         }
+        val cleanMode = finisher.writingStyleFor(run.session.persona, settings) != WritingStyle.EXACT
         val res = localAsrClient.transcribeChunk(
             pcm16Le = chunk,
             model = settings.activeLocalModel,
             threads = settings.localThreadCount,
             idleUnloadSeconds = settings.localIdleUnloadSeconds,
             language = settings.speechLanguage,
-            cleanMode = false,
+            cleanMode = cleanMode,
         )
         val localText = res.text
         if (!localText.isNullOrBlank()) {

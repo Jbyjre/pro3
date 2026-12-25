@@ -29,6 +29,7 @@ class LocalAsrProcessClient(private val context: Context) {
     private val lock = Any()
     private val nextRequestId = AtomicLong(1L)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<LocalChunkResult>>()
+    private val pendingPrewarm = ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
 
     @Volatile private var remote: Messenger? = null
     @Volatile private var bound = false
@@ -45,6 +46,12 @@ class LocalAsrProcessClient(private val context: Context) {
                         val text = b.getString(LocalAsrProcessService.KEY_TEXT)
                         val err = b.getString(LocalAsrProcessService.KEY_ERROR)
                         pending.remove(reqId)?.complete(LocalChunkResult(text = text, error = err))
+                    }
+                    LocalAsrProcessService.MSG_PREWARM_RESULT -> {
+                        val b = msg.data
+                        val reqId = b.getLong(LocalAsrProcessService.KEY_REQUEST_ID, 0L)
+                        val ok = b.getBoolean(LocalAsrProcessService.KEY_PREWARM_OK, false)
+                        pendingPrewarm.remove(reqId)?.complete(ok)
                     }
                 }
             }
@@ -69,6 +76,10 @@ class LocalAsrProcessClient(private val context: Context) {
                 d.complete(LocalChunkResult(error = "Isolated :asr process disconnected"))
             }
             pending.clear()
+            for ((_, d) in pendingPrewarm) {
+                d.complete(false)
+            }
+            pendingPrewarm.clear()
         }
     }
 
@@ -76,6 +87,37 @@ class LocalAsrProcessClient(private val context: Context) {
         val text: String? = null,
         val error: String? = null,
     )
+
+    /** Pre-loads the ONNX sessions inside `:asr` in the background while the user is still speaking. */
+    suspend fun prewarm(
+        model: LocalModelKind,
+        threads: Int = FlowSettings.EXYNOS_2500_RECOMMENDED_THREADS,
+        idleUnloadSeconds: Int = FlowSettings.DEFAULT_LOCAL_IDLE_UNLOAD_SEC,
+        timeoutMs: Long = 10_000L,
+    ): Boolean {
+        val messenger = ensureBound() ?: return false
+        val reqId = nextRequestId.getAndIncrement()
+        val deferred = CompletableDeferred<Boolean>()
+        pendingPrewarm[reqId] = deferred
+        val msg = Message.obtain(null, LocalAsrProcessService.MSG_PREWARM).apply {
+            replyTo = replyMessenger
+            data = Bundle().apply {
+                putLong(LocalAsrProcessService.KEY_REQUEST_ID, reqId)
+                putString(LocalAsrProcessService.KEY_MODEL, model.name)
+                putInt(LocalAsrProcessService.KEY_THREADS, threads)
+                putInt(LocalAsrProcessService.KEY_IDLE_UNLOAD_SEC, idleUnloadSeconds)
+            }
+        }
+        val sent = runCatching { messenger.send(msg); true }.getOrDefault(false)
+        if (!sent) {
+            pendingPrewarm.remove(reqId)
+            return false
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
+            pendingPrewarm.remove(reqId)
+            false
+        }
+    }
 
     suspend fun transcribeChunk(
         pcm16Le: ByteArray,
@@ -159,6 +201,7 @@ class LocalAsrProcessClient(private val context: Context) {
                 putInt(LocalAsrProcessService.KEY_IDLE_UNLOAD_SEC, idleUnloadSeconds)
                 putString(LocalAsrProcessService.KEY_LANGUAGE, language)
                 putBoolean(LocalAsrProcessService.KEY_CLEAN_MODE, cleanMode)
+                putBoolean(LocalAsrProcessService.KEY_SUPERSEDE_QUEUED, true)
                 putString(LocalAsrProcessService.KEY_PCM_FILE_PATH, wavFile.absolutePath)
                 putBoolean(LocalAsrProcessService.KEY_IS_WAV_FILE, true)
                 putBoolean(LocalAsrProcessService.KEY_DELETE_TEMP_FILE, false)

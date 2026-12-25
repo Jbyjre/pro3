@@ -75,6 +75,13 @@ object LocalTranscriptCleaner {
         "dont", "don't", "do", "make", "i", "we", "that", "it",
     )
 
+    // Without closing punctuation after the pivot, ultra-common words must not trigger clause deletion.
+    private val UNCLOSED_PIVOT_SKIP_ANCHORS = setOf(
+        "i", "it", "the", "a", "an", "to", "and", "or", "but", "so",
+        "we", "you", "he", "she", "they", "that", "this", "is", "are",
+        "was", "were", "in", "on", "of", "for", "at", "be", "have", "do",
+    )
+
     fun clean(
         raw: String,
         customVocabulary: List<String> = emptyList(),
@@ -176,6 +183,7 @@ object LocalTranscriptCleaner {
             if (firstAfterNorm.isEmpty()) break
 
             // Strategy 1: Shared leading anchor within the last 8 tokens before the pivot.
+            if (!closedPivot && firstAfterNorm in UNCLOSED_PIVOT_SKIP_ANCHORS) break
             val searchStart = (beforeTokens.size - 8).coerceAtLeast(0)
             var anchorIdx = -1
             for (i in beforeTokens.lastIndex downTo searchStart) {

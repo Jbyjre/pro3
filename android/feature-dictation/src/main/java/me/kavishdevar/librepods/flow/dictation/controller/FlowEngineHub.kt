@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.flow.asr.arbiter.AndroidDevicePressureProbe
@@ -109,15 +111,15 @@ class FlowEngineHub private constructor(private val appContext: Context) {
         mainScope.launch {
             combine(
                 FlowHostBridge.editableFocus,
-                controller.uiState,
+                controller.uiState.map { it.phase }.distinctUntilChanged(),
                 settingsStore.state,
                 _snoozeUntilMs,
                 _dismissedUntilByPkg,
-            ) { focus, ui, settings, snoozeUntil, dismissedMap ->
-                QuickBubbleInput(focus, ui, settings, snoozeUntil, dismissedMap)
-            }.collect { (focus, ui, settings, snoozeUntil, dismissedMap) ->
+            ) { focus, phase, settings, snoozeUntil, dismissedMap ->
+                QuickBubbleInput(focus, phase, settings, snoozeUntil, dismissedMap)
+            }.collect { (focus, phase, settings, snoozeUntil, dismissedMap) ->
                 val now = System.currentTimeMillis()
-                if (ui.phase != FlowPhase.IDLE && previewOverlay?.isShowingPreview == true) {
+                if (phase != FlowPhase.IDLE && previewOverlay?.isShowingPreview == true) {
                     dismissLiveOverlayPreview()
                 }
                 val isSnoozed = snoozeUntil > now
@@ -126,7 +128,7 @@ class FlowEngineHub private constructor(private val appContext: Context) {
                 val previewActive = _isLivePreviewShowing.value
                 val shouldShow = settings.showQuickBubbleOnTextFocus &&
                     (focus.focused || focus.keyboardVisible) &&
-                    ui.phase == FlowPhase.IDLE &&
+                    phase == FlowPhase.IDLE &&
                     !isSnoozed &&
                     !isDismissedForPkg &&
                     !FlowHostBridge.isOverlaySuppressed() &&
@@ -136,7 +138,7 @@ class FlowEngineHub private constructor(private val appContext: Context) {
                     quickHideJob = null
                     quickLaunchController.showForField(focus.packageName, focus.bounds, focus.keyboardBounds)
                 } else if (!settings.showQuickBubbleOnTextFocus ||
-                    ui.phase != FlowPhase.IDLE ||
+                    phase != FlowPhase.IDLE ||
                     isSnoozed ||
                     isDismissedForPkg ||
                     FlowHostBridge.isOverlaySuppressed() ||
@@ -158,7 +160,7 @@ class FlowEngineHub private constructor(private val appContext: Context) {
 
     private data class QuickBubbleInput(
         val focus: me.kavishdevar.librepods.flow.dictation.bridge.EditableFocusState,
-        val ui: FlowUiState,
+        val phase: FlowPhase,
         val settings: FlowSettings,
         val snoozeUntilMs: Long,
         val dismissedByPkg: Map<String, Long>,

@@ -197,7 +197,7 @@ enum class SpeechProviderChoice(
     COHERE_POWER(
         label = "Cohere Transcribe 2 (Power · 2B)",
         shortLabel = "Cohere 2B",
-        summary = "Direct Cohere API · 4.39% WER · Trial: 20 RPM, 1,000 calls/mo.",
+        summary = "Best accuracy · Free live preview with a Google key, then 1 Cohere 2B pass on Stop.",
     ),
     COHERE_LIGHT(
         label = "Cohere Transcribe 2 Nano (Light)",

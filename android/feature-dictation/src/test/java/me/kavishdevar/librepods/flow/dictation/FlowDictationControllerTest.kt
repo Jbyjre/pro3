@@ -1,6 +1,7 @@
 package me.kavishdevar.librepods.flow.dictation
 
 import android.app.Application
+import android.os.Looper
 import me.kavishdevar.librepods.flow.asr.arbiter.DevicePressureProbe
 import me.kavishdevar.librepods.flow.asr.audio.AudioCaptureSource
 import me.kavishdevar.librepods.flow.asr.model.AudioSourceKind
@@ -22,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.math.PI
 import kotlin.math.sin
@@ -87,6 +89,8 @@ class FlowDictationControllerTest {
     private fun waitFor(what: String, condition: () -> Boolean) {
         val end = System.currentTimeMillis() + 15_000L
         while (!condition()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) break
             check(System.currentTimeMillis() < end) { "Timed out waiting for $what" }
             Thread.sleep(20L)
         }
@@ -140,5 +144,100 @@ class FlowDictationControllerTest {
         waitFor("cancel") { done }
         assertEquals(FlowPhase.IDLE, controller.uiState.value.phase)
         assertEquals(SessionStatus.NEEDS_RECOVERY, sessions.getById(id)!!.status)
+    }
+
+    @Test
+    fun hybridCoherePowerUsesSingleCoherePassOnStopWithCleanMode() {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val net = cm.activeNetwork
+        checkNotNull(net) { "Expected Robolectric default activeNetwork" }
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(cm).setNetworkCapabilities(net, caps)
+
+        val coherePaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            coherePaths.add(ex.requestURI.path)
+            requestBodies.add(ex.requestBody.readBytes().toString(Charsets.ISO_8859_1))
+            val body = """{"text":"Exact Cohere two billion result."}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        var hybridController: FlowDictationController? = null
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val vault = FlowKeyVault(
+                cipher = object : me.kavishdevar.librepods.flow.asr.vault.VaultCipher {
+                    override fun encrypt(plaintext: ByteArray) = ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
+                    override fun decrypt(ciphertext: ByteArray) = ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
+                },
+                storage = object : me.kavishdevar.librepods.flow.asr.vault.VaultStorage {
+                    private var bytes: ByteArray? = null
+                    override fun read(): ByteArray? = bytes?.copyOf()
+                    override fun write(bytes: ByteArray) { this.bytes = bytes.copyOf() }
+                    override fun clear() { bytes = null }
+                },
+            )
+            vault.upsertKey(
+                me.kavishdevar.librepods.flow.asr.vault.ApiKeyEntry(
+                    vendor = me.kavishdevar.librepods.flow.asr.model.ApiVendor.COHERE,
+                    label = "Cohere Trial",
+                    secret = "cohere-test-secret",
+                    paidTier = false,
+                    customBaseUrl = baseUrl,
+                ),
+                makeActive = true,
+            )
+            val hybridSettings = FlowSettingsStore(
+                java.io.File(context.cacheDir, "hybrid_test_settings_${System.nanoTime()}.json")
+            ).also {
+                it.update { s ->
+                    s.copy(
+                        executionMode = ExecutionMode.CLOUD_PRIMARY,
+                        speechProvider = me.kavishdevar.librepods.flow.asr.model.SpeechProviderChoice.COHERE_POWER,
+                        cohereQuotaSaverSinglePass = true,
+                        finalAccuracyPassEnabled = true,
+                        pauseMediaWhileDictating = false,
+                        writingStyle = me.kavishdevar.librepods.flow.asr.model.WritingStyle.CLEAN,
+                    )
+                }
+            }
+            val hybridMics = mutableListOf<FakeMic>()
+            val ctrl = FlowDictationController(
+                context = context,
+                settingsStore = hybridSettings,
+                sessionStore = sessions,
+                keyVault = vault,
+                modelManager = LocalModelManager(context),
+                localAsrClient = LocalAsrProcessClient(context),
+                pressureProbe = object : DevicePressureProbe { override fun isUnderPressure() = false },
+                captureFactory = { FakeMic().also(hybridMics::add) },
+            ).also { hybridController = it }
+            assertTrue(ctrl.startRecording())
+            val id = ctrl.uiState.value.activeSessionId!!
+            hybridMics.single().speak(2_500)
+            assertEquals("Zero Cohere chunk calls while speaking", 0, coherePaths.size)
+
+            var done = false
+            ctrl.stopAndFinalize { done = true }
+            waitFor("hybrid finalize") { done }
+
+            assertEquals("Exactly 1 full-WAV Cohere call on Stop", 1, coherePaths.size)
+            assertEquals("/audio/transcriptions", coherePaths.single())
+            val reqBody = requestBodies.single()
+            assertTrue("Expected transcript_mode multipart field", reqBody.contains("name=\"transcript_mode\""))
+            assertTrue("Expected clean mode value", reqBody.contains("\r\nclean\r\n"))
+            val completed = sessions.getById(id)!!
+            assertEquals(SessionStatus.COMPLETED, completed.status)
+            assertEquals(me.kavishdevar.librepods.flow.asr.model.EngineTag.COHERE_TRANSCRIBE_2, completed.winningEngine)
+            assertEquals("Exact Cohere two billion result.", completed.polishedTranscript)
+        } finally {
+            hybridController?.cancelRecording()
+            server.stop(0)
+        }
     }
 }

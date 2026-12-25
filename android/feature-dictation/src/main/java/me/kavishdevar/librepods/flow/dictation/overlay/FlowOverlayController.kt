@@ -10,7 +10,6 @@ import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -45,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -84,7 +85,6 @@ import me.kavishdevar.librepods.flow.dictation.controller.FlowDictationControlle
 import me.kavishdevar.librepods.flow.dictation.controller.FlowPhase
 import me.kavishdevar.librepods.flow.dictation.controller.FlowUiState
 import me.kavishdevar.librepods.flow.dictation.service.FlowDictationService
-import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -114,7 +114,7 @@ class FlowOverlayController(
     private var container: DraggableOverlayContainer? = null
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var systemBlur: FlowSystemBlur? = null
+    private var systemBlur by mutableStateOf<FlowSystemBlur?>(null)
     private var isPreviewMode = false
 
     init {
@@ -147,43 +147,76 @@ class FlowOverlayController(
 
         isPreviewMode = preview
         val settings = settingsStore.current
-        val dm = context.resources.displayMetrics
-        val density = dm.density
-        val edgeMarginPx = ((FlowHostBridge.edgeMarginDpProvider?.invoke() ?: 10f) * density).roundToInt()
-        val topInsetPx = resolveTopInsetPx(density)
-        val bottomInsetPx = (40f * density).roundToInt()
+        val metrics = OverlayMetrics.read(context, wm)
+        val density = metrics.density
         val scale = settings.bubbleSize.scale
         val estW = (when (settings.floatingUiStyle) {
             FloatingUiStyle.FLOATING_ORB -> 160f
             FloatingUiStyle.MINIMAL_BAR -> 260f
             FloatingUiStyle.DYNAMIC_PILL -> 310f
-            FloatingUiStyle.WISPR_FLOW -> 280f
+            FloatingUiStyle.WISPR_FLOW -> 250f
         } * scale * density).roundToInt()
-        val estH = (72f * scale * density).roundToInt()
+        val estH = (56f * scale * density).roundToInt()
 
-        val keyboardBounds = FlowHostBridge.editableFocus.value.keyboardBounds
+        val keyboardBounds = FlowHostBridge.recentKeyboardBounds()
             ?: runCatching { FlowHostBridge.keyboardBoundsProvider?.invoke() }.getOrNull()
-        val (startX, startY) = if (settings.hasCustomOverlayPosition) {
-            OverlaySnapMath.positionFromFractions(
+        val quickAnchor = FlowHostBridge.lastQuickBubbleAnchor
+            ?.takeIf { !preview && (android.os.SystemClock.elapsedRealtime() - it.updatedAtMs) in 0L..3_000L }
+
+        val (startX, startY) = when {
+            settings.hasCustomOverlayPosition -> OverlaySnapMath.positionFromFractions(
                 xFraction = settings.overlayXFraction,
                 yFraction = settings.overlayYFraction,
                 viewW = estW,
                 viewH = estH,
-                screenW = dm.widthPixels,
-                screenH = dm.heightPixels,
-                edgeMarginPx = edgeMarginPx,
-                topInsetPx = topInsetPx,
-                bottomInsetPx = bottomInsetPx,
+                screenW = metrics.screenW,
+                screenH = metrics.screenH,
+                edgeMarginPx = metrics.edgeMarginPx,
+                topInsetPx = metrics.topInsetPx,
+                bottomInsetPx = metrics.bottomInsetPx,
             )
-        } else {
-            OverlaySnapMath.positionAboveKeyboardRight(
+            quickAnchor != null -> {
+                val (cx, cy) = OverlaySnapMath.clampFreePosition(
+                    x = quickAnchor.rightX - estW,
+                    y = quickAnchor.bottomY - estH,
+                    viewW = estW,
+                    viewH = estH,
+                    screenW = metrics.screenW,
+                    screenH = metrics.screenH,
+                    edgeMarginPx = metrics.edgeMarginPx,
+                    topInsetPx = metrics.topInsetPx,
+                    bottomInsetPx = metrics.bottomInsetPx,
+                )
+                val maxAboveIme = keyboardBounds?.takeIf { !it.isEmpty && it.height() > 100 }
+                    ?.let { (it.top - estH - (12f * density).roundToInt()).coerceAtLeast(metrics.topInsetPx) }
+                    ?: cy
+                cx to minOf(cy, maxAboveIme)
+            }
+            settings.hasCustomQuickBubblePosition -> {
+                val (fx, fy) = OverlaySnapMath.positionFromFractions(
+                    xFraction = settings.quickBubbleXFraction,
+                    yFraction = settings.quickBubbleYFraction,
+                    viewW = estW,
+                    viewH = estH,
+                    screenW = metrics.screenW,
+                    screenH = metrics.screenH,
+                    edgeMarginPx = metrics.edgeMarginPx,
+                    topInsetPx = metrics.topInsetPx,
+                    bottomInsetPx = metrics.bottomInsetPx,
+                )
+                val maxAboveIme = keyboardBounds?.takeIf { !it.isEmpty && it.height() > 100 }
+                    ?.let { (it.top - estH - (12f * density).roundToInt()).coerceAtLeast(metrics.topInsetPx) }
+                    ?: fy
+                fx to minOf(fy, maxAboveIme)
+            }
+            else -> OverlaySnapMath.positionAboveKeyboardRight(
                 viewW = estW,
                 viewH = estH,
-                screenW = dm.widthPixels,
-                screenH = dm.heightPixels,
-                edgeMarginPx = edgeMarginPx,
-                topInsetPx = topInsetPx,
-                bottomInsetPx = bottomInsetPx,
+                screenW = metrics.screenW,
+                screenH = metrics.screenH,
+                edgeMarginPx = metrics.edgeMarginPx,
+                topInsetPx = metrics.topInsetPx,
+                bottomInsetPx = metrics.bottomInsetPx,
                 keyboardBounds = keyboardBounds,
                 fieldBounds = controller.uiState.value.focusedFieldBounds,
                 density = density,
@@ -193,6 +226,7 @@ class FlowOverlayController(
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val reduceTransparency = FlowHostBridge.isReduceTransparencyEnabled(context)
+        val reduceMotion = FlowHostBridge.isReduceMotionEnabled(context)
         val platformBlurAvailable = !reduceTransparency && FlowSystemBlur.isEnabled(wm)
 
         val lp = WindowManager.LayoutParams(
@@ -221,7 +255,7 @@ class FlowOverlayController(
             setContent {
                 val cfg by settingsStore.state.collectAsState()
                 val liveUi by controller.uiState.collectAsState()
-                val ui = if (preview) rememberSimulatedPreviewState() else liveUi
+                val ui = if (preview) rememberSimulatedPreviewState(reduceMotion) else liveUi
 
                 val styleSupportsWindowBlur = cfg.floatingUiStyle == FloatingUiStyle.DYNAMIC_PILL ||
                     cfg.floatingUiStyle == FloatingUiStyle.MINIMAL_BAR
@@ -232,8 +266,10 @@ class FlowOverlayController(
                     val b = systemBlur ?: return@LaunchedEffect
                     if (windowBlurred) {
                         val cornerDp = if (cfg.floatingUiStyle == FloatingUiStyle.DYNAMIC_PILL) 28f else 20f
+                        val rawCorner = cornerDp * cfg.bubbleSize.scale * density
+                        val clampedCorner = if (height > 0) minOf(rawCorner, height / 2f) else rawCorner
                         val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
-                        b.applyTo(this@apply, (20f * density).roundToInt(), cornerDp * cfg.bubbleSize.scale * density, tint)
+                        b.applyTo(this@apply, (20f * density).roundToInt(), clampedCorner, tint)
                     } else {
                         b.clearFrom(this@apply)
                     }
@@ -248,7 +284,7 @@ class FlowOverlayController(
                     solid = reduceTransparency,
                     hasBlurredWindow = windowBlurred,
                     anchorEdge = cfg.overlayAnchorEdge,
-                    reduceMotion = FlowHostBridge.isReduceMotionEnabled(context),
+                    reduceMotion = reduceMotion,
                     onStop = {
                         if (preview) dismiss() else FlowDictationService.stop(context)
                     },
@@ -280,8 +316,10 @@ class FlowOverlayController(
                             val styleNow = settingsStore.current.floatingUiStyle
                             if (styleNow == FloatingUiStyle.DYNAMIC_PILL || styleNow == FloatingUiStyle.MINIMAL_BAR) {
                                 val cornerDp = if (styleNow == FloatingUiStyle.DYNAMIC_PILL) 28f else 20f
+                                val rawCorner = cornerDp * settingsStore.current.bubbleSize.scale * density
+                                val clampedCorner = if (v.height > 0) minOf(rawCorner, v.height / 2f) else rawCorner
                                 val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
-                                b.applyTo(v, (20f * density).roundToInt(), cornerDp * settingsStore.current.bubbleSize.scale * density, tint)
+                                b.applyTo(v, (20f * density).roundToInt(), clampedCorner, tint)
                             }
                         }
                     }
@@ -298,18 +336,35 @@ class FlowOverlayController(
             setViewTreeLifecycleOwner(this@FlowOverlayController)
             setViewTreeSavedStateRegistryOwner(this@FlowOverlayController)
             addView(view)
+            pinBottomOnResize = true
+            reduceMotionProvider = { FlowHostBridge.isReduceMotionEnabled(context) }
             lpProvider = { this@FlowOverlayController.layoutParams }
             wmProvider = { activeWindowManager }
             boundsProvider = {
+                val live = OverlayMetrics.read(context, activeWindowManager)
                 DraggableOverlayContainer.DragBounds(
-                    screenW = dm.widthPixels,
-                    screenH = dm.heightPixels,
-                    edgeMarginPx = edgeMarginPx,
-                    topInsetPx = topInsetPx,
-                    bottomInsetPx = bottomInsetPx,
-                    density = density,
+                    screenW = live.screenW,
+                    screenH = live.screenH,
+                    edgeMarginPx = live.edgeMarginPx,
+                    topInsetPx = live.topInsetPx,
+                    bottomInsetPx = live.bottomInsetPx,
+                    density = live.density,
                 )
             }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (container === v) {
+                        container = null
+                        composeView = null
+                        layoutParams = null
+                        activeWindowManager = null
+                        systemBlur = null
+                        isPreviewMode = false
+                        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+                    }
+                }
+            })
             onHoldOrDragStart = {
                 dismissDock.showDock(settingsStore.current.bubbleSnoozeMinutes)
             }
@@ -321,6 +376,7 @@ class FlowOverlayController(
             }
             onDropFree = { finalX, finalY ->
                 dismissDock.hideDock()
+                val live = OverlayMetrics.read(context, activeWindowManager)
                 val vw = width.coerceAtLeast(estW)
                 val vh = height.coerceAtLeast(estH)
                 val (fx, fy) = OverlaySnapMath.toFractions(
@@ -328,11 +384,11 @@ class FlowOverlayController(
                     y = finalY,
                     viewW = vw,
                     viewH = vh,
-                    screenW = dm.widthPixels,
-                    screenH = dm.heightPixels,
-                    edgeMarginPx = edgeMarginPx,
-                    topInsetPx = topInsetPx,
-                    bottomInsetPx = bottomInsetPx,
+                    screenW = live.screenW,
+                    screenH = live.screenH,
+                    edgeMarginPx = live.edgeMarginPx,
+                    topInsetPx = live.topInsetPx,
+                    bottomInsetPx = live.bottomInsetPx,
                 )
                 settingsStore.update {
                     it.copy(
@@ -401,19 +457,13 @@ class FlowOverlayController(
         onDismissed()
     }
 
-    private fun resolveTopInsetPx(density: Float): Int {
-        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        val sb = if (resId > 0) context.resources.getDimensionPixelSize(resId) else (32f * density).roundToInt()
-        return sb + (14f * density).roundToInt()
-    }
-
     private companion object {
         const val TAG = "FlowOverlay"
     }
 }
 
 @Composable
-private fun rememberSimulatedPreviewState(): FlowUiState {
+private fun rememberSimulatedPreviewState(reduceMotion: Boolean): FlowUiState {
     var phase by remember { mutableFloatStateOf(0f) }
     var sampleIdx by remember { mutableStateOf(0) }
     val phrases = remember {
@@ -423,7 +473,8 @@ private fun rememberSimulatedPreviewState(): FlowUiState {
             "hold to drag down and snooze",
         )
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
         var tick = 0
         while (true) {
             phase += 0.35f
@@ -432,11 +483,21 @@ private fun rememberSimulatedPreviewState(): FlowUiState {
             delay(65L)
         }
     }
-    val loudness = (0.38f + 0.52f * ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()).coerceIn(0.14f, 0.96f)
-    val bars = List(14) { i ->
-        val center = 1f - (kotlin.math.abs(i - 6.5f) / 7.5f)
-        val wave = ((sin((phase * 1.4f + i * 0.72f).toDouble()) + 1.0) / 2.0).toFloat()
-        (0.12f + loudness * (0.45f + 0.55f * wave) * (0.55f + 0.45f * center)).coerceIn(0.1f, 1f)
+    val loudness = if (reduceMotion) {
+        0.48f
+    } else {
+        (0.38f + 0.52f * ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()).coerceIn(0.14f, 0.96f)
+    }
+    val bars = remember(phase, reduceMotion) {
+        if (reduceMotion) {
+            listOf(0.28f, 0.42f, 0.62f, 0.78f, 0.66f, 0.85f, 0.92f, 0.82f, 0.64f, 0.72f, 0.54f, 0.40f, 0.32f, 0.24f)
+        } else {
+            List(14) { i ->
+                val center = 1f - (kotlin.math.abs(i - 6.5f) / 7.5f)
+                val wave = ((sin((phase * 1.4f + i * 0.72f).toDouble()) + 1.0) / 2.0).toFloat()
+                (0.12f + loudness * (0.45f + 0.55f * wave) * (0.55f + 0.45f * center)).coerceIn(0.1f, 1f)
+            }
+        }
     }
     return FlowUiState(
         phase = FlowPhase.LISTENING,
@@ -483,6 +544,7 @@ fun FlowOverlayHost(
         )
         FloatingUiStyle.DYNAMIC_PILL -> FlowFloatingPill(
             state = state,
+            bubbleSize = bubbleSize,
             showWordTicker = showWordTicker,
             onStop = onStop,
             onCancel = onCancel,
@@ -498,6 +560,7 @@ fun FlowOverlayHost(
         )
         FloatingUiStyle.FLOATING_ORB -> FlowFloatingOrb(
             state = state,
+            bubbleSize = bubbleSize,
             showWordTicker = showWordTicker,
             onStop = onStop,
             onCancel = onCancel,
@@ -512,6 +575,7 @@ fun FlowOverlayHost(
         )
         FloatingUiStyle.MINIMAL_BAR -> FlowMinimalWhisperBar(
             state = state,
+            bubbleSize = bubbleSize,
             showWordTicker = showWordTicker,
             onStop = onStop,
             onCancel = onCancel,
@@ -550,9 +614,7 @@ fun FlowWisprPopup(
     val wordShape = RoundedCornerShape((18f * s).dp)
 
     Column(
-        modifier = modifier
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)),
+        modifier = modifier.padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -655,26 +717,44 @@ fun FlowWisprPopup(
                                 )
                             }
 
-                            // Center loudness-reactive sound bars
-                            ReactiveSoundBars(
-                                bars = state.waveform.bars,
-                                rms = state.waveform.rms,
-                                barCount = 9,
-                                activeColor = Color.White,
-                                peakTint = accent,
-                                reduceMotion = reduceMotion,
-                                barWidth = (3.4f * s).dp,
-                                gap = (3.2f * s).dp,
-                                modifier = Modifier
-                                    .width((70f * s).dp)
-                                    .height((26f * s).dp),
-                            )
+                            if (phase == FlowPhase.STARTING) {
+                                Box(
+                                    modifier = Modifier
+                                        .width((70f * s).dp)
+                                        .height((26f * s).dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Starting…",
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        fontSize = (11f * s).sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            } else {
+                                // Center loudness-reactive sound bars
+                                ReactiveSoundBars(
+                                    bars = state.waveform.bars,
+                                    rms = state.waveform.rms,
+                                    barCount = 9,
+                                    activeColor = Color.White,
+                                    peakTint = accent,
+                                    reduceMotion = reduceMotion,
+                                    barWidth = (3.4f * s).dp,
+                                    gap = (3.2f * s).dp,
+                                    modifier = Modifier
+                                        .width((70f * s).dp)
+                                        .height((26f * s).dp),
+                                )
+                            }
 
                             Text(
                                 text = formatElapsed(state.elapsedMs),
                                 color = Color.White.copy(alpha = 0.78f),
                                 fontSize = (11f * s).sp,
                                 fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                             )
 
                             // Stop / Insert button
@@ -807,6 +887,7 @@ fun FlowFloatingPill(
     onPasteOrCopy: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    bubbleSize: BubbleSize = BubbleSize.STANDARD,
     showWordTicker: Boolean = true,
     onHideTicker: () -> Unit = {},
     dark: Boolean = true,
@@ -814,7 +895,8 @@ fun FlowFloatingPill(
     hasBlurredWindow: Boolean = false,
     reduceMotion: Boolean = false,
 ) {
-    val pillShape = RoundedCornerShape(28.dp)
+    val s = bubbleSize.scale
+    val pillShape = RoundedCornerShape((28f * s).dp)
     val accent = flowAccentFor(state)
     val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
     val mutedInk = ink.copy(alpha = 0.62f)
@@ -824,7 +906,7 @@ fun FlowFloatingPill(
     Box(
         modifier = modifier
             .then(outerPadModifier)
-            .widthIn(min = 204.dp, max = 356.dp)
+            .widthIn(min = (204f * s).dp, max = (356f * s).dp)
             .clip(pillShape)
             .flowLiquidGlass(
                 shape = pillShape,
@@ -833,8 +915,7 @@ fun FlowFloatingPill(
                 accentGlow = if (state.isActiveRecording) accent else Color.Transparent,
                 hasBlurredWindow = hasBlurredWindow,
                 elevation = if (hasBlurredWindow) 0.dp else 14.dp,
-            )
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f)),
+            ),
     ) {
         AnimatedContent(
             targetState = state.phase,
@@ -844,30 +925,42 @@ fun FlowFloatingPill(
             when (phase) {
                 FlowPhase.STARTING, FlowPhase.LISTENING -> {
                     Column(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = (13f * s).dp, vertical = (9f * s).dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            horizontalArrangement = Arrangement.spacedBy((9f * s).dp),
                         ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-                            ReactiveSoundBars(
-                                bars = state.waveform.bars,
-                                rms = state.waveform.rms,
-                                barCount = 9,
-                                activeColor = accent,
-                                peakTint = if (dark) Color.White else accent,
-                                reduceMotion = reduceMotion,
-                                barWidth = 3.dp,
-                                gap = 2.6.dp,
-                                modifier = Modifier.width(52.dp).height(22.dp),
-                            )
+                            Box(Modifier.size((8f * s).dp).clip(CircleShape).background(accent))
+                            if (phase == FlowPhase.STARTING) {
+                                Text(
+                                    text = "Starting…",
+                                    color = ink.copy(alpha = 0.85f),
+                                    fontSize = (12f * s).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    modifier = Modifier.width((52f * s).dp),
+                                )
+                            } else {
+                                ReactiveSoundBars(
+                                    bars = state.waveform.bars,
+                                    rms = state.waveform.rms,
+                                    barCount = 9,
+                                    activeColor = accent,
+                                    peakTint = if (dark) Color.White else accent,
+                                    reduceMotion = reduceMotion,
+                                    barWidth = (3f * s).dp,
+                                    gap = (2.6f * s).dp,
+                                    modifier = Modifier.width((52f * s).dp).height((22f * s).dp),
+                                )
+                            }
                             Text(
                                 text = formatElapsed(state.elapsedMs),
                                 color = ink,
-                                fontSize = 13.sp,
+                                fontSize = (13f * s).sp,
                                 fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                             )
                             Box(
                                 modifier = Modifier
@@ -891,7 +984,7 @@ fun FlowFloatingPill(
                                     Text(
                                         text = state.activeMode.shortLabel,
                                         color = ink.copy(alpha = 0.90f),
-                                        fontSize = 10.sp,
+                                        fontSize = (10f * s).sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
@@ -901,15 +994,15 @@ fun FlowFloatingPill(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(accent)
                                     .clickable(onClick = onStop)
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    .padding(horizontal = (11f * s).dp, vertical = (5f * s).dp),
                             ) {
-                                Text("Done", color = Color(0xFF04070B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Done", color = Color(0xFF04070B), fontSize = (12f * s).sp, fontWeight = FontWeight.Bold)
                             }
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Cancel dictation",
                                 tint = mutedInk,
-                                modifier = Modifier.size(17.dp).clickable(onClick = onCancel),
+                                modifier = Modifier.size((17f * s).dp).clickable(onClick = onCancel),
                             )
                         }
 
@@ -927,7 +1020,7 @@ fun FlowFloatingPill(
 
                 FlowPhase.POLISHING -> {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = (16f * s).dp, vertical = (11f * s).dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -935,7 +1028,7 @@ fun FlowFloatingPill(
                         Text(
                             text = state.statusMessage ?: "Cleaning transcript...",
                             color = ink,
-                            fontSize = 13.sp,
+                            fontSize = (13f * s).sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -945,7 +1038,7 @@ fun FlowFloatingPill(
 
                 FlowPhase.INSERTED -> {
                     Row(
-                        modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 16.dp, vertical = 11.dp),
+                        modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = (16f * s).dp, vertical = (11f * s).dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -953,7 +1046,7 @@ fun FlowFloatingPill(
                         Text(
                             text = state.statusMessage ?: "Inserted",
                             color = ink,
-                            fontSize = 13.sp,
+                            fontSize = (13f * s).sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -963,14 +1056,14 @@ fun FlowFloatingPill(
 
                 FlowPhase.READY_TO_PASTE -> {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = (14f * s).dp, vertical = (9f * s).dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
                             text = state.lastDeliveredText.ifBlank { "Ready on clipboard" },
                             color = ink.copy(alpha = 0.90f),
-                            fontSize = 12.sp,
+                            fontSize = (12f * s).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -995,7 +1088,7 @@ fun FlowFloatingPill(
 
                 FlowPhase.SAVED_OFFLINE, FlowPhase.ERROR, FlowPhase.IDLE -> {
                     Row(
-                        modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 15.dp, vertical = 10.dp),
+                        modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = (15f * s).dp, vertical = (10f * s).dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1003,7 +1096,7 @@ fun FlowFloatingPill(
                         Text(
                             text = state.statusMessage ?: "Saved safely in Flow",
                             color = ink,
-                            fontSize = 12.sp,
+                            fontSize = (12f * s).sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1017,7 +1110,7 @@ fun FlowFloatingPill(
 }
 
 /**
- * Style 2: Apple Liquid Glass Orb with fixed 54 dp layout box (GPU-only scale),
+ * Style 2: Apple Liquid Glass Orb with fixed scaled layout box (GPU-only scale),
  * live mini sound bars inside the orb, and an inward-facing 2-line 5-6 word glass preview chip.
  */
 @Composable
@@ -1030,11 +1123,13 @@ fun FlowFloatingOrb(
     onPasteOrCopy: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    bubbleSize: BubbleSize = BubbleSize.STANDARD,
     dark: Boolean = true,
     solid: Boolean = false,
     anchorEdge: OverlayAnchorEdge = OverlayAnchorEdge.RIGHT_EDGE,
     reduceMotion: Boolean = false,
 ) {
+    val s = bubbleSize.scale
     val accent = flowAccentFor(state)
     val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
     val orbScale by animateFloatAsState(
@@ -1048,7 +1143,7 @@ fun FlowFloatingOrb(
     val orbNode: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .size(54.dp)
+                .size((54f * s).dp)
                 .graphicsLayer {
                     scaleX = orbScale
                     scaleY = orbScale
@@ -1081,26 +1176,32 @@ fun FlowFloatingOrb(
                             activeColor = accent,
                             peakTint = if (dark) Color.White else accent,
                             reduceMotion = reduceMotion,
-                            barWidth = 2.6.dp,
-                            gap = 2.2.dp,
-                            modifier = Modifier.width(24.dp).height(18.dp),
+                            barWidth = (2.6f * s).dp,
+                            gap = (2.2f * s).dp,
+                            modifier = Modifier.width((24f * s).dp).height((18f * s).dp),
                         )
-                        Text(formatElapsed(state.elapsedMs), color = ink, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = formatElapsed(state.elapsedMs),
+                            color = ink,
+                            fontSize = (8f * s).sp,
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
                     }
                 }
-                FlowPhase.INSERTED -> Icon(Icons.Filled.Check, contentDescription = "Inserted", tint = accent, modifier = Modifier.size(22.dp))
-                FlowPhase.READY_TO_PASTE -> Text("Paste", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                FlowPhase.POLISHING -> Box(Modifier.size(12.dp).clip(CircleShape).background(accent))
-                else -> Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = ink, modifier = Modifier.size(18.dp).clickable(onClick = onCancel))
+                FlowPhase.INSERTED -> Icon(Icons.Filled.Check, contentDescription = "Inserted", tint = accent, modifier = Modifier.size((22f * s).dp))
+                FlowPhase.READY_TO_PASTE -> Text("Paste", color = accent, fontSize = (11f * s).sp, fontWeight = FontWeight.Bold)
+                FlowPhase.POLISHING -> Box(Modifier.size((12f * s).dp).clip(CircleShape).background(accent))
+                else -> Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = ink, modifier = Modifier.size((18f * s).dp).clickable(onClick = onCancel))
             }
         }
     }
 
     val bubbleNode: @Composable () -> Unit = {
-        val bubbleShape = RoundedCornerShape(20.dp)
+        val bubbleShape = RoundedCornerShape((20f * s).dp)
         Box(
             modifier = Modifier
-                .widthIn(min = 148.dp, max = 240.dp)
+                .widthIn(min = (148f * s).dp, max = (240f * s).dp)
                 .clip(bubbleShape)
                 .flowLiquidGlass(
                     shape = bubbleShape,
@@ -1109,19 +1210,18 @@ fun FlowFloatingOrb(
                     accentGlow = Color.Transparent,
                     hasBlurredWindow = false,
                     elevation = 10.dp,
-                )
-                .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f)),
+                ),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = (12f * s).dp, vertical = (7f * s).dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Text(
                     text = state.liveTickerWords,
                     color = ink,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
+                    fontSize = (12f * s).sp,
+                    lineHeight = (15f * s).sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1131,7 +1231,7 @@ fun FlowFloatingOrb(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "Hide live words",
                     tint = ink.copy(alpha = 0.55f),
-                    modifier = Modifier.size(14.dp).clickable(onClick = onHideTicker),
+                    modifier = Modifier.size((14f * s).dp).clickable(onClick = onHideTicker),
                 )
             }
         }
@@ -1165,21 +1265,23 @@ fun FlowMinimalWhisperBar(
     onPasteOrCopy: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    bubbleSize: BubbleSize = BubbleSize.STANDARD,
     dark: Boolean = true,
     solid: Boolean = false,
     hasBlurredWindow: Boolean = false,
     reduceMotion: Boolean = false,
 ) {
+    val s = bubbleSize.scale
     val accent = flowAccentFor(state)
     val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
     val mutedInk = ink.copy(alpha = 0.55f)
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape((20f * s).dp)
     val outerPadModifier = if (hasBlurredWindow) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
 
     Box(
         modifier = modifier
             .then(outerPadModifier)
-            .widthIn(min = 148.dp, max = 336.dp)
+            .widthIn(min = (148f * s).dp, max = (336f * s).dp)
             .clip(shape)
             .flowLiquidGlass(
                 shape = shape,
@@ -1189,7 +1291,6 @@ fun FlowMinimalWhisperBar(
                 hasBlurredWindow = hasBlurredWindow,
                 elevation = if (hasBlurredWindow) 0.dp else 10.dp,
             )
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f))
             .clickable {
                 when (state.phase) {
                     FlowPhase.LISTENING, FlowPhase.STARTING -> onStop()
@@ -1199,7 +1300,7 @@ fun FlowMinimalWhisperBar(
             },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = (13f * s).dp, vertical = (8f * s).dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1211,16 +1312,16 @@ fun FlowMinimalWhisperBar(
                     activeColor = accent,
                     peakTint = if (dark) Color.White else accent,
                     reduceMotion = reduceMotion,
-                    barWidth = 2.4.dp,
-                    gap = 2.dp,
-                    modifier = Modifier.width(22.dp).height(16.dp),
+                    barWidth = (2.4f * s).dp,
+                    gap = (2f * s).dp,
+                    modifier = Modifier.width((22f * s).dp).height((16f * s).dp),
                 )
             } else {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+                Box(Modifier.size((7f * s).dp).clip(CircleShape).background(accent))
             }
             val label = when {
                 state.isActiveRecording && showWordTicker && state.liveTickerWords.isNotBlank() -> state.liveTickerWords
-                state.phase == me.kavishdevar.librepods.flow.dictation.controller.FlowPhase.STARTING -> "Starting…"
+                state.phase == FlowPhase.STARTING -> "Starting…"
                 state.isActiveRecording -> "Listening · ${formatElapsed(state.elapsedMs)}"
                 state.phase == FlowPhase.POLISHING -> "Cleaning..."
                 state.phase == FlowPhase.READY_TO_PASTE -> "Tap to paste"
@@ -1230,18 +1331,19 @@ fun FlowMinimalWhisperBar(
             Text(
                 text = label,
                 color = ink,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
+                fontSize = (12f * s).sp,
+                lineHeight = (15f * s).sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (state.isActiveRecording && showWordTicker && state.liveTickerWords.isNotBlank()) {
                 Text(
                     text = "Hide",
                     color = mutedInk,
-                    fontSize = 10.sp,
+                    fontSize = (10f * s).sp,
                     modifier = Modifier.clickable(onClick = onHideTicker),
                 )
             }
@@ -1249,7 +1351,7 @@ fun FlowMinimalWhisperBar(
                 imageVector = Icons.Filled.Close,
                 contentDescription = "Cancel",
                 tint = mutedInk,
-                modifier = Modifier.size(14.dp).clickable(onClick = if (state.isActiveRecording) onCancel else onDismiss),
+                modifier = Modifier.size((14f * s).dp).clickable(onClick = if (state.isActiveRecording) onCancel else onDismiss),
             )
         }
     }
@@ -1302,8 +1404,8 @@ private fun flowAccentFor(state: FlowUiState): Color = when (state.phase) {
 }
 
 /**
- * Shared 40 Hz loudness-reactive waveform bars: louder speech pushes center-weighted bars tall with
- * luminous tips; softer speech or quiet pauses shrink them smoothly down to a calm baseline.
+ * Shared 40 Hz loudness-reactive waveform bars: reads animated state strictly inside the Canvas
+ * draw phase so audio updates cause zero per-frame Compose recompositions or allocations.
  */
 @Composable
 internal fun ReactiveSoundBars(
@@ -1319,22 +1421,22 @@ internal fun ReactiveSoundBars(
 ) {
     val safeCount = barCount.coerceIn(3, 14)
     val mid = (safeCount - 1) / 2f
-    val targets = List(safeCount) { i ->
+    val barStates = Array(safeCount) { i ->
         val srcIdx = if (bars.isNotEmpty()) {
             ((i.toFloat() / safeCount.toFloat()) * bars.size).toInt().coerceIn(0, bars.lastIndex)
         } else 0
         val raw = if (bars.isNotEmpty()) bars[srcIdx] else rms
         val weight = 1f - (kotlin.math.abs(i - mid) / (mid + 1.2f)) * 0.42f
-        val blended = ((raw * 0.72f + rms * 0.28f) * weight).coerceIn(0.10f, 1.0f)
-        blended
-    }
-    val animated = targets.mapIndexed { idx, target ->
-        if (reduceMotion) target
-        else animateFloatAsState(
-            targetValue = target,
-            animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-            label = "reactive-bar-$idx",
-        ).value
+        val target = ((raw * 0.72f + rms * 0.28f) * weight).coerceIn(0.10f, 1.0f)
+        if (reduceMotion) {
+            rememberUpdatedState(target)
+        } else {
+            animateFloatAsState(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+                label = "reactive-bar-$i",
+            )
+        }
     }
 
     Canvas(modifier = modifier) {
@@ -1344,7 +1446,7 @@ internal fun ReactiveSoundBars(
         val startX = ((size.width - totalW) / 2f).coerceAtLeast(0f)
         val cy = size.height / 2f
         for (i in 0 until safeCount) {
-            val level = animated[i]
+            val level = barStates[i].value
             val h = (size.height * level).coerceAtLeast(barWPx * 1.15f)
             val x = startX + i * (barWPx + gapPx)
             val color = if (level > 0.68f) {

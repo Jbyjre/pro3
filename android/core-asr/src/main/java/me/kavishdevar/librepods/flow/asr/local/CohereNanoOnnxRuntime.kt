@@ -89,7 +89,7 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
             makeOptions(enableArena = false).use { opt ->
                 cacheInitSession = ortEnv.createSession(cacheInitFile.absolutePath, opt)
             }
-            makeOptions(enableArena = true).use { opt ->
+            makeOptions(enableArena = false).use { opt ->
                 decoderSession = ortEnv.createSession(decoderFile.absolutePath, opt)
             }
 
@@ -103,7 +103,7 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
                 preemphasis = bundle.optDouble("preemphasis", CohereMelFrontend.DEFAULT_PREEMPHASIS.toDouble()).toFloat(),
             )
             decoder = SentencePieceBpeDecoder.fromFile(tokenizerFile)
-            Log.i(TAG, "Loaded Cohere Transcribe 2.0 Nano ONNX ($threads threads)")
+            Log.i(TAG, "Loaded Cohere Transcribe 2.0 Nano ONNX ($threads threads, arena=off)")
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed loading Cohere Nano ONNX bundle: ${t.message}", t)
@@ -123,7 +123,14 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
         for (i in 0 until sampleCount) {
             floats[i] = bb.short / 32768f
         }
-        val chunks = splitAtLowEnergy(floats)
+        val trimmed = trimOuterSilence(floats)
+        val chunks = splitAtLowEnergy(
+            audio = trimmed,
+            maxSamples = minOf(maxChunkSamples, PREFERRED_MAX_CHUNK_SAMPLES),
+            searchSamples = boundarySearchSamples,
+            windowSamples = energyWindowSamples,
+            overlapSamples = OVERLAP_SAMPLES,
+        )
         val texts = mutableListOf<String>()
         for (chunk in chunks) {
             var attempt = runCatching { transcribeChunkFloat(chunk, language, cleanMode) }
@@ -139,7 +146,12 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
             }
             if (!t.isNullOrBlank()) texts += t
         }
-        return texts.joinToString(" ").trim().takeIf { it.isNotEmpty() }
+        val combined = if (texts.size > 1) {
+            me.kavishdevar.librepods.flow.asr.engine.OverlapTranscriptStitcher.stitch(texts)
+        } else {
+            texts.firstOrNull().orEmpty()
+        }
+        return combined.trim().takeIf { it.isNotEmpty() }
     }
 
     override fun unload() {
@@ -241,7 +253,9 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
             var currentTokens = promptTokens
             var position = 0L
             val generated = ArrayList<Int>(128)
-            val maxSteps = (maxLength - promptTokens.size).coerceAtLeast(1)
+            val durationSec = audio.size / 16_000.0
+            val dynamicCap = maxOf(32, (durationSec * 10.0).toInt() + 24)
+            val maxSteps = minOf((maxLength - promptTokens.size).coerceAtLeast(1), dynamicCap)
 
             for (step in 0 until maxSteps) {
                 val idsLong = LongArray(currentTokens.size) { currentTokens[it].toLong() }
@@ -277,6 +291,10 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
                     val nextToken = argmaxLastLogit(logitsTensor)
                     if (nextToken == eosTokenId) break
                     generated.add(nextToken)
+                    if (trimRepetitionLoop(generated)) {
+                        Log.w(TAG, "Broke greedy repetition loop at step $step (${generated.size} tokens kept)")
+                        break
+                    }
 
                     // Swap self-attention caches cleanly (clone -> replace -> close old).
                     for (entry in stepResult) {
@@ -316,39 +334,6 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
         prompts["en"]?.get(modeKey)?.let { return it }
         prompts["auto"]?.get(modeKey)?.let { return it }
         return if (cleanMode) DEFAULT_EN_CLEAN_PROMPT else DEFAULT_EN_VERBATIM_PROMPT
-    }
-
-    private fun splitAtLowEnergy(audio: FloatArray): List<FloatArray> {
-        if (audio.size <= maxChunkSamples) return listOf(audio)
-        val out = mutableListOf<FloatArray>()
-        var start = 0
-        while (start < audio.size) {
-            var end = minOf(start + maxChunkSamples, audio.size)
-            if (end < audio.size) {
-                val searchStart = maxOf(start, end - boundarySearchSamples)
-                var bestOffset = (searchStart + end) / 2
-                var bestEnergy = Double.MAX_VALUE
-                var offset = searchStart
-                while (offset < end - energyWindowSamples) {
-                    var sumSq = 0.0
-                    for (i in offset until offset + energyWindowSamples) {
-                        val s = audio[i]
-                        sumSq += s * s
-                    }
-                    if (sumSq < bestEnergy) {
-                        bestEnergy = sumSq
-                        bestOffset = offset
-                    }
-                    offset += energyWindowSamples
-                }
-                end = bestOffset
-            }
-            if (end > start) {
-                out.add(audio.copyOfRange(start, end))
-            }
-            start = end
-        }
-        return out
     }
 
     private fun canonical(name: String): String =
@@ -446,10 +431,153 @@ class CohereNanoOnnxRuntime : LocalAsrRuntime {
         private const val DEFAULT_EOS_TOKEN_ID = 3
         private const val DEFAULT_MAX_LENGTH = 512
         private const val DEFAULT_MAX_CHUNK_SAMPLES = 560_000
+        internal const val PREFERRED_MAX_CHUNK_SAMPLES = 480_000 // 30 s @ 16 kHz
+        internal const val OVERLAP_SAMPLES = 4_000 // 250 ms @ 16 kHz
         private const val DEFAULT_BOUNDARY_SEARCH_SAMPLES = 80_000
         private const val DEFAULT_ENERGY_WINDOW_SAMPLES = 1_600
+        private const val SILENCE_FRAME_SAMPLES = 320 // 20 ms @ 16 kHz
+        private const val LEAD_SILENCE_TRIGGER_SAMPLES = 5_600 // 350 ms
+        private const val TRAIL_SILENCE_TRIGGER_SAMPLES = 7_200 // 450 ms
+        private const val SILENCE_PAD_SAMPLES = 3_200 // 200 ms
         private val DEFAULT_EN_CLEAN_PROMPT = intArrayOf(13764, 7, 4, 5, 222, 62)
         private val DEFAULT_EN_VERBATIM_PROMPT = intArrayOf(13764, 7, 4, 5, 221, 62)
+
+        /**
+         * Trims excessive outer dead silence while preserving 200 ms padding and leaving soft whispers
+         * untouched when no 20 ms window exceeds the active threshold.
+         */
+        internal fun trimOuterSilence(audio: FloatArray): FloatArray {
+            if (audio.size < SILENCE_FRAME_SAMPLES * 4) return audio
+            var firstActive = -1
+            var lastActive = -1
+            var offset = 0
+            while (offset + SILENCE_FRAME_SAMPLES <= audio.size) {
+                var sumSq = 0.0
+                var peak = 0f
+                val end = offset + SILENCE_FRAME_SAMPLES
+                for (i in offset until end) {
+                    val s = audio[i]
+                    if (s.isFinite()) {
+                        sumSq += s.toDouble() * s.toDouble()
+                        val a = kotlin.math.abs(s)
+                        if (a > peak) peak = a
+                    }
+                }
+                val rms = kotlin.math.sqrt(sumSq / SILENCE_FRAME_SAMPLES).toFloat()
+                if (rms >= 0.004f || peak >= 0.012f) {
+                    if (firstActive < 0) firstActive = offset
+                    lastActive = end
+                }
+                offset += SILENCE_FRAME_SAMPLES
+            }
+            if (firstActive < 0 || lastActive <= firstActive) return audio
+            val start = if (firstActive > LEAD_SILENCE_TRIGGER_SAMPLES) {
+                (firstActive - SILENCE_PAD_SAMPLES).coerceAtLeast(0)
+            } else {
+                0
+            }
+            val end = if (audio.size - lastActive > TRAIL_SILENCE_TRIGGER_SAMPLES) {
+                (lastActive + SILENCE_PAD_SAMPLES).coerceAtMost(audio.size)
+            } else {
+                audio.size
+            }
+            if (start == 0 && end == audio.size) return audio
+            return audio.copyOfRange(start, end)
+        }
+
+        /**
+         * Splits audio longer than [maxSamples] at the midpoint of the lowest-energy window inside
+         * the trailing [searchSamples], carrying [overlapSamples] into the next chunk so boundary words
+         * are never clipped.
+         */
+        internal fun splitAtLowEnergy(
+            audio: FloatArray,
+            maxSamples: Int = PREFERRED_MAX_CHUNK_SAMPLES,
+            searchSamples: Int = DEFAULT_BOUNDARY_SEARCH_SAMPLES,
+            windowSamples: Int = DEFAULT_ENERGY_WINDOW_SAMPLES,
+            overlapSamples: Int = OVERLAP_SAMPLES,
+        ): List<FloatArray> {
+            val safeMax = maxSamples.coerceAtLeast(windowSamples * 2)
+            val safeWin = windowSamples.coerceAtLeast(1)
+            val safeOverlap = overlapSamples.coerceIn(0, safeMax / 4)
+            if (audio.size <= safeMax) return listOf(audio)
+
+            val out = mutableListOf<FloatArray>()
+            var start = 0
+            while (start < audio.size) {
+                var end = minOf(start + safeMax, audio.size)
+                if (end < audio.size) {
+                    val searchStart = maxOf(start + safeWin, end - searchSamples)
+                    var bestOffset = (searchStart + end - safeWin) / 2
+                    var bestEnergy = Double.MAX_VALUE
+                    var offset = searchStart
+                    while (offset <= end - safeWin) {
+                        var sumSq = 0.0
+                        for (i in offset until offset + safeWin) {
+                            val s = audio[i]
+                            sumSq += s * s
+                        }
+                        if (sumSq < bestEnergy) {
+                            bestEnergy = sumSq
+                            bestOffset = offset
+                        }
+                        offset += safeWin
+                    }
+                    end = (bestOffset + safeWin / 2).coerceIn(start + safeWin, end)
+                }
+                if (end > start) {
+                    out.add(audio.copyOfRange(start, end))
+                }
+                if (end >= audio.size) break
+                val nextStart = (end - safeOverlap).coerceAtLeast(start + safeWin)
+                start = if (nextStart > start) nextStart else end
+            }
+            return out
+        }
+
+        /**
+         * Detects greedy autoregressive repetition loops and strips the repeated tail in place.
+         * - Single-token stall: same token >= 8 consecutive times -> drop trailing 7 copies.
+         * - Short n-gram loop (n in 2..4): same pattern >= 5 consecutive times -> drop trailing 4 repeats.
+         */
+        internal fun trimRepetitionLoop(tokens: MutableList<Int>): Boolean {
+            val size = tokens.size
+            if (size >= 8) {
+                val last = tokens[size - 1]
+                var allSame = true
+                for (i in size - 8 until size) {
+                    if (tokens[i] != last) {
+                        allSame = false
+                        break
+                    }
+                }
+                if (allSame) {
+                    tokens.subList(size - 7, size).clear()
+                    return true
+                }
+            }
+            for (n in 2..4) {
+                val span = n * 5
+                if (size < span) continue
+                val base = size - span
+                var matched = true
+                for (rep in 1 until 5) {
+                    val repStart = base + rep * n
+                    for (j in 0 until n) {
+                        if (tokens[repStart + j] != tokens[base + j]) {
+                            matched = false
+                            break
+                        }
+                    }
+                    if (!matched) break
+                }
+                if (matched) {
+                    tokens.subList(base + n, size).clear()
+                    return true
+                }
+            }
+            return false
+        }
 
         @Volatile
         private var cachedAvailability: Boolean? = null

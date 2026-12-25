@@ -111,20 +111,47 @@ internal class SpeechTranscriber(
                 }
             }
         }
+        // True last resort: only if every dedicated ASR model failed, try strictly-verbatim audio
+        // transcription via Gemini Flash Lite so speech is never lost during an ASR endpoint outage.
+        if (forcedVendor == null || forcedVendor == ApiVendor.GOOGLE_AI_STUDIO) {
+            val vocab = VocabularyPacks.filterApiHintTerms(settings.customVocabulary)
+            val fallbackKeys = keyVault.resolveKeySequence(KeyCapability.BATCH_RECOVERY, ApiVendor.GOOGLE_AI_STUDIO)
+            for (resolution in fallbackKeys) {
+                val key = resolution.entry
+                quotaTracker?.recordCall(ApiVendor.GOOGLE_AI_STUDIO)
+                val res = geminiBatchClient.transcribeAudioWithLlmFallback(audioFile, key, vocab)
+                when (res) {
+                    is CloudCallResult.Success -> {
+                        keyVault.recordSuccess(key.id)
+                        return res
+                    }
+                    is CloudCallResult.Failure -> {
+                        if (res.httpStatus > 0) {
+                            keyVault.recordFailure(key.id, res.httpStatus, res.message, res.retryAfterMs)
+                        }
+                        lastFailure = res
+                    }
+                }
+            }
+        }
         return lastFailure
     }
 
     fun isOnDeviceReady(settings: FlowSettings): Boolean =
         LocalRuntimeRegistry.currentRuntime().isAvailable && modelManager.isInstalled(settings.activeLocalModel)
 
-    suspend fun onDevice(audioFile: File, settings: FlowSettings): CloudCallResult {
+    suspend fun onDevice(
+        audioFile: File,
+        settings: FlowSettings,
+        style: WritingStyle = settings.writingStyle,
+    ): CloudCallResult {
         val result = localAsrClient.transcribeWavFile(
             wavFile = audioFile,
             model = settings.activeLocalModel,
             threads = settings.localThreadCount,
             idleUnloadSeconds = settings.localIdleUnloadSeconds,
             language = settings.speechLanguage,
-            cleanMode = false,
+            cleanMode = style != WritingStyle.EXACT,
         )
         val text = result.text?.trim()
         if (text.isNullOrBlank()) return CloudCallResult.Failure(result.error ?: "On-device transcription unavailable")

@@ -559,6 +559,6 @@ class PcmFanOutBus(
         /** 5 seconds of 100 ms frames. */
         const val OPENING_FRAMES = 50
         const val HEARD_SPEECH_FRAMES = 3
-        const val SPEECH_PEAK = 0.02f
+        const val SPEECH_PEAK = 0.008f
     }
 }

@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +82,7 @@ class FlowQuickLaunchController(
     private var container: DraggableOverlayContainer? = null
     private var bubbleView: ComposeView? = null
     private var bubbleLp: WindowManager.LayoutParams? = null
-    private var systemBlur: FlowSystemBlur? = null
+    private var systemBlur by androidx.compose.runtime.mutableStateOf<FlowSystemBlur?>(null)
     private var currentPackageName: String? = null
 
     init {
@@ -103,15 +105,12 @@ class FlowQuickLaunchController(
         if (!useAccess && !Settings.canDrawOverlays(context)) return
 
         val settings = settingsStore.current
-        val dm = context.resources.displayMetrics
-        val density = dm.density
-        val edgeMarginPx = ((FlowHostBridge.edgeMarginDpProvider?.invoke() ?: 10f) * density).roundToInt()
+        val metrics = OverlayMetrics.read(context, wm)
+        val density = metrics.density
         val scale = settings.bubbleSize.scale
         val isWispr = settings.floatingUiStyle == FloatingUiStyle.WISPR_FLOW
         val estW = ((if (isWispr) 48f else 44f) * scale * density).roundToInt()
         val estH = ((if (isWispr) 38f else 44f) * scale * density).roundToInt()
-        val topInsetPx = resolveTopInsetPx(density)
-        val bottomInsetPx = (40f * density).roundToInt()
 
         val (targetX, targetY) = if (settings.hasCustomQuickBubblePosition) {
             val (fx, fy) = OverlaySnapMath.positionFromFractions(
@@ -119,26 +118,26 @@ class FlowQuickLaunchController(
                 yFraction = settings.quickBubbleYFraction,
                 viewW = estW,
                 viewH = estH,
-                screenW = dm.widthPixels,
-                screenH = dm.heightPixels,
-                edgeMarginPx = edgeMarginPx,
-                topInsetPx = topInsetPx,
-                bottomInsetPx = bottomInsetPx,
+                screenW = metrics.screenW,
+                screenH = metrics.screenH,
+                edgeMarginPx = metrics.edgeMarginPx,
+                topInsetPx = metrics.topInsetPx,
+                bottomInsetPx = metrics.bottomInsetPx,
             )
             // Always stay clear above the open soft keyboard even when using a custom resting spot.
             val maxAboveIme = keyboardBounds?.takeIf { !it.isEmpty && it.height() > 100 }
-                ?.let { (it.top - estH - (12f * density).roundToInt()).coerceAtLeast(topInsetPx) }
+                ?.let { (it.top - estH - (12f * density).roundToInt()).coerceAtLeast(metrics.topInsetPx) }
                 ?: fy
             fx to minOf(fy, maxAboveIme)
         } else {
             OverlaySnapMath.positionAboveKeyboardRight(
                 viewW = estW,
                 viewH = estH,
-                screenW = dm.widthPixels,
-                screenH = dm.heightPixels,
-                edgeMarginPx = edgeMarginPx,
-                topInsetPx = topInsetPx,
-                bottomInsetPx = bottomInsetPx,
+                screenW = metrics.screenW,
+                screenH = metrics.screenH,
+                edgeMarginPx = metrics.edgeMarginPx,
+                topInsetPx = metrics.topInsetPx,
+                bottomInsetPx = metrics.bottomInsetPx,
                 keyboardBounds = keyboardBounds,
                 fieldBounds = fieldBounds,
                 density = density,
@@ -148,12 +147,10 @@ class FlowQuickLaunchController(
         val existing = container
         val existingLp = bubbleLp
         if (existing != null && existingLp != null) {
-            if (abs(existingLp.x - targetX) > (18f * density).roundToInt() ||
-                abs(existingLp.y - targetY) > (18f * density).roundToInt()
-            ) {
-                existingLp.x = targetX
-                existingLp.y = targetY
-                runCatching { activeWm?.updateViewLayout(existing, existingLp) }
+            if (existing.isDragging) return
+            val moveSlop = (8f * density).roundToInt()
+            if (abs(existingLp.x - targetX) > moveSlop || abs(existingLp.y - targetY) > moveSlop) {
+                existing.animateToPosition(targetX, targetY)
             }
             return
         }
@@ -194,9 +191,10 @@ class FlowQuickLaunchController(
                     val b = systemBlur ?: return@LaunchedEffect
                     if (windowBlurred) {
                         val radiusPx = (18f * density).roundToInt()
-                        val cornerPx = (22f * cfg.bubbleSize.scale * density)
+                        val rawCornerPx = 22f * cfg.bubbleSize.scale * density
+                        val clampedCorner = if (height > 0) minOf(rawCornerPx, height / 2f) else rawCornerPx
                         val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
-                        b.applyTo(this@apply, radiusPx, cornerPx, tint)
+                        b.applyTo(this@apply, radiusPx, clampedCorner, tint)
                     } else {
                         b.clearFrom(this@apply)
                     }
@@ -208,7 +206,21 @@ class FlowQuickLaunchController(
                     hasBlurredWindow = windowBlurred,
                     wisprStyle = wispr,
                     bubbleSize = cfg.bubbleSize,
-                    onClick = { FlowTriggerActivity.launchStart(context) },
+                    onClick = {
+                        val curLp = bubbleLp
+                        val root = container
+                        if (curLp != null) {
+                            val w = root?.width?.takeIf { it > 0 } ?: estW
+                            val h = root?.height?.takeIf { it > 0 } ?: estH
+                            FlowHostBridge.lastQuickBubbleAnchor =
+                                me.kavishdevar.librepods.flow.dictation.bridge.OverlayAnchorSnapshot(
+                                    rightX = curLp.x + w,
+                                    bottomY = curLp.y + h,
+                                    updatedAtMs = android.os.SystemClock.elapsedRealtime(),
+                                )
+                        }
+                        FlowTriggerActivity.launchStart(context)
+                    },
                 )
             }
             if (platformBlurAvailable) {
@@ -221,9 +233,10 @@ class FlowQuickLaunchController(
                             val cfgNow = settingsStore.current
                             if (cfgNow.floatingUiStyle != FloatingUiStyle.WISPR_FLOW) {
                                 val radiusPx = (18f * density).roundToInt()
-                                val cornerPx = (22f * cfgNow.bubbleSize.scale * density)
+                                val rawCornerPx = 22f * cfgNow.bubbleSize.scale * density
+                                val clampedCorner = if (v.height > 0) minOf(rawCornerPx, v.height / 2f) else rawCornerPx
                                 val tint = if (isDark) 0x520B0C10 else 0x45FFFFFF
-                                b.applyTo(v, radiusPx, cornerPx, tint)
+                                b.applyTo(v, radiusPx, clampedCorner, tint)
                             }
                         }
                     }
@@ -240,18 +253,34 @@ class FlowQuickLaunchController(
             setViewTreeLifecycleOwner(this@FlowQuickLaunchController)
             setViewTreeSavedStateRegistryOwner(this@FlowQuickLaunchController)
             addView(compose)
+            pinBottomOnResize = true
+            reduceMotionProvider = { FlowHostBridge.isReduceMotionEnabled(context) }
             lpProvider = { bubbleLp }
             wmProvider = { activeWm }
             boundsProvider = {
+                val live = OverlayMetrics.read(context, activeWm)
                 DraggableOverlayContainer.DragBounds(
-                    screenW = dm.widthPixels,
-                    screenH = dm.heightPixels,
-                    edgeMarginPx = edgeMarginPx,
-                    topInsetPx = topInsetPx,
-                    bottomInsetPx = bottomInsetPx,
-                    density = density,
+                    screenW = live.screenW,
+                    screenH = live.screenH,
+                    edgeMarginPx = live.edgeMarginPx,
+                    topInsetPx = live.topInsetPx,
+                    bottomInsetPx = live.bottomInsetPx,
+                    density = live.density,
                 )
             }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (container === v) {
+                        container = null
+                        bubbleView = null
+                        bubbleLp = null
+                        activeWm = null
+                        systemBlur = null
+                        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+                    }
+                }
+            })
             onHoldOrDragStart = {
                 dismissDock.showDock(settingsStore.current.bubbleSnoozeMinutes)
             }
@@ -263,6 +292,7 @@ class FlowQuickLaunchController(
             }
             onDropFree = { finalX, finalY ->
                 dismissDock.hideDock()
+                val live = OverlayMetrics.read(context, activeWm)
                 val vw = width.coerceAtLeast(estW)
                 val vh = height.coerceAtLeast(estH)
                 val (fx, fy) = OverlaySnapMath.toFractions(
@@ -270,11 +300,11 @@ class FlowQuickLaunchController(
                     y = finalY,
                     viewW = vw,
                     viewH = vh,
-                    screenW = dm.widthPixels,
-                    screenH = dm.heightPixels,
-                    edgeMarginPx = edgeMarginPx,
-                    topInsetPx = topInsetPx,
-                    bottomInsetPx = bottomInsetPx,
+                    screenW = live.screenW,
+                    screenH = live.screenH,
+                    edgeMarginPx = live.edgeMarginPx,
+                    topInsetPx = live.topInsetPx,
+                    bottomInsetPx = live.bottomInsetPx,
                 )
                 settingsStore.update {
                     it.copy(
@@ -329,12 +359,6 @@ class FlowQuickLaunchController(
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
         runCatching { activeWm?.removeViewImmediate(v) }
         activeWm = null
-    }
-
-    private fun resolveTopInsetPx(density: Float): Int {
-        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        val sb = if (resId > 0) context.resources.getDimensionPixelSize(resId) else (32f * density).roundToInt()
-        return sb + (14f * density).roundToInt()
     }
 
     private companion object {

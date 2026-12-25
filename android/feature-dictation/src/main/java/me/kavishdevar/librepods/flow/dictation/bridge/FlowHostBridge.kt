@@ -43,6 +43,12 @@ data class EditableFocusState(
     val updatedAtMs: Long = 0L,
 )
 
+data class OverlayAnchorSnapshot(
+    val rightX: Int,
+    val bottomY: Int,
+    val updatedAtMs: Long,
+)
+
 /**
  * Decoupled bridge connecting `:feature-dictation` to host `:app` services (`BreathAccessService`,
  * `AirPodsService`, `MainActivity`, and `BreathInteraction`) without circular module dependencies.
@@ -60,6 +66,11 @@ object FlowHostBridge {
     private val _editableFocus = MutableStateFlow(EditableFocusState())
     val editableFocus: StateFlow<EditableFocusState> = _editableFocus.asStateFlow()
 
+    @Volatile var lastQuickBubbleAnchor: OverlayAnchorSnapshot? = null
+    @Volatile private var lastKnownKeyboardBounds: android.graphics.Rect? = null
+    @Volatile private var lastKnownKeyboardAtMs: Long = 0L
+    @Volatile private var triggerTransitionUntilMs: Long = 0L
+
     @Volatile var pasteIntoFocusedField: ((text: String, keepOnClipboard: Boolean) -> PasteOutcome)? = null
     @Volatile var focusedInputBounds: (() -> android.graphics.Rect?)? = null
     @Volatile var keyboardBoundsProvider: (() -> android.graphics.Rect?)? = null
@@ -73,6 +84,27 @@ object FlowHostBridge {
     @Volatile var openAccessibilitySettings: ((Context) -> Unit)? = null
     @Volatile var isReduceMotionEnabled: (Context) -> Boolean = { false }
     @Volatile var isReduceTransparencyEnabled: (Context) -> Boolean = { false }
+
+    /** Marks the short transient frame while `FlowTriggerActivity` starts dictation so keyboard bounds aren't wiped. */
+    fun markTriggerTransition(durationMs: Long = 900L) {
+        triggerTransitionUntilMs = android.os.SystemClock.elapsedRealtime() + durationMs.coerceAtLeast(100L)
+    }
+
+    fun isInTriggerTransition(): Boolean =
+        android.os.SystemClock.elapsedRealtime() < triggerTransitionUntilMs
+
+    /** Returns live keyboard bounds, or recent non-empty bounds preserved briefly across a trigger start. */
+    fun recentKeyboardBounds(maxAgeMs: Long = 2_500L): android.graphics.Rect? {
+        val current = _editableFocus.value.keyboardBounds
+        if (current != null && !current.isEmpty) return android.graphics.Rect(current)
+        val cached = lastKnownKeyboardBounds
+        val age = android.os.SystemClock.elapsedRealtime() - lastKnownKeyboardAtMs
+        return if (cached != null && !cached.isEmpty && age in 0L..maxAgeMs) {
+            android.graphics.Rect(cached)
+        } else {
+            null
+        }
+    }
 
     /** Called by `BreathAccessService` on real foreground app changes (ignores `pro` itself & system transients). */
     fun onForegroundAppChanged(packageName: String?, appLabel: String?) {
@@ -89,6 +121,10 @@ object FlowHostBridge {
         keyboardBounds: android.graphics.Rect? = null,
         keyboardVisible: Boolean = keyboardBounds != null && !keyboardBounds.isEmpty,
     ) {
+        if (keyboardBounds != null && !keyboardBounds.isEmpty) {
+            lastKnownKeyboardBounds = android.graphics.Rect(keyboardBounds)
+            lastKnownKeyboardAtMs = android.os.SystemClock.elapsedRealtime()
+        }
         _editableFocus.value = EditableFocusState(
             focused = focused,
             packageName = packageName,

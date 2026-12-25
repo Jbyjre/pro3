@@ -18,6 +18,7 @@ class SentencePieceBpeDecoder(
         for (id in tokenIds) {
             if (skipSpecialTokens && id in specialIds) continue
             val tok = idToToken[id] ?: continue
+            if (skipSpecialTokens && tok.startsWith("<|") && tok.endsWith("|>")) continue
             val byteVal = parseByteToken(tok)
             if (byteVal >= 0) {
                 bytes.write(byteVal)
@@ -68,7 +69,9 @@ class SentencePieceBpeDecoder(
                         if (content.isNotEmpty() && !idToToken.containsKey(id)) {
                             idToToken[id] = content
                         }
-                        if (item.optBoolean("special", false)) {
+                        if (item.optBoolean("special", false) ||
+                            (content.startsWith("<|") && content.endsWith("|>"))
+                        ) {
                             specialIds.add(id)
                         }
                     }
